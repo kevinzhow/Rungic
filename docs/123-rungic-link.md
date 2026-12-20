@@ -4,7 +4,7 @@
 
 2026-12-20，用户要求做一个电脑端常驻工具（先 macOS，以后 Windows、Linux）：和 Rungic 手机配对后，在电脑上收发短信、接打电话、看相册，并能进入远程桌面；配对要同时支持局域网和 SwiftWire 组网。设计稿与决定记录见 Raft #rungic:#105（形态为屏幕右上角菜单栏；第一期为配对、短信、电话、远程桌面，相册第二期；电脑端界面与协议用 Flutter，平台相关部分用原生代码；远程桌面用从 RemoteSurface 拆出的 RemoteSurfaceKit）。
 
-本篇只定义**手机网关与电脑端之间的协议**，是两端分头实现的共同契约。状态：**设计，未实现**。实现与实机验收另行记录，不能据本篇宣称功能可用。
+本篇只定义**手机网关与电脑端之间的协议**，是两端分头实现的共同契约。状态：**手机网关第一片已实现并通过离线测试，未经实机验收**（见文末“实现（第一片）”）；电脑端未实现。不能据本篇宣称功能可用。
 
 复用的现有能力（复用优先）：
 
@@ -139,3 +139,60 @@ RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
 - 真实去电、来电接通与通话音频只在 G100 上验证过音频接口本身（[63](63-call-proxy.md)）；`answer` 接通蜂窝来电未验收。
 - 手机端“连接电脑”确认界面放在安卓应用还是 Plasma，由实现任务决定；要求手机在两个环境下都能看到并确认。
 - 相册（`rl-media/1`）、通话记录、通知镜像在后续版本定义。
+
+## 实现（第一片）
+
+2026-12-21，手机网关 `rungic-link` 第一片：§1–§8 的网关一侧，离线测试通过；**未在手机上运行过**，实机验收见本节末。电脑端应用不在本片。
+
+### 代码位置
+
+- `agent/workspace/rungic_link/`（纯 Python 标准库，手机容器的 Python 没有 `cryptography`）：`protocol.py`（帧、错误码、ALPN 与能力）、`identity.py`（§1 身份与 `peers.json`）、`pairing.py`（§4 配对与 `Confirmer` 接口）、`backends.py`（现有接口）、`events.py`（推送来源）、`gateway.py`（TLS 服务、ALPN 分派、rl-ctl/rl-audio/rl-rdp、本机控制 socket）、`cli.py`（`rungic-link` 命令）、`client.py`（参考客户端 `rungic-link-client`）。
+- 启动脚本 `agent/workspace/rungic-link`、`rungic-link-client`，用户服务 `agent/workspace/rungic-link.service`。放在 `rungic-remote` 旁边：网关驱动它，并沿用它的安装方式（`agent/workspace/CMakeLists.txt`，随 rungic-agent-screen 包装到 `/usr/bin`、`/usr/lib/rungic-link`、`/usr/lib/systemd/user`；包依赖加 `openssl`）。
+- 复用：设备状态读平台桥 `status`（电量、充电、网络）和设备后台 `telephony state`（信号），短信走 `AndroidSmsBridge`（`op: sms`，与 `rungic-sms` 同一条 `rungic_platform_transport` 路径），通话走语音助理的 `cellular_audio`（`/usr/lib/rungic-voice-agent`，连 CallDaemon 并核对其 uid 0；没装时电话请求回 `unavailable`），远程桌面读 `rungic-remote` 的 `host.json` 与证书。
+
+### 运行
+
+- 服务**默认不启用**（不在包的 `units` 里，也没有进 `desktop/services/policy.json`）：`systemctl --user enable --now rungic-link.service`。设置在 `~/.config/rungic-link/config.json`：`name`（默认主机名）、`listen`、`port`（默认 47390）。
+- 监听地址：Linux 用独立网络（`/var/lib/rungic-host/network-mode` 为 `own`，见 116）时监听容器自己的全部地址；共享安卓网络时只听 `127.0.0.1`，免得直接开在手机的网卡上（§8）。不绑定 SwiftWire 等组网地址，组网入站经转发进入容器。
+- `rungic-link pair`：经 `$XDG_RUNTIME_DIR/rungic-link.sock`（0600，只接受同一用户）让网关进入配对模式，显示电脑名称、6 位数字和能力，问 y/n；命令结束即退出配对模式。`rungic-link peers` 列出，`rungic-link forget <id 前缀>` 移除并立刻断开，`rungic-link status` 看监听与连接。
+- 调试客户端：`rungic-link-client info|pair|call|events|rdp|audio HOST[:PORT]`，身份在 `~/.config/rungic-link-client/`，配对后每条连接核对手机 `id`。
+
+### 临时做法：推送靠轮询
+
+安卓还没有向 Linux 推送短信和通话变化（§5.2 的 ContentObserver、§5.3 的 InCallBridge 回调都没写），第一片的推送由网关轮询现有接口代替，只在有电脑连着时运行：
+
+- `sms.received`/`sms.sent`：每 3 秒按时间水位查一次短信（`since` = 水位 − 120 秒，按 `(id, box)` 去重，这样发件箱在无线电回报后转入已发送也只报一次）；首次查询只定水位，不补报旧消息。
+- `call.state`：每 1 秒查 CallDaemon `status`；`call.status` 与轮询共用一个跟踪器，同一变化只推一次。
+- `device.status`：每 10 秒查一次，有变化时最多每 30 秒推一次。
+
+它们都实现 `events.EventSource`；推送写好后换掉 `events.py` 里对应的轮询器，协议层不动。
+
+### 与契约有出入或契约未写明的地方
+
+- **hello 带 `port`、端口可配置**：按协调方转来的协议修订（protocol 分支 7f73fe3，本分支尚未包含该提交）实现：`hello` 多一个 `port` 字段，端口取自 `config.json` 的 `port`。
+- **`device.status`**：只给拿得到的字段。`sims` 暂缺（Linux 一侧没有带 subscription 和默认短信/语音卡的 SIM 列表）；`charging` 表示接着外电（`plugged != 0`）；网络只区分 `wifi`/`cellular`/`none`，以太网等其他类型不给 `network`。推送格式取 `{"event":"device.status","device":{...}}`，与 hello 一致（§5.1 没写形状）。
+- **短信**：平台桥 `list` 每次最多 100 条、没有 `before`，且草稿和发件箱也占名额。`sms.threads` 由最近 100 条分组（号码按 `SmsState.sameNumber` 归并），`count`、`unread` 只在这 100 条内，另给 `truncated`；`sms.list` 的 `before` 翻页也只在该号码最近 100 条内，超出时 `truncated`。草稿、发件箱、失败（`box` 不是 inbox/sent）不列出。翻得更远需要平台桥加 `before`。
+- **通话**：InCallBridge 只给 `id`、`state`、`number`。`direction` 由网关第一次看到的状态推断（响铃为 `in`，拨号中或从电脑拨出为 `out`；网关启动时已接通的通话没有 `direction`），`since` 是网关看到该状态的时间；从列表消失的通话在 `call.state` 里报一次 `ended`。CallDaemon 受理拨号时通话还没进列表，`call.dial` 最多等 10 秒找到新通话后回 `{"call":{...}}`，找不到回 `{"call":null}`。`call.mute` 回 `unavailable`（InCallBridge 的 `mute` 只有 root 能调，CallDaemon 不转发）。
+- **远程桌面**：`desktop.session` 不给 `width`、`height`（Host 的屏幕列表里没有可靠来源）；`rungic-remote` 未运行时才执行 `rungic-remote on`（运行中的不重启，免得踢掉正在看的人）；它的 `host.json` 若已改成别的地址，rl-rdp 连不上 `127.0.0.1:3390` 会回 `unavailable`。`certSha256` 为小写十六进制。
+- **配对**：`pair.reveal` 成功回 `{"id":3,"ok":true}`（§4 未写）。手机先点“不一致”或超时时电脑还没发 `pair.confirm`，网关回 `{"id":null,"ok":false,"error":{"code":"rejected"}}` 后关闭。锁定按来源地址计（3 次失败：`bad_commit`、手机拒绝、超时、显示数字后断开），锁定期间 `pair.begin` 回 `busy`；只有配对模式下才计时 120 秒（从 `pair.begin` 起）。`platform` 取 `macos`/`windows`/`linux`/`android`/`ios`/`other`；电脑证书须能被 OpenSSL 当作信任锚载入，否则 `invalid`。`peers.json` 每项另存证书本身（base64 DER），供重建 TLS 信任锚。
+- **控制连接**：网关 30 秒没收到数据就发一次 `ping`，90 秒没收到任何数据断开。没有 `id` 的 `{"op":"peer.forget"}` 直接移除；带 `id` 时先回成功再断开。超过 1 MiB 的行回 `invalid` 后断开，其余坏行回 `invalid`（`id` 为 null）并继续。
+- **actions.log**：除 §8 要求的 `sms.send`（号码）和 `call.dial`（号码），还记配对、移除和 `desktop.session`（不含密码）。
+- **契约文件**：`quality/contracts/telephony.json` 补上 CallDaemon 的 `dial`、`answer`、`hangup`、`dtmf`、`audio`（不在手机上发送），`platform-bridge.json` 的 `status` 补充电量与网络字段的示例。`sms-list` 的请求示例把 `from` 写成必带，而 `sms.threads` 需要不带 `from` 列出全部；平台桥本身接受不带，契约是否放宽留给契约维护者决定，测试里明确断言了这一处差异。
+
+### 离线测试
+
+`tools/tests/test_rungic_link.py`：配对公式的固定向量（821944 由 printf/xxd/`openssl dgst` 独立算出）、承诺不符、锁定、能力、帧错误、短信分组与翻页、通话状态与操作映射、轮询水位、设备状态；再在 127.0.0.1 上起真实网关（TLS 1.3，openssl 生成一次性身份），用参考客户端走 info → 配对（自动确认）→ 用配对证书连 rl-ctl → device.status/sms.list，平台桥与 CallDaemon 用 `tools/contracts.py` 的契约替身；未配对证书在握手时被拒、无证书得 `not_paired`；rl-rdp 原样转发到本机回显服务，rl-audio 与替身 CallDaemon 双向转接 PCM；`rungic-link pair/peers/forget` 经控制 socket 配对、列出与断开；端口来自配置、hello 带端口。
+
+```sh
+.work/venv/bin/python -m pytest -q -p no:cacheprovider tools/tests/test_rungic_link.py
+# 22 passed（约 3 秒）
+python3 tools/feature_inventory.py check --strict
+# 168 features, 0 errors; warnings: 42 device-only, 4 untested（均为既有欠账）
+```
+
+### 实机验收（未做）
+
+- 在 G100 上装包、启用服务，`rungic-link status` 看监听地址；确认独立网络模式下容器内 47390 只经 pasta 转发可达（目前只转发 22，需在安卓侧增加），SwiftWire 需 `expose 47390` 与 pasta `-T 47390`（§3、§9）。
+- 从电脑用 `rungic-link-client` 配对、`call device.status`、`sms.threads`；收一条真实短信看 `sms.received` 的时延（应在 3 秒左右）。
+- 真实来电：`call.state` 响铃、`call.answer` 接通（§9 指出 answer 接通蜂窝来电尚未验收）、rl-audio 接管后双方声音；CallDaemon 读上行时 5 秒超时，电脑端须持续送 PCM（静音也送）。
+- `desktop.session` 后用 RDP 客户端经 `rungic-link-client rdp` 连入；核对 `certSha256` 与 RemoteSurface Host 实际证书一致。
