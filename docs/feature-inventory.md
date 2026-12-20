@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 167 条功能、751 条体验，其中 703 条有检查。
+共 167 条功能、752 条体验，其中 704 条有检查。
 
 ## Agent 能力
 
@@ -1096,9 +1096,11 @@ Linux 应用用手机的相机拍照录像，用手机的扬声器和麦克风�
 - **E4** 在设置→服务里开启时先确认再弹密码框，密码晚于 25 秒输入也能当场启动。关闭时当场停止，页面状态与实际一致。（人工）
 - **E5** 开机自动准备 /dev/net/tun、从属 UID/GID 段和按 UID 的数据目录。账户改名后数据不丢、从属 ID 段随之迁移。（系统测试、人工）
 - **E6** rootful 的 docker.service、containerd.service 被屏蔽，不会开机失败。（系统测试、人工）
+- **E7** 容器里的普通用户也能写镜像原有的目录（apt 以 _apt 身份写 /tmp），Dockerfile 里的 apt-get update 和 docker build 能完成；存储用内核 overlayfs，不用 fuse-overlayfs。（人工；只能在手机上看：问题出在手机的安卓 6.6 内核（overlayfs 不读 override_creds 默认值），只有手机能复现）
 
 注意：
 - 容器与安卓共用网络命名空间且没有 net_admin/net_raw，rootful Docker 不可用。不要为它把 net_admin 还给整个容器。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
+- 安卓 6.6 内核的 overlayfs 建挂载时不读 override_creds 的模块默认值（参数显示 Y，实际是关的）：复制上层时用调用者的权限，普通用户在镜像原有目录里建文件得到 EACCES，root 不受影响。containerd 由 dockerd-child 自己启动，overlay 快照器挂载时显式带 override_creds=on。不要改用 fuse-overlayfs，它把编译这类大量读写的工作拖慢数倍。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 曾把可写的 /proc/sys/net 绑到整个容器，容器 root 实际能写安卓的网络 sysctl。只能在 rootless Docker 自己的 mount namespace 里绑定。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 安卓把 memory/cpu 等控制器放在 cgroup v1，Docker 的 --memory 等单容器资源限制不生效。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 内核没有 nftables 和 xt_addrtype：要 iptables-legacy、--iptables=false 并自己加 MASQUERADE。pasta 端口不可达，用 slirp4netns 加 builtin 端口驱动。不加 --pidns。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
