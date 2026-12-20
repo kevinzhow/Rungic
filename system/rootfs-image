@@ -9,6 +9,8 @@
 #   rootfs-image rollback               merge the snapshot back: the rootfs returns to it (container stopped)
 #   rootfs-image commit                 drop the snapshot, keep the current state (container stopped)
 #   rootfs-image migrate                one-time: directory rootfs -> image (container stopped)
+#   rootfs-image grow [SIZE]            make the image larger, default the size of /data; the
+#                                       next start grows its ext4 (container stopped, no snapshot)
 #
 # Layout:
 #   /data/adb/rungic-lxc/images/        outside the runtime: toybox losetup takes paths under 64 bytes
@@ -177,6 +179,34 @@ commit() {
     echo "snapshot dropped"
 }
 
+# Linux shares the phone's storage without a fixed cap (Kevin 2026-12-20): the sparse image may
+# grow to the size of /data and takes only what it holds (the rootfs mounts with discard, so
+# deleted files give their blocks back). The G100's CI2 image is 16 GiB and filled up under
+# Docker builds. Android's e2fsck/resize2fs (1.46) do not know the image's orphan_file feature,
+# so only the file grows here; rungic-plasma start then grows the ext4 online with the
+# container's own resize2fs (GROW_PENDING). Only without a snapshot: the COW and the snapshot
+# device cover the old size.
+GROW_PENDING=$IMAGES/grow-pending
+grow() {
+    need_stopped
+    [ -f "$IMG" ] || die "no image at $IMG"
+    [ "$(state)" = none ] || die "state is $(state): commit or roll back the snapshot first"
+    # Android's sh has 32-bit arithmetic; awk does the byte counts.
+    if [ -n "${1:-}" ]; then
+        new=$(echo "$1" | awk '/^[0-9]+[MG]?$/ { n = $0 + 0; u = substr($0, length($0));
+            if (u == "G") n *= 1073741824; else if (u == "M") n *= 1048576; printf "%.0f", n }')
+        [ -n "$new" ] || die "size $1: bytes, or a number with M or G"
+    else
+        new=$(df -k /data | awk 'NR == 2 { printf "%.0f", $2 * 1024 }')
+    fi
+    old=$(ls -l "$IMG" | awk '{print $5}')
+    awk -v a="$new" -v b="$old" 'BEGIN { exit !(a > b) }' || die "the image is already $old bytes"
+    detach
+    truncate -s "$new" "$IMG"
+    touch "$GROW_PENDING"
+    echo "image file grown from $old to $new bytes; the next start grows the filesystem"
+}
+
 status() {
     mode=directory; [ -f "$IMG" ] && mode=image
     echo "mode=$mode state=$(state)"
@@ -242,6 +272,7 @@ case "${1:-status}" in
   rollback) rollback ;;
   commit) commit ;;
   migrate) migrate ;;
+  grow) grow "${2:-}" ;;
   status) status ;;
-  *) echo "usage: rootfs-image status|attach|detach|snapshot|rollback|commit|migrate" >&2; exit 2 ;;
+  *) echo "usage: rootfs-image status|attach|detach|snapshot|rollback|commit|migrate|grow [SIZE]" >&2; exit 2 ;;
 esac

@@ -2912,6 +2912,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 注意：
 - home、崩溃记录、本机发布仓库和 Android 侧写给容器的文件放在 rootfs 镜像之外的 state/，以 bind 挂入。改名 D 阶段之前同时挂在旧名 /var/lib/moto-* 下。 [docs/61-delivery-diagnostics-plan.md](../docs/61-delivery-diagnostics-plan.md) [docs/70-rungic-rebrand.md](../docs/70-rungic-rebrand.md)
 - toybox loop 的 autoclear 会在容器退出后留下失效的 dm 映射，下次启动前由 rootfs-image attach 检查并重建。LXC 早期日志目录要在镜像里预建。 [docs/79-g100-ci-execution.md](../docs/79-g100-ci-execution.md)
+- 安卓自带的 e2fsck/resize2fs（1.46）不认识系统盘镜像的 orphan_file 特性，不能离线检查或扩容。rootfs-image grow 只扩文件，下次启动时由容器自己的 resize2fs 在线扩 ext4（要进容器的 mount 与 PID 命名空间）。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 手机 toybox 的 `flock -n 9` 对继承的 fd 报 Bad file descriptor，首启锁用 Magisk BusyBox 的 `flock -n 文件 命令`。 [docs/79-g100-ci-execution.md](../docs/79-g100-ci-execution.md)
 - 不要升级时擅自关闭 SSH 等用户要求开启的服务。服务默认状态只在首次安装配置包时落地一次。 [docs/83-service-policy.md](../docs/83-service-policy.md)
 
