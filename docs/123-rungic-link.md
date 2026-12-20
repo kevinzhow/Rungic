@@ -19,19 +19,19 @@
 
 - 每一端有一把长期 P-256 密钥和一张自签名证书（有效期 100 年，CN 任意），生成一次后永不重签：`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 36500 -subj /CN=rungic-link`。**身份 = 证书 DER 的 SHA-256**，下文记作 `id`，以小写十六进制表示。（用整张证书而不是公钥信息，是为了两端都不必解析 ASN.1：Python `getpeercert(binary_form=True)` 与 Dart `X509Certificate.der` 直接可得。）
 - 手机：密钥与证书在 `~/.config/rungic-link/identity/`（0600）。已配对电脑列表在 `~/.config/rungic-link/peers.json`（0600）：`id`、名称、平台、允许的能力、配对时间、最近一次连接的时间与路径。
-- 电脑：私钥放系统安全存储（macOS 钥匙串，仅本机、不同步；Windows DPAPI；Linux Secret Service）。已配对手机记录 `id`、名称、已知地址列表（局域网地址、组网名）。
+- 电脑：私钥放系统安全存储（macOS 钥匙串，仅本机、不同步；Windows DPAPI；Linux Secret Service）。已配对手机记录 `id`、名称、已知地址列表（局域网地址、组网名，不存组网 IP）和手机最后报告的端口。
 - 证书不靠 CA 校验，只比对 `id`。地址可以随时变化，身份不变。
 
 ## 2. 发现与地址
 
-- **局域网**：手机经安卓 NSD 注册 `_rungic-link._tcp`，端口 47390，TXT：`v=1`、`id=<id 前 16 位>`、`name=<手机名称>`。容器内 pasta 不收发组播，所以注册由安卓侧完成（给平台桥加一个注册/注销操作）。
-- **SwiftWire**：电脑读本机 SwiftWire Agent 的 Peer 列表，或由用户填写组网名（例如 `g100.wire.net`），对其 47390 端口做 `info` 探测（见 §4）。
+- **局域网**：手机经安卓 NSD 注册 `_rungic-link._tcp`，端口为网关当前端口，TXT：`v=1`、`id=<id 前 16 位>`、`name=<手机名称>`。容器内 pasta 不收发组播，所以注册由安卓侧完成（给平台桥加一个注册/注销操作）。
+- **SwiftWire**：电脑读本机 SwiftWire Agent 的 Peer 列表，或由用户填写组网名（例如 `g100.wire.net`），每次连接前现解析地址，用配对记录里的端口（没有记录时用默认 47390）做 `info` 探测（见 §4）。
 - **手填**：IP 或域名。
 - 电脑对一台已配对手机的所有已知地址**并行发起连接，先完成 TLS 且 `id` 匹配的胜出**，局域网地址比组网地址早 300 ms 发起。网络变化时断开重连，重新竞速。
 
 ## 3. 传输
 
-- 一个 TCP 端口 **47390**，TLS 1.3，双向证书。
+- 一个 TCP 端口，默认 **47390**，网关配置项 `port` 可改；当前端口由 NSD 记录和 `hello`（§5）告诉电脑。TLS 1.3，双向证书。
 - 用 **ALPN** 区分连接用途，每种用途一条独立的 TLS 连接，避免大流量拖慢实时流：
 
 | ALPN | 用途 | 需要已配对 |
@@ -43,7 +43,8 @@
 | `rl-media/1` | 相册（第二期，本篇只占位） | 是，且允许“相册” |
 
 - 客户端证书：`rl-pair/1` 连接**不出示**客户端证书（证书放在 `pair.begin` 里）；其余连接**必须出示**。网关的 TLS 设置为“可选客户端证书”，信任锚就是已配对电脑的证书本身（自签名证书可直接作信任锚，`peers.json` 变化时重建 TLS 设置）：出示了未配对证书的连接在握手时即失败。握手后网关再核对：非 `rl-pair/1` 必须带证书、该能力已被允许；不满足时发一行错误（§5 格式，`code: not_paired` 或 `not_granted`）后关闭。12-20 已用 Python 3 `ssl` 与 openssl 生成的证书验证这一组合（已配对通过，未配对和无证书分别在握手时拒绝）。
-- 网关只监听容器内地址；局域网由独立网络模式的 pasta 转发 47390 进入容器（目前只转发 22，需增加）。G100 的 SwiftWire：`swiftwire-agent expose 47390`，并给 SwiftWire 那一层 pasta 增加 `-T 47390`，把组网入站转到容器。两者都待 G100 实测（#rungic:#107）。
+- 网关只监听容器内地址。局域网：独立网络模式的 pasta 转发网关端口进入容器（目前只转发 22，需增加）。
+- G100 的 SwiftWire：Agent 在自己那层 pasta 网络里有组网网卡 sw0（“no capture”只表示不接管全部流量）。12-20 实测：从 K17 经组网连入这层网络里的临时监听成功，这层网络经 `10.0.2.2` 能连到容器。做法是给这层 pasta 加 `-T <端口>`（从这层转发到容器），不绑定具体组网地址：这层网络对外可达的只有组网网卡（pasta 只转了两个代理端口进来），效果等同只对组网开放。Linux Agent 没有 `expose`，也不需要。`-T` 的监听地址与转入容器的目标地址待 G100 实测（#rungic:#108）；改动要重启 `swiftwire-g100.service`，会短暂断开经它出网的服务。
 
 ## 4. 配对（`rl-pair/1`）
 
@@ -73,7 +74,7 @@
 
 **错误代码**：`invalid`（参数错）、`not_paired`、`not_granted`、`unavailable`（底层服务不在，例如平台桥未连接）、`busy`、`failed`（底层执行失败，`message` 带原因）、`not_found`、`emergency`（紧急号码，请用手机拨打）。
 
-连接建立后网关先推一条 `{"event":"hello","v":1,"name":"G100","grants":[...],"device":{...}}`，`device` 同 `device.status` 结果。
+连接建立后网关先推一条 `{"event":"hello","v":1,"name":"G100","port":47390,"grants":[...],"device":{...}}`，`device` 同 `device.status` 结果；`port` 是网关当前端口，电脑存入配对记录。端口改了以后，电脑在局域网（NSD）或组网上连通一次即可更新；两条路都没有新记录时退回默认端口。
 
 ### 5.1 设备
 
@@ -126,11 +127,11 @@ RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
 - 网关拒绝未配对证书访问 `rl-pair/1` 以外的用途；`peers.json` 中能力未允许时拒绝对应请求。
 - `sms.send`、`call.dial` 只由电脑端用户的明确操作触发；网关记录每次调用（时间、电脑名称、号码，不记短信正文）到 `~/.local/state/rungic-link/actions.log`，手机“已连接的电脑”页可查看。
 - 网关和日志不得记录短信正文、通话音频、RDP 密码。
-- 47390 不在容器外的其他接口直接监听；对外只经 pasta 转发和 SwiftWire Expose。
+- 网关端口不在容器外的其他接口直接监听；对外只经两层 pasta 转发（局域网那层、SwiftWire 那层）。
 
 ## 9. 未决与待验
 
-- SwiftWire 组网入站（Expose + pasta `-T`）待 G100 实测；Linux Agent 的 `expose` 用法目前按 macOS 文档推断。
+- SwiftWire 组网入站：sw0 入站已实测可达；pasta `-T` 转发到容器待实测。G100 组网地址是否固定未核，所以电脑端只存组网名。
 - 真实去电、来电接通与通话音频只在 G100 上验证过音频接口本身（[63](63-call-proxy.md)）；`answer` 接通蜂窝来电未验收。
 - 手机端“连接电脑”确认界面放在安卓应用还是 Plasma，由实现任务决定；要求手机在两个环境下都能看到并确认。
 - 相册（`rl-media/1`）、通话记录、通知镜像在后续版本定义。
