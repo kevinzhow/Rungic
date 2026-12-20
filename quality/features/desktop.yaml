@@ -783,7 +783,12 @@ features:
         text: “独立网络”服务（默认打开）：Linux 有自己的网络命名空间，由 pasta 以 Rungic 应用的安卓 uid 替它联网，安卓和 VPN 应用把 Linux 当成 Rungic 应用（走 VPN、用 VPN 的 DNS、守分应用规则）。局域网 SSH、访问安卓服务的抽象 socket 与本机端口照常可用；强行停止 App 不影响网络。关掉后下次启动 Linux 时回到共享安卓的网络。
         evidence:
           - {doc: docs/116-own-network.md, date: 2026-10-06, note: "G100 S + SwiftWire：三类流量、中转、声音、SSH、强行停止 App、开关来回"}
+      - id: E10
+        text: 独立网络下，Linux 启动或重启后，排在 network-online.target 之后的服务（After= 与 Wants=network-online.target）启动时，eth0 已有 10.0.2.15/24 和经 10.0.2.2 的默认路由；共享安卓的网络时不等待。60 秒内没配好时等待服务失败，network-online.target 照常到达。
+        device: pasta 由安卓侧在 lxc-start 之后启动，它和容器里 systemd 的先后只能在手机上重启容器看到
     pitfalls:
+      - text: 独立网络的 eth0 由安卓侧的 pasta 在 lxc-start 之后配置，容器里的 systemd 这时已经在启动服务；NetworkManager 与 systemd-networkd 都被屏蔽，原先没有任何服务让 network-online.target 等网络。启动时读网络的服务（嵌套的用户态网络命名空间按当时的地址配置、绑定地址、启动时解析域名）可能拿到还没配好的网络。现在由 rungic-network-wait-online.service 等 eth0 配好。
+        docs: [docs/116-own-network.md]
       - text: 镜像只带一行占位注释的 /etc/resolv.conf，原先没有任何机制写入 DNS，新装设备的 Linux 程序解析不了域名（issue #7）。容器与安卓共用网络命名空间（lxc.net.0.type = none），可以直接用安卓默认网络的 DNS。严格模式的私人 DNS（DoT）不在此列：容器仍按普通 53 端口查询。
         docs: [docs/research/32-network-integration.md]
       - text: 独立网络以 Rungic 应用的 uid 联网，所以也受安卓按应用的网络限制：应用没在运行（开机后、强行停止后）时 netpolicy 以 APP_BACKGROUND 断网。rungic-runtime 每次开机把应用加进电池优化（deviceidle）白名单来豁免（2026-10-08，G100）；放在 rungic-runtime 而不是 firstboot，因为发布会更新前者、不会更新后者。
@@ -810,6 +815,7 @@ features:
       - desktop/rungic-own-network.service
       - desktop/rungic-network-mode.service
       - desktop/rungic-network-mode.path
+      - desktop/rungic-network-wait-online.service
       - packaging/rungic-plasma-bridges/postinst
       - system/rungic-plasma
       - system/network-manager.conf

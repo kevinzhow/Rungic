@@ -24,7 +24,8 @@
     "desktop/rungic-communication-audio.service",
     "desktop/rungic-own-network.service",
     "desktop/rungic-network-mode.service",
-    "desktop/rungic-network-mode.path"
+    "desktop/rungic-network-mode.path",
+    "desktop/rungic-network-wait-online.service"
   ],
   "depends": "libglib2.0-bin, rungic-plasma-config, python3, python3-gi, python3-dbus, gir1.2-adw-1, pulseaudio-utils, pipewire, bluedevil, gstreamer1.0-plugins-bad, passt, util-linux",
   "build_depends": [
@@ -45,7 +46,8 @@
       "rungic-plasma-bluetooth.service",
       "rungic-plasma-modem.service",
       "rungic-network-mode.service",
-      "rungic-network-mode.path"
+      "rungic-network-mode.path",
+      "rungic-network-wait-online.service"
     ],
     "user": [
       "rungic-plasma-media.service",

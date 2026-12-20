@@ -29,7 +29,7 @@ for po in "$SRC"/shared/po/*/rungic-shared.po; do
     mkdir -p "$DESTDIR/usr/share/locale/$lang/LC_MESSAGES"
     msgfmt -c --check-format -o "$DESTDIR/usr/share/locale/$lang/LC_MESSAGES/rungic-shared.mo" "$po"
 done
-for unit in rungic-plasma-network rungic-plasma-bluetooth rungic-plasma-modem rungic-own-network rungic-network-mode; do
+for unit in rungic-plasma-network rungic-plasma-bluetooth rungic-plasma-modem rungic-own-network rungic-network-mode rungic-network-wait-online; do
     install -Dm644 "$SRC/desktop/$unit.service" "$DESTDIR/usr/lib/systemd/system/$unit.service"
 done
 install -Dm644 "$SRC/desktop/rungic-network-mode.path" "$DESTDIR/usr/lib/systemd/system/rungic-network-mode.path"

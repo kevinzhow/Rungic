@@ -115,3 +115,75 @@ def test_the_host_daemon_needs_an_app_uid():
             assert stop.code
         else:
             raise AssertionError(argv)
+
+
+# What `ip -j -4 addr show scope global` lists while pasta sets up eth0, and with a shared network.
+PASTA_ETH0 = '[{"ifname": "eth0", "addr_info": [{"family": "inet", "local": "10.0.2.15", "prefixlen": 24, "scope": "global"}]}]'
+ANDROID_WLAN = '[{"ifname": "lo", "addr_info": []}, {"ifname": "wlan0", "addr_info": [{"family": "inet", "local": "192.168.5.20", "prefixlen": 24, "scope": "global"}]}]'
+
+
+def routes(gateway=None):
+    header = 'Iface\tDestination\tGateway\tFlags\n'
+    if gateway is None:
+        return header + 'eth0\t0002000A\t00000000\t0001\n'
+    return header + f"eth0\t00000000\t{format(struct.unpack('<I', socket.inet_aton(gateway))[0], '08X')}\t0003\n"
+
+
+# covers: desktop.network/E10
+def test_network_online_needs_pastas_address_and_default_route():
+    module = load()
+    own = module.global_ipv4(PASTA_ETH0)
+    assert own == [('eth0', '10.0.2.15/24')]
+    # Before pasta: no global address. pasta's link-local fallback when it found no address to copy
+    # is not global either.
+    assert module.global_ipv4('[]') == [] and module.global_ipv4('not json') == []
+    assert module.global_ipv4('[{"ifname": "eth0", "addr_info": [{"family": "inet", "local": "169.254.2.1", '
+                              '"prefixlen": 16, "scope": "link"}]}]') == []
+    assert module.network_state([], routes('10.0.2.2'), 'own') is None
+    assert module.network_state(own, routes(), 'own') is None, 'the address alone is not online'
+    assert module.network_state(own, routes('10.0.2.2'), 'own') == 'own'
+    # A shared network is Android's to configure: nothing to wait for.
+    assert module.network_state([], routes(), 'shared') == 'shared'
+    # The switch is on, but the Android side fell back to the shared network for this start: Android's
+    # addresses are there, which pasta never gives.
+    assert module.network_state(module.global_ipv4(ANDROID_WLAN), routes(), 'own') == 'shared'
+
+
+# covers: desktop.network/E10
+def test_wait_online_returns_once_pasta_configured_eth0_and_fails_after_the_timeout(monkeypatch, tmp_path, capsys):
+    module = load()
+    monkeypatch.setattr(module, 'MODE_FILE', str(tmp_path / 'network-mode'))
+    (tmp_path / 'network-mode').write_text('own\n')
+    polls = iter([[], [], [('eth0', '10.0.2.15/24')], [('eth0', '10.0.2.15/24')]])
+    route = iter([False, True])   # asked only once eth0 has the address
+    monkeypatch.setattr(module, 'read_addresses', lambda: next(polls))
+    monkeypatch.setattr(module, 'default_route_via_gateway', lambda _routes=None: next(route))
+    monkeypatch.setattr(module.time, 'sleep', lambda _s: None)
+    assert module.wait_online(timeout=60) == 0
+    assert 'eth0 10.0.2.15/24 via 10.0.2.2' in capsys.readouterr().out
+    # Never configured: fails (network-online.target is reached all the same, as with
+    # systemd-networkd-wait-online).
+    monkeypatch.setattr(module, 'read_addresses', lambda: [])
+    assert module.wait_online(timeout=0) == 1
+    # No switch file: the Android side started Linux on the shared network.
+    (tmp_path / 'network-mode').unlink()
+    assert module.wait_online(timeout=0) == 0
+
+
+# covers: desktop.network/E10
+def test_the_wait_is_part_of_network_online_target_and_installed():
+    import configparser
+    import json
+    unit = configparser.ConfigParser(interpolation=None, strict=False)
+    unit.read(ROOT / 'desktop/rungic-network-wait-online.service')
+    assert unit['Unit']['DefaultDependencies'] == 'no'
+    assert 'network-online.target' in unit['Unit']['Before'].split()
+    assert unit['Install']['WantedBy'] == 'network-online.target'
+    assert unit['Service']['Type'] == 'oneshot' and unit['Service']['RemainAfterExit'] == 'yes'
+    assert unit['Service']['ExecStart'] == '/usr/libexec/rungic-own-network wait-online'
+    package = json.loads((ROOT / 'packaging/rungic-plasma-bridges/package.json').read_text())
+    assert 'desktop/rungic-network-wait-online.service' in package['paths']
+    assert 'rungic-network-wait-online.service' in package['units']['system'], 'enabled when installed'
+    build = (ROOT / 'packaging/rungic-plasma-bridges/build.sh').read_text()
+    assert 'rungic-network-wait-online; do' in build
+    assert 'own-network.py" "$DESTDIR/usr/libexec/rungic-own-network"' in build

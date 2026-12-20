@@ -1,0 +1,19 @@
+# network-online.target for Linux's network (docs/116). With its own network, pasta configures eth0
+# from Android's side after the container started, while Linux's systemd already starts units. A
+# unit with After= and Wants=network-online.target starts only when eth0 has pasta's address and
+# default route. The wait-online services of NetworkManager and systemd-networkd are masked: neither
+# configures the network here (desktop/services/policy.json).
+[Unit]
+Description=Wait for Linux's network to be configured (docs/116)
+Documentation=file:///usr/share/doc/rungic-plasma-bridges/116-own-network.md
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=network-online.target shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/rungic-own-network wait-online
+
+[Install]
+WantedBy=network-online.target

@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 167 条功能、752 条体验，其中 704 条有检查。
+共 167 条功能、753 条体验，其中 705 条有检查。
 
 ## Agent 能力
 
@@ -2439,8 +2439,10 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - **E7** 用户手工写的 /etc/resolv.conf（没有 Rungic 标记行）或符号链接不被覆盖。（单元测试）
 - **E8** 手机显示 APK 不在时，网络状态与事件仍由独立硬件后端提供；故障明确报错，不重复提交操作。（单元测试）
 - **E9** “独立网络”服务（默认打开）：Linux 有自己的网络命名空间，由 pasta 以 Rungic 应用的安卓 uid 替它联网，安卓和 VPN 应用把 Linux 当成 Rungic 应用（走 VPN、用 VPN 的 DNS、守分应用规则）。局域网 SSH、访问安卓服务的抽象 socket 与本机端口照常可用；强行停止 App 不影响网络。关掉后下次启动 Linux 时回到共享安卓的网络。（单元测试、人工）
+- **E10** 独立网络下，Linux 启动或重启后，排在 network-online.target 之后的服务（After= 与 Wants=network-online.target）启动时，eth0 已有 10.0.2.15/24 和经 10.0.2.2 的默认路由；共享安卓的网络时不等待。60 秒内没配好时等待服务失败，network-online.target 照常到达。（单元测试；只能在手机上看：pasta 由安卓侧在 lxc-start 之后启动，它和容器里 systemd 的先后只能在手机上重启容器看到）
 
 注意：
+- 独立网络的 eth0 由安卓侧的 pasta 在 lxc-start 之后配置，容器里的 systemd 这时已经在启动服务；NetworkManager 与 systemd-networkd 都被屏蔽，原先没有任何服务让 network-online.target 等网络。启动时读网络的服务（嵌套的用户态网络命名空间按当时的地址配置、绑定地址、启动时解析域名）可能拿到还没配好的网络。现在由 rungic-network-wait-online.service 等 eth0 配好。 [docs/116-own-network.md](../docs/116-own-network.md)
 - 镜像只带一行占位注释的 /etc/resolv.conf，原先没有任何机制写入 DNS，新装设备的 Linux 程序解析不了域名（issue [docs/research/32-network-integration.md](../docs/research/32-network-integration.md)
 - 独立网络以 Rungic 应用的 uid 联网，所以也受安卓按应用的网络限制：应用没在运行（开机后、强行停止后）时 netpolicy 以 APP_BACKGROUND 断网。rungic-runtime 每次开机把应用加进电池优化（deviceidle）白名单来豁免（2026-10-08，G100）；放在 rungic-runtime 而不是 firstboot，因为发布会更新前者、不会更新后者。 [docs/121-acceptance-checklist.md](../docs/121-acceptance-checklist.md)
 - 共用安卓的网络时，Linux 的连接带着 uid 0、1000 进入安卓网络栈，安卓和 VPN 应用按系统身份处理。用户手机开 Clash 全局 VPN 时 root 的 TLS 失败而应用正常（2026-10-06）。独立网络让 Linux 以 Rungic 应用的身份联网；抽象 socket 属于网络命名空间，要中转。 [docs/116-own-network.md](../docs/116-own-network.md)
