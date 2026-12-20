@@ -17,7 +17,7 @@
 
 ## 1. 身份
 
-- 每一端有一把长期 P-256 密钥和一张自签名证书（有效期 100 年，CN 任意）。**身份 = 证书 SubjectPublicKeyInfo（DER）的 SHA-256**，下文记作 `id`，以小写十六进制表示。
+- 每一端有一把长期 P-256 密钥和一张自签名证书（有效期 100 年，CN 任意），生成一次后永不重签：`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 36500 -subj /CN=rungic-link`。**身份 = 证书 DER 的 SHA-256**，下文记作 `id`，以小写十六进制表示。（用整张证书而不是公钥信息，是为了两端都不必解析 ASN.1：Python `getpeercert(binary_form=True)` 与 Dart `X509Certificate.der` 直接可得。）
 - 手机：密钥与证书在 `~/.config/rungic-link/identity/`（0600）。已配对电脑列表在 `~/.config/rungic-link/peers.json`（0600）：`id`、名称、平台、允许的能力、配对时间、最近一次连接的时间与路径。
 - 电脑：私钥放系统安全存储（macOS 钥匙串，仅本机、不同步；Windows DPAPI；Linux Secret Service）。已配对手机记录 `id`、名称、已知地址列表（局域网地址、组网名）。
 - 证书不靠 CA 校验，只比对 `id`。地址可以随时变化，身份不变。
@@ -42,15 +42,15 @@
 | `rl-rdp/1` | 一路远程桌面 RDP 字节流 | 是，且允许“远程桌面” |
 | `rl-media/1` | 相册（第二期，本篇只占位） | 是，且允许“相册” |
 
-- 网关对 `rl-pair/1` 以外的连接，在 TLS 完成后检查客户端证书 `id` 是否在 `peers.json` 中且该能力被允许；不满足时发一行错误（§5 格式，`code: not_paired` 或 `not_granted`）后关闭。
+- 客户端证书：`rl-pair/1` 连接**不出示**客户端证书（证书放在 `pair.begin` 里）；其余连接**必须出示**。网关的 TLS 设置为“可选客户端证书”，信任锚就是已配对电脑的证书本身（自签名证书可直接作信任锚，`peers.json` 变化时重建 TLS 设置）：出示了未配对证书的连接在握手时即失败。握手后网关再核对：非 `rl-pair/1` 必须带证书、该能力已被允许；不满足时发一行错误（§5 格式，`code: not_paired` 或 `not_granted`）后关闭。12-20 已用 Python 3 `ssl` 与 openssl 生成的证书验证这一组合（已配对通过，未配对和无证书分别在握手时拒绝）。
 - 网关只监听容器内地址；局域网由独立网络模式的 pasta 转发 47390 进入容器（目前只转发 22，需增加）。G100 的 SwiftWire：`swiftwire-agent expose 47390`，并给 SwiftWire 那一层 pasta 增加 `-T 47390`，把组网入站转到容器。两者都待 G100 实测（#rungic:#107）。
 
 ## 4. 配对（`rl-pair/1`）
 
-帧格式同 §5（每行一个 JSON）。电脑是发起方。配对过程中电脑接受任意服务端证书，但记下其 `id`；手机记下电脑证书的 `id`。
+帧格式同 §5（每行一个 JSON）。电脑是发起方。配对过程中电脑接受任意服务端证书，但记下其 `id`；电脑在 `pair.begin` 里附上自己证书的 DER，手机由此得到电脑的 `id`。电脑此时并未证明持有私钥，但之后的每条连接都要用该证书完成 TLS 客户端认证，中间人换掉证书会让 6 位数字对不上，原样转发则之后无法冒充。
 
 1. 电脑 → `{"id":1,"op":"info"}`；手机 → `{"id":1,"ok":true,"v":1,"product":"rungic-link","name":"G100","phoneId":"<id>","pairing":true}`。`pairing` 表示手机此刻是否在“连接电脑”界面。只探测时到此关闭。
-2. 电脑生成 32 字节随机数 `nM`，发 `{"id":2,"op":"pair.begin","name":"Kevin 的 MacBook","platform":"macos","commit":"<hex SHA-256(nM)>"}`。手机不在“连接电脑”界面时回 `code: not_pairing`。
+2. 电脑生成 32 字节随机数 `nM`，发 `{"id":2,"op":"pair.begin","name":"Kevin 的 MacBook","platform":"macos","cert":"<base64 证书 DER>","commit":"<hex SHA-256(nM)>"}`。手机不在“连接电脑”界面时回 `code: not_pairing`。
 3. 手机生成 32 字节随机数 `nP`，回 `{"id":2,"ok":true,"nonce":"<hex nP>"}`。
 4. 电脑发 `{"id":3,"op":"pair.reveal","nonce":"<hex nM>"}`。手机核对 `SHA-256(nM)` 等于第 2 步的 `commit`，不等则回 `code: bad_commit` 并结束。
 5. 两端各自计算 6 位数字：`code = uint32_be(SHA-256("rungic-link-pair-v1" ‖ phoneId ‖ macId ‖ nP ‖ nM)[0..4]) mod 1000000`，左补零。`phoneId`、`macId` 为 32 字节原始摘要，`‖` 为字节拼接。两端同时显示。
