@@ -18,4 +18,31 @@ iptables -t nat -C POSTROUTING -o tap0 -j MASQUERADE 2>/dev/null ||
     iptables -t nat -A POSTROUTING -o tap0 -j MASQUERADE
 # Image pulls go through the phone's proxy when one is configured (rungic-firstboot.sh).
 if [ -r /etc/profile.d/proxy.sh ]; then . /etc/profile.d/proxy.sh; fi
-exec dockerd --data-root "$RUNGIC_DOCKER_DATA" --iptables=false --ip6tables=false "$@"
+# Android's 6.6 kernel never applies overlayfs's override_creds default (ovl_init_fs_context
+# leaves it off): copy-up then runs as the calling user, so a non-root user in a container cannot
+# create anything in a directory of the image (apt as _apt in /tmp: EACCES). Docker cannot pass
+# mount options to the containerd it starts, so containerd runs here with override_creds=on.
+CONTAINERD_STATE=$XDG_RUNTIME_DIR/rungic-containerd
+CONTAINERD_SOCK=$CONTAINERD_STATE/containerd.sock
+mkdir -p "$CONTAINERD_STATE"
+# A socket left by the previous run would end the wait below before this containerd listens.
+rm -f "$CONTAINERD_SOCK" "$CONTAINERD_SOCK.ttrpc"
+cat > "$CONTAINERD_STATE/config.toml" <<TOML
+version = 3
+root = "$RUNGIC_DOCKER_DATA/containerd/daemon"
+state = "$CONTAINERD_STATE/state"
+disabled_plugins = ["io.containerd.grpc.v1.cri", "io.containerd.internal.v1.tracing"]
+[grpc]
+  address = "$CONTAINERD_SOCK"
+[ttrpc]
+  address = "$CONTAINERD_SOCK.ttrpc"
+[plugins.'io.containerd.snapshotter.v1.overlayfs']
+  mount_options = ["override_creds=on"]
+TOML
+containerd --config "$CONTAINERD_STATE/config.toml" &
+i=0
+until [ -S "$CONTAINERD_SOCK" ]; do
+    i=$((i + 1)); [ "$i" -le 100 ] || { echo "rungic-docker: containerd did not start" >&2; exit 1; }
+    sleep 0.1
+done
+exec dockerd --containerd "$CONTAINERD_SOCK" --data-root "$RUNGIC_DOCKER_DATA" --iptables=false --ip6tables=false "$@"

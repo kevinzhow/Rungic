@@ -1026,8 +1026,15 @@ features:
         text: rootful 的 docker.service、containerd.service 被屏蔽，不会开机失败。
         evidence:
           - {doc: docs/85-lxc-rootless-docker.md, date: 2026-09-28}
+      - id: E7
+        text: 容器里的普通用户也能写镜像原有的目录（apt 以 _apt 身份写 /tmp），Dockerfile 里的 apt-get update 和 docker build 能完成；存储用内核 overlayfs，不用 fuse-overlayfs。
+        evidence:
+          - {doc: docs/85-lxc-rootless-docker.md, date: 2026-12-20, note: "G100：nobody 与 _apt 在 ubuntu:noble 的 /tmp 建文件通过"}
+        device: 问题出在手机的安卓 6.6 内核（overlayfs 不读 override_creds 默认值），只有手机能复现
     pitfalls:
       - text: 容器与安卓共用网络命名空间且没有 net_admin/net_raw，rootful Docker 不可用。不要为它把 net_admin 还给整个容器。
+        docs: [docs/85-lxc-rootless-docker.md]
+      - text: 安卓 6.6 内核的 overlayfs 建挂载时不读 override_creds 的模块默认值（参数显示 Y，实际是关的）：复制上层时用调用者的权限，普通用户在镜像原有目录里建文件得到 EACCES，root 不受影响。containerd 由 dockerd-child 自己启动，overlay 快照器挂载时显式带 override_creds=on。不要改用 fuse-overlayfs，它把编译这类大量读写的工作拖慢数倍。
         docs: [docs/85-lxc-rootless-docker.md]
       - text: 曾把可写的 /proc/sys/net 绑到整个容器，容器 root 实际能写安卓的网络 sysctl。只能在 rootless Docker 自己的 mount namespace 里绑定。
         docs: [docs/85-lxc-rootless-docker.md]

@@ -65,3 +65,21 @@
 - 逐项核对：namespaces（含 NET/USER）、cgroups（MEMCG、CPUSETS、CGROUP_BPF、FREEZER）、SECCOMP_FILTER、VETH、BRIDGE、iptables filter/NAT/MASQUERADE、conntrack、OVERLAY_FS、BLK_DEV_LOOP、EXT4、KEYS 在整包内核与运行内核中均为 `y`。
 - Moby `contrib/check-config.sh` 对两者给出相同的缺项清单（bridge netfilter、`xt_addrtype`、IPVS、nftables、CGROUP_PIDS/DEVICE 等），上文“需要的环境条件”已绕开其中的网络部分。
 - 边界：由固定源码与片段推导的配置；G100 刷入后应以其 `/proc/config.gz` 复核。
+
+## 普通用户写不了镜像目录：安卓内核的 overlayfs 缺陷（2026-12-20，G100）
+
+现象：在 G100 上编 miaojiandao-api 的镜像，Dockerfile 的 `apt-get update` 报 `Couldn't create temporary file /tmp/apt.conf.XXXX`。容器里 root 能写镜像原有的 `/tmp`（1777），`nobody`、`_apt` 写不了（EACCES）；同一目录 root 先写过一次（已复制到上层）后，普通用户就能写。上面 E1 的"镜像已有目录写入"当时只用 root 验过。
+
+根因（已核实）：安卓通用内核 android15-6.6 的 `fs/overlayfs/params.c` 里，`ovl_init_fs_context` 给 `redirect_dir`、`index`、`metacopy` 等设了模块默认值，唯独没设安卓补丁加的 `override_creds`，`ofs` 用 `kzalloc` 分配，于是它恒为关闭；`/sys/module/overlay/parameters/override_creds` 显示的 `Y` 不起作用。override_creds 关闭时，复制上层用的是发起写入的用户的权限，而上层与工作目录属于挂载者，普通用户就被拒。
+
+复现与验证（不经 Docker，`unshare --map-auto --map-root-user -m` 里手动挂 overlay，lower 里一个 1777 目录，`setpriv --reuid 1000` 建文件）：`userxattr` 失败，`userxattr,override_creds=on` 成功，`override_creds=off` 失败；容器 root（不进 userns）结果相同。
+
+修复：Docker 自己起的 containerd 不能加挂载参数，`dockerd-child` 改为先启动 containerd（配置写在 `$XDG_RUNTIME_DIR/rungic-containerd/`，root 仍是 `$RUNGIC_DOCKER_DATA/containerd/daemon`，原有镜像保留），overlay 快照器 `mount_options = ["override_creds=on"]`，再以 `dockerd --containerd` 连接。实测：存储为 containerd 的 overlayfs 快照器，`nobody` 与 `_apt` 在 `ubuntu:noble` 的 `/tmp` 建文件通过，`apt-get update` 通过。
+
+曾试过的 fuse-overlayfs（`daemon.json` 设 `storage-driver`）也能绕开权限问题，但 Swift 编译时 CPU 七成耗在内核与 FUSE 转发上，放弃。内核侧的根本修复是在 `ovl_init_fs_context` 补上 `ofs->config.override_creds = ovl_override_creds_def;`，需要自编内核，未做。
+
+另：Docker 29 的 `docker build` 需要 buildx 插件，`rungic-docker` 依赖加上 `docker-buildx`。
+
+## 编译机的内存上限（2026-12-20，G100）
+
+Linux 内存上限的默认档是 4096 MiB（内存加交换 5120 MiB，见 `install.memory-limit`）。G100 作为 CI 编 Swift release 镜像时在这个上限触发 OOM（`oom_memcg=/rungic-plasma`），当时安卓的 zram 交换还剩约 7 GB。做编译机时在设备面板选"不限"（`rungic-plasma memory-limit unlimited`），内存与交换都不设上限。
