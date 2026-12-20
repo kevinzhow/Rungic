@@ -49,6 +49,23 @@ pasta 用 `setpriv` 切到应用 uid，带环境能力 sys_admin、net_admin、n
 - 默认值在 rungic-plasma-bridges 安装时设置一次（记在 `/var/lib/rungic/service-defaults`），用户关掉以后升级不会再打开。
 - 建不起来时写 `network-mode.failed`：找不到容器进程或应用 uid、中转进程起不来、没装 pasta、pasta 一启动就退出（连续三次）。下一次启动用共享网络一次，然后再试独立网络。
 
+## 启动顺序与 network-online.target（2026-12-20）
+
+问题：eth0 由安卓侧在 `lxc-start` 返回之后配置（`own_network_start` 先等 `lxc-info` 拿到容器的 PID，`host` 再等 `/dev/net/tun`，然后才启动 pasta）。这时容器里的 systemd 已经在启动服务。原先 network-online.target 不等任何东西：NetworkManager 和 systemd-networkd 连同它们的 wait-online 服务都被屏蔽（`desktop/services/policy.json`），Rungic 的 network-manager.py 只是 D-Bus 接口，不配置网卡。所以写了 `After=network-online.target` 的服务也可能在 eth0 还没有地址时启动。
+
+启动时读网络的服务会因此出错，而且网络之后配好也不会自己恢复：
+- 在服务里运行嵌套的用户态网络命名空间（如 `pasta --config-net`），它按启动那一刻的地址配置。2026-12-20 G100 上 Linux 重启后，这样一个服务早于 eth0 启动：内层只拿到 169.254.2.1，服务监听的地址不存在，约 7 分钟里所有连接被重置。
+- 绑定 10.0.2.15 的服务；启动时解析域名的服务。
+
+做法：`rungic-network-wait-online.service`（rungic-plasma-bridges，安装时启用）是 network-online.target 的等待服务，和 systemd-networkd-wait-online 的接法一样（`WantedBy=` 与 `Before=network-online.target`）。它运行 `rungic-own-network wait-online`：
+- 独立网络：等到 eth0 有 10.0.2.15/24，且主路由表有经 10.0.2.2 的默认路由。
+- 共享安卓的网络：不等。网络由安卓配置。这次启动用哪种网络按 `/var/lib/rungic-host/network-mode` 判断；开关是 own 但安卓侧这次退回共享网络时，能看到 pasta 不会给的全局地址（安卓的 wlan0 等），也立即返回。
+- 60 秒内没配好：服务失败（`systemctl --failed` 能看到），network-online.target 照常到达，和 systemd-networkd-wait-online 超时一样。
+
+保证：需要网络的服务写 `After=network-online.target` 和 `Wants=network-online.target`，启动时 eth0 已配好地址和默认路由。只写 `network.target` 不够。DNS 不在这个条件里：`/etc/resolv.conf` 由 network-manager.py 写，开机时沿用上一次的服务器（见上文）。
+
+检查：离线 `tools/tests/test_own_network.py`（地址和路由的判断、等待与超时、单元和打包）。实机未验，见下文“检查”。
+
 ## 原型（2026-10-06，G100 S，不重启容器）
 
 在运行中的容器旁边另起一个网络命名空间验证同样的链路：
@@ -72,6 +89,7 @@ pasta 用 `setpriv` 切到应用 uid，带环境能力 sys_admin、net_admin、n
   - 局域网 SSH 进来；
   - 吞吐和 CPU；
   - 强行停止 Rungic App 后网络照常，App 回来后正常。
+- 实机，network-online.target（2026-12-20 加，未验）：重启 Linux 若干次，`systemctl show -p ActiveEnterTimestampMonotonic network-online.target` 晚于 eth0 拿到 10.0.2.15 的时间，`rungic-network-wait-online` 为 active；一个 `After=`/`Wants=network-online.target` 的测试服务启动时记下的 `ip -4 addr` 和 `ip route` 已有 10.0.2.15/24 与经 10.0.2.2 的默认路由；开关关掉后的共享网络下它立即返回；桌面启动时间不变（桌面不应等它）。
 
 ## 实机验收（2026-10-06，G100 S，SwiftWire 开着）
 

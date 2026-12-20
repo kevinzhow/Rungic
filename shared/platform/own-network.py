@@ -18,6 +18,9 @@ TUN failed for root while apps worked).
   rungic-own-network status               in Linux: whether its own network is up (the switch's unit).
   rungic-own-network mode                 in Linux: writes the switch to the file the Android side
                                           reads at the next start (/var/lib/rungic-host/network-mode).
+  rungic-own-network wait-online          in Linux, before network-online.target: returns when eth0
+                                          has pasta's address and default route, or at once when
+                                          Linux shares Android's network.
 
 The switch is the unit rungic-own-network.service, enabled or not; it takes effect when Linux next
 starts (a namespace is chosen before systemd runs).
@@ -52,6 +55,9 @@ RELAYED = {'com.rungic.device.v1': 0, 'com.rungic.calls.v1': 0, 'com.rungic.clip
 CLIENT_UIDS = (0, 1000)
 CLONE_NEWNET = 0x40000000
 RESTART_MAX_S = 30
+# network-online.target (rungic-network-wait-online.service): how long to wait for pasta's link.
+# The Android side starts pasta after lxc-start returns, while Linux's systemd already starts units.
+WAIT_ONLINE_S = 60
 
 
 def log(*parts):
@@ -252,6 +258,69 @@ def status():
     return 0
 
 
+def global_ipv4(text):
+    """(interface, address/prefix) of each global IPv4 address in `ip -j -4 addr show scope global`."""
+    try:
+        links = json.loads(text or '[]')
+    except ValueError:
+        return []
+    return [(link.get('ifname'), f"{info.get('local')}/{info.get('prefixlen')}")
+            for link in links for info in link.get('addr_info', [])
+            if info.get('family') == 'inet' and info.get('scope') == 'global']
+
+
+def network_state(addresses, routes, mode):
+    """'own' when eth0 has pasta's address and default route; 'shared' when Linux shares Android's
+    network: the switch was off at this start, or an address that pasta never gives is present (the
+    Android side fell back to the shared network after a failure). None: not online yet. Android
+    manages a shared network, so Linux has nothing to wait for then."""
+    if mode != 'own':
+        return 'shared'
+    link = (INTERFACE, f'{ADDRESS}/{PREFIX}')
+    if link in addresses and default_route_via_gateway(routes):
+        return 'own'
+    if any(address != link for address in addresses):
+        return 'shared'
+    return None
+
+
+def read_addresses():
+    try:
+        result = subprocess.run(['ip', '-j', '-4', 'addr', 'show', 'scope', 'global'],
+                                capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return global_ipv4(result.stdout) if result.returncode == 0 else []
+
+
+def read_mode():
+    try:
+        with open(MODE_FILE) as stream:
+            return stream.read().strip()
+    except OSError:
+        return 'shared'   # the Android side uses its own network only when this file says own
+
+
+def wait_online(timeout=WAIT_ONLINE_S, poll=0.25):
+    """network-online.target's condition: pasta configures eth0 from Android's side after the
+    container started, so a unit that reads the network at its start (binds the address, copies it
+    into a nested namespace, resolves a name) must start after it. Fails after `timeout`, as
+    systemd-networkd-wait-online does; network-online.target is reached all the same."""
+    mode = read_mode()
+    deadline = time.monotonic() + timeout
+    while True:
+        state = network_state(read_addresses(), None, mode)   # None: /proc/net/route
+        if state:
+            print(f'{INTERFACE} {ADDRESS}/{PREFIX} via {GATEWAY}' if state == 'own' else
+                  'Linux shares Android\'s network: Android configures it')
+            return 0
+        if time.monotonic() >= deadline:
+            print(f'{INTERFACE} has no {ADDRESS}/{PREFIX} with a default route via {GATEWAY} after '
+                  f'{timeout} s', file=sys.stderr)
+            return 1
+        time.sleep(poll)
+
+
 def mode(enabled=None):
     """Write the switch where the Android side reads it at the next start."""
     if enabled is None:
@@ -280,6 +349,8 @@ def main(argv):
         return status()
     if len(argv) >= 2 and argv[1] == 'mode':
         return mode()
+    if len(argv) >= 2 and argv[1] == 'wait-online':
+        return wait_online()
     print(__doc__)
     return 2
 
