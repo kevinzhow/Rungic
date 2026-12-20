@@ -169,7 +169,7 @@ RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
 
 ### 与契约有出入或契约未写明的地方
 
-- **hello 带 `port`、端口可配置**：按协调方转来的协议修订（protocol 分支 7f73fe3，本分支尚未包含该提交）实现：`hello` 多一个 `port` 字段，端口取自 `config.json` 的 `port`。
+- **hello 带 `port`、端口可配置**：按 §3、§5 实现：`hello` 多一个 `port` 字段，端口取自 `config.json` 的 `port`。
 - **`device.status`**：只给拿得到的字段。`sims` 暂缺（Linux 一侧没有带 subscription 和默认短信/语音卡的 SIM 列表）；`charging` 表示接着外电（`plugged != 0`）；网络只区分 `wifi`/`cellular`/`none`，以太网等其他类型不给 `network`。推送格式取 `{"event":"device.status","device":{...}}`，与 hello 一致（§5.1 没写形状）。
 - **短信**：平台桥 `list` 每次最多 100 条、没有 `before`，且草稿和发件箱也占名额。`sms.threads` 由最近 100 条分组（号码按 `SmsState.sameNumber` 归并），`count`、`unread` 只在这 100 条内，另给 `truncated`；`sms.list` 的 `before` 翻页也只在该号码最近 100 条内，超出时 `truncated`。草稿、发件箱、失败（`box` 不是 inbox/sent）不列出。翻得更远需要平台桥加 `before`。
 - **通话**：InCallBridge 只给 `id`、`state`、`number`。`direction` 由网关第一次看到的状态推断（响铃为 `in`，拨号中或从电脑拨出为 `out`；网关启动时已接通的通话没有 `direction`），`since` 是网关看到该状态的时间；从列表消失的通话在 `call.state` 里报一次 `ended`。CallDaemon 受理拨号时通话还没进列表，`call.dial` 最多等 10 秒找到新通话后回 `{"call":{...}}`，找不到回 `{"call":null}`。`call.mute` 回 `unavailable`（InCallBridge 的 `mute` 只有 root 能调，CallDaemon 不转发）。
@@ -192,7 +192,7 @@ python3 tools/feature_inventory.py check --strict
 
 ### 实机验收（未做）
 
-- 在 G100 上装包、启用服务，`rungic-link status` 看监听地址；确认独立网络模式下容器内 47390 只经 pasta 转发可达（目前只转发 22，需在安卓侧增加），SwiftWire 需 `expose 47390` 与 pasta `-T 47390`（§3、§9）。
+- 在 G100 上装包、启用服务，`rungic-link status` 看监听地址；确认独立网络模式下容器内 47390 只经 pasta 转发可达（目前只转发 22，需在安卓侧增加），SwiftWire 组网入站由 `rungic-link-mesh` 按 §3 的三种情况处理（尚未实现）。
 - 从电脑用 `rungic-link-client` 配对、`call device.status`、`sms.threads`；收一条真实短信看 `sms.received` 的时延（应在 3 秒左右）。
 - 真实来电：`call.state` 响铃、`call.answer` 接通（§9 指出 answer 接通蜂窝来电尚未验收）、rl-audio 接管后双方声音；CallDaemon 读上行时 5 秒超时，电脑端须持续送 PCM（静音也送）。
 - `desktop.session` 后用 RDP 客户端经 `rungic-link-client rdp` 连入；核对 `certSha256` 与 RemoteSurface Host 实际证书一致。
