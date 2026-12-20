@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 168 条功能、760 条体验，其中 711 条有检查。
+共 168 条功能、762 条体验，其中 713 条有检查。
 
 ## Agent 能力
 
@@ -2527,7 +2527,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 #### 电脑配对与连接（Rungic Link 手机网关）（实验）
 
-`desktop.rungic-link` · Linux 系统功能 — 手机容器里的 rungic-link 网关在 47390 端口（可配置）用 TLS 1.3 和 ALPN 接待已配对的电脑：数字比较配对，之后经已有的平台桥、CallDaemon 和 rungic-remote 提供短信、电话、通话音频和远程桌面。电脑端应用另行实现。第一片的推送由网关轮询代替（短信 3 秒、通话 1 秒）。
+`desktop.rungic-link` · Linux 系统功能 — 手机容器里的 rungic-link 网关在 47390 端口（可配置）用 TLS 1.3 和 ALPN 接待已配对的电脑：数字比较配对，之后经已有的平台桥、CallDaemon 和 rungic-remote 提供短信、电话、通话音频和远程桌面。电脑端应用另行实现。第一片的推送由网关轮询代替（短信 3 秒、通话 1 秒）。第二片加局域网发现（安卓 NSD，经平台桥注册）、pasta 转发网关端口和 SwiftWire 组网入站的 rungic-link-mesh。
 
 经由接口：`platform-bridge`、`telephony`、`device-backend`
 
@@ -2537,12 +2537,17 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - **E4** 在电脑上看短信会话、读某个号码的短信、发短信。发送结果与 rungic-sms 相同，不自动重试；日志和 actions.log 不记短信正文，只记时间、电脑和号码。（单元测试）
 - **E5** 在电脑上看通话、拨号、接听、挂断和按键，紧急号码被拒绝；新短信、通话状态和设备状态推送到已允许的电脑，每条只推一次。（单元测试）
 - **E6** 电脑开远程桌面时拿到 RDP 账号、密码和证书指纹，rl-rdp 原样转发到本机 3390；rl-audio 把一路通话的 24 kHz PCM 与 CallDaemon 双向转接。（单元测试）
-- **E7** 从局域网和 SwiftWire 组网连到手机网关，真实来电时电脑在 1 秒左右收到 call.state，接管通话声音后对方听得清。（缺口：还没有电脑端应用和手机端 47390 入站转发（docs/123 §3、§9），尚无实机验收场景；离线只测了经替身的同一条路径（E2–E6）。；只能在手机上看：入站要经安卓侧 pasta 转发 47390 和 SwiftWire Expose；来电、通话音频与短信推送的时延依赖真实蜂窝网络和 CallDaemon，替身测不到。）
+- **E7** 从局域网和 SwiftWire 组网连到手机网关，真实来电时电脑在 1 秒左右收到 call.state，接管通话声音后对方听得清。（缺口：还没有电脑端应用，尚无实机验收场景；离线只测了经替身的同一条路径（E2–E6）和两条入站各自的部件（E8、E9）。；只能在手机上看：入站经安卓侧 pasta 的端口转发（E8）和 rungic-link-mesh（E9）；来电、通话音频与短信推送的时延依赖真实蜂窝网络和 CallDaemon，替身测不到。）
+- **E8** 局域网：Linux 用独立网络时，电脑在局域网里按 `_rungic-link._tcp` 找到手机（TXT v=1、手机 id 前 16 位、名称），经安卓侧 pasta 转发的网关端口连上。转发的端口就是网关配置的端口（1024–65535，否则 47390），pasta 下次启动时生效；网关停止时注销，平台桥不在时网关照常运行、只是不能被发现。共享安卓网络时网关只听 127.0.0.1，不注册也不能从局域网连。（单元测试；只能在手机上看：NSD 由 Rungic 应用的 NsdManager 在安卓网络上注册，pasta 的转发在安卓网络命名空间里监听；电脑能否发现、能否连上只能在手机和局域网上看。）
+- **E9** SwiftWire 组网：rungic-link-mesh（root 服务，默认不启用）按设备实际情况三选一：Agent 在自己的网络命名空间里有 sw0 时进入该命名空间监听网关端口、把字节原样转到该命名空间的网关地址（pasta 映射到容器）；Agent 在容器网络里有 sw0 时不转发；没有 Agent（安卓 VPN 应用）时不转发并记一条日志。Agent 重启（新 PID、新命名空间）或端口改变后自动换掉转发；网关不在监听时不转发；转发进程监听后降为 nobody，TLS 端到端不变。（单元测试；只能在手机上看：Agent 所在命名空间、sw0、pasta 的网关映射和组网入站只在 G100 / G100 S 上存在，替身用假的 /proc 和本机回环测判断与转发。）
 
 注意：
 - 推送是临时的轮询（短信每 3 秒按时间水位、通话每 1 秒、设备状态每 10 秒），只在有电脑连着时运行。安卓侧 ContentObserver 与 InCallBridge 回调写好后，换掉 events.py 里的轮询器即可，协议层不动。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - 平台桥的短信列表每次最多 100 条、没有 before：会话列表和翻页只在最近 100 条里，超出时 truncated。device.status 暂无 sims；desktop.session 暂无 width/height；call.mute 回 unavailable（CallDaemon 不转发 mute）。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - 手机端“连接电脑”确认界面还没有，第一片用命令行 `rungic-link pair` 确认（Confirmer 接口可换成安卓或 Plasma 对话框）。服务默认不启用。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- pasta 的端口转发在启动时固定：网关端口改了，局域网要等 pasta 下次启动（重启 Linux，或在 Linux 里以 root 结束 /run/rungic-own-network/status.json 记的 pasta，所有 Linux 连接会断一下）。转发进 Linux 的端口在网关没开时也在，连上即断。 [docs/123-rungic-link.md](../docs/123-rungic-link.md) [docs/116-own-network.md](../docs/116-own-network.md)
+- 组网转发进来的连接在网关看来都来自 127.0.0.1（pasta 把网关地址映射到容器回环），配对失败的锁定对所有组网来源共用一个计数。若 SwiftWire 那层 pasta 开着 `-t auto`，它会把该命名空间里监听的端口反向转回容器；rungic-link-mesh 只在网关已占住端口时才监听，避免被抢，实机要核对那层 pasta 的参数。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- 安卓 NSD 的平台桥操作（AndroidNsdBridge）已编译（javac + d8），未打进 APK、未在手机上运行；Android 16 的本地网络权限等是否影响 NsdManager 注册未核。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 
 文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)
 
@@ -3164,7 +3169,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 | 接口 | 说明 | 使用它的功能 | 使用方测试 | 提供方测试 |
 |---|---|---|---|---|
-| `platform-bridge` 平台桥 | Rungic 应用通过 files/tmp/platform.sock 提供 Unix socket 接口，每行传输一个 JSON 对象。接口涵盖状态、显示、亮度、方向、振动、设置面板、桌面模式、助理屏、电视、导播台和文字提交。 | `agent.voice`、`agent.progress`、`agent.task-control`、`agent.phone-mode`、`agent.workspaces`、`agent.where`、`delivery.acceptance`、`delivery.agent-diagnostics`、`delivery.release-checklist`、`delivery.system-tests`、`desktop-mode.on-off`、`desktop-mode.floating-window`、`desktop-mode.fullscreen`、`desktop-mode.cast-connect`、`desktop-mode.tv-computer-mode`、`desktop-mode.tv-touchpad`、`desktop-mode.audio-follow`、`desktop-mode.director`、`desktop-mode.tv-director`、`desktop-mode.remote-viewing`、`desktop-mode.cast-test-pattern`、`desktop.orientation`、`desktop.resolution-refresh`、`desktop.brightness`、`desktop.host-bridges`、`desktop.rungic-link`、`desktop.power`、`desktop.device-panel` | 13 | 1 |
+| `platform-bridge` 平台桥 | Rungic 应用通过 files/tmp/platform.sock 提供 Unix socket 接口，每行传输一个 JSON 对象。接口涵盖状态、显示、亮度、方向、振动、设置面板、桌面模式、助理屏、电视、导播台、文字提交，以及 Rungic Link 在局域网上的 NSD 注册与注销。 | `agent.voice`、`agent.progress`、`agent.task-control`、`agent.phone-mode`、`agent.workspaces`、`agent.where`、`delivery.acceptance`、`delivery.agent-diagnostics`、`delivery.release-checklist`、`delivery.system-tests`、`desktop-mode.on-off`、`desktop-mode.floating-window`、`desktop-mode.fullscreen`、`desktop-mode.cast-connect`、`desktop-mode.tv-computer-mode`、`desktop-mode.tv-touchpad`、`desktop-mode.audio-follow`、`desktop-mode.director`、`desktop-mode.tv-director`、`desktop-mode.remote-viewing`、`desktop-mode.cast-test-pattern`、`desktop.orientation`、`desktop.resolution-refresh`、`desktop.brightness`、`desktop.host-bridges`、`desktop.rungic-link`、`desktop.power`、`desktop.device-panel` | 14 | 1 |
 | `kwin-android-host` KWin 安卓宿主 | KWin 的 android-host 后端连接 Rungic 应用内的宿主。接口提供输出、帧时钟、零拷贝呈现、显式同步、空闲抑制和投屏输出。 | `agent.workspaces`、`apps.gpu`、`apps.vulkan`、`apps.xwayland-gpu`、`delivery.acceptance`、`delivery.trace`、`delivery.probes`、`desktop-mode.tv-computer-mode`、`desktop-mode.external-screen`、`desktop-mode.tv-director`、`desktop-mode.apk-fullscreen`、`desktop.session`、`desktop.panels`、`desktop.orientation`、`desktop.host-display`、`desktop.resolution-refresh`、`desktop.display-size`、`desktop.power`、`install.desktop-entry`、`install.app-restart-recovery`、`install.apk-build` | — | 5 |
 | `host-input` 宿主输入 | Android 将触摸、按键、指针、手势和输入法文字送入 KWin。输入方式包括直接触摸、触控板、电视遥控和键盘。 | `delivery.acceptance`、`delivery.ui-automation`、`delivery.release-checklist`、`desktop-mode.fullscreen`、`desktop-mode.fullscreen-touch`、`desktop-mode.tv-computer-mode`、`desktop-mode.tv-touchpad`、`desktop-mode.apk-fullscreen`、`desktop.touch`、`desktop.edge-back`、`desktop.android-text` | — | 1 |
 | `camera` 相机 | Android Camera2 通过 PipeWire 相机节点 rungic.camera.N 提供画面，并按需开关相机。平台桥的 capture-info 查询返回可用相机。 | `apps.camera`、`apps.snapshot`、`apps.plasma-camera`、`apps.firefox`、`delivery.acceptance`、`delivery.release-checklist`、`delivery.probes` | 2 | 3 |

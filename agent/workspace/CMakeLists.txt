@@ -80,6 +80,9 @@ install(FILES rungic-workspace@.service rungic-remote.service rungic-link.servic
 # enabled by the package (packaging/rungic-agent-screen/package.json units): pairing a computer is opt-in.
 file(GLOB RUNGIC_LINK_MODULES rungic_link/*.py)
 install(FILES ${RUNGIC_LINK_MODULES} DESTINATION lib/rungic-link/rungic_link)
+# Its SwiftWire mesh inbound (rungic_link/mesh.py): a root service, likewise not enabled by the package.
+install(PROGRAMS rungic-link-mesh DESTINATION libexec)
+install(FILES rungic-link-mesh.service DESTINATION lib/systemd/system)
 install(FILES defaults/kwinrc DESTINATION share/rungic-workspace/defaults)
 install(PROGRAMS rungic-workspace-a11y rungic-agent-wakelock DESTINATION libexec)
 install(FILES rungic-agent-wakelock.service DESTINATION lib/systemd/system)

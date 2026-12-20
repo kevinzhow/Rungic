@@ -3,6 +3,7 @@
 only the capabilities it needs, the relays pass on only Linux's root and user, the status reads
 pasta's route, and the switch is written where the Android side reads it."""
 import importlib.machinery
+import json
 import os
 import importlib.util
 import socket
@@ -30,8 +31,58 @@ def test_pasta_runs_as_the_app_with_its_link_and_ports():
     assert '--runas' not in argv, 'pasta drops to the uid before entering the namespace and then cannot'
     tail = argv[argv.index('pasta'):]
     assert tail[tail.index('--netns') + 1] == '/run/x/netns'
-    for flag, value in (('-I', 'eth0'), ('-a', '10.0.2.15'), ('-g', '10.0.2.2'), ('-t', '22'), ('-T', 'auto')):
+    for flag, value in (('-I', 'eth0'), ('-a', '10.0.2.15'), ('-g', '10.0.2.2'), ('-t', '22,47390'), ('-T', 'auto')):
         assert tail[tail.index(flag) + 1] == value
+    # Rungic Link's gateway port as configured (docs/123 §3), in the same spec as SSH's.
+    tail = load().pasta_argv(10353, '/run/x/netns', link=50000)
+    assert tail[tail.index('-t') + 1] == '22,50000' and tail.count('-t') == 1
+    tail = load().pasta_argv(10353, '/run/x/netns', link=None)
+    assert tail[tail.index('-t') + 1] == '22'
+
+
+# covers: desktop.rungic-link/E8
+def test_a_pasta_that_ends_at_start_with_the_link_port_starts_once_without_it():
+    module = load()
+    read = lambda: 50000                                              # noqa: E731
+    assert module.link_for_start(None, False, read) == 50000          # the first start
+    assert module.link_for_start(50000, False, read) == 50000         # after a long run: read again
+    assert module.link_for_start(50000, True, read) is None           # ended at start: without it once
+    assert module.link_for_start(None, True, read) == 50000           # still ending: not the port, try it again
+
+
+# covers: desktop.rungic-link/E8
+def test_the_forwarded_link_port_is_the_gateways_setting_read_safely(tmp_path):
+    module = load()
+    config = tmp_path / 'config.json'
+    assert module.link_port(str(config)) == 47390                       # no setting: the default
+    for value, port in ((50000, 50000), (1024, 1024), (65535, 65535), (22, 47390), (80, 47390), (0, 47390),
+                        (70000, 47390), ('50000', 47390), (True, 47390), (None, 47390)):
+        config.write_text(json.dumps({'port': value}))
+        assert module.link_port(str(config)) == port, value
+    for text in ('not json', '[50000]', '{"port": 50000' + ' ' * 70000 + '}'):
+        config.write_text(text)
+        assert module.link_port(str(config)) == 47390
+    # Read as root from the user's home: never through a final link, never blocking on a FIFO.
+    target = tmp_path / 'elsewhere.json'
+    target.write_text(json.dumps({'port': 50001}))
+    config.unlink()
+    config.symlink_to(target)
+    assert module.link_port(str(config)) == 47390
+    config.unlink()
+    os.mkfifo(config)
+    assert module.link_port(str(config)) == 47390
+    # The desktop user's (uid 1000) home; no such user: the default.
+    os.unlink(config)
+    config.write_text(json.dumps({'port': 50002}))
+    (tmp_path / '.config/rungic-link').mkdir(parents=True)
+    os.replace(config, tmp_path / '.config/rungic-link/config.json')
+    module.pwd = type('pwd', (), {'getpwuid': staticmethod(lambda uid: type('e', (), {'pw_dir': str(tmp_path)}) if uid == 1000 else None)})
+    assert module.link_port() == 50002
+
+    def nobody(uid):
+        raise KeyError(uid)
+    module.pwd = type('pwd', (), {'getpwuid': staticmethod(nobody)})
+    assert module.link_port() == 47390
 
 
 # covers: desktop.network/E9

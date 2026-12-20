@@ -4,7 +4,7 @@
 
 2026-12-20，用户要求做一个电脑端常驻工具（先 macOS，以后 Windows、Linux）：和 Rungic 手机配对后，在电脑上收发短信、接打电话、看相册，并能进入远程桌面；配对要同时支持局域网和 SwiftWire 组网。设计稿与决定记录见 Raft #rungic:#105（形态为屏幕右上角菜单栏；第一期为配对、短信、电话、远程桌面，相册第二期；电脑端界面与协议用 Flutter，平台相关部分用原生代码；远程桌面用从 RemoteSurface 拆出的 RemoteSurfaceKit）。
 
-本篇只定义**手机网关与电脑端之间的协议**，是两端分头实现的共同契约。状态：**手机网关第一片已实现并通过离线测试，未经实机验收**（见文末“实现（第一片）”）；电脑端未实现。不能据本篇宣称功能可用。
+本篇只定义**手机网关与电脑端之间的协议**，是两端分头实现的共同契约。状态：**手机网关第一片（网关本身）与第二片（局域网发现与端口转发、SwiftWire 组网入站）已实现并通过离线测试，未经实机验收**（见文末“实现（第一片）”“实现（第二片）”）；电脑端未实现。不能据本篇宣称功能可用。
 
 复用的现有能力（复用优先）：
 
@@ -43,7 +43,7 @@
 | `rl-media/1` | 相册（第二期，本篇只占位） | 是，且允许“相册” |
 
 - 客户端证书：`rl-pair/1` 连接**不出示**客户端证书（证书放在 `pair.begin` 里）；其余连接**必须出示**。网关的 TLS 设置为“可选客户端证书”，信任锚就是已配对电脑的证书本身（自签名证书可直接作信任锚，`peers.json` 变化时重建 TLS 设置）：出示了未配对证书的连接在握手时即失败。握手后网关再核对：非 `rl-pair/1` 必须带证书、该能力已被允许；不满足时发一行错误（§5 格式，`code: not_paired` 或 `not_granted`）后关闭。12-20 已用 Python 3 `ssl` 与 openssl 生成的证书验证这一组合（已配对通过，未配对和无证书分别在握手时拒绝）。
-- 网关只监听容器内地址。局域网：独立网络模式的 pasta 转发网关端口进入容器（目前只转发 22，需增加）。
+- 网关只监听容器内地址。局域网：独立网络模式的 pasta 把网关端口与 22 一起转发进容器（第二片）。共享安卓网络时网关只听 127.0.0.1，**不支持局域网访问**（见“实现（第二片）”）。
 - SwiftWire 组网入站由 Rungic 自带的小服务 `rungic-link-mesh` 负责，不改 SwiftWire 自己的服务文件（不属于本仓库，重启它会断掉经它出网的服务）。它按网关配置读端口，按设备实际情况三选一，Agent 重启后重新判断：
   1. Agent 在容器内、套着自己的一层 pasta 网络（12-20 的 G100）：这层里有组网网卡 sw0（“no capture”只表示不接管全部流量）。服务进入 Agent 进程的网络命名空间，监听网关端口的所有地址，原样转到 `10.0.2.2:<端口>`（这层 pasta 把它映射到容器）。这层对外可达的只有组网网卡，效果等同只对组网开放。12-20 实测：从 K17 经组网连入这层里的临时监听成功；这层经 `10.0.2.2` 能连到容器。
   2. Agent 直接在容器网络里有组网网卡：无需转发。
@@ -135,7 +135,7 @@ RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
 
 ## 9. 未决与待验
 
-- SwiftWire 组网入站：情况 1 的 sw0 入站与回连容器已实测；转发服务本身、情况 3 待实测。G100 组网地址是否固定未核，所以电脑端只存组网名。
+- SwiftWire 组网入站：情况 1 的 sw0 入站与回连容器已实测；转发服务 `rungic-link-mesh` 已实现（第二片）但未实测，情况 3 待实测。G100 组网地址是否固定未核，所以电脑端只存组网名。
 - 真实去电、来电接通与通话音频只在 G100 上验证过音频接口本身（[63](63-call-proxy.md)）；`answer` 接通蜂窝来电未验收。
 - 手机端“连接电脑”确认界面放在安卓应用还是 Plasma，由实现任务决定；要求手机在两个环境下都能看到并确认。
 - 相册（`rl-media/1`）、通话记录、通知镜像在后续版本定义。
@@ -192,7 +192,82 @@ python3 tools/feature_inventory.py check --strict
 
 ### 实机验收（未做）
 
-- 在 G100 上装包、启用服务，`rungic-link status` 看监听地址；确认独立网络模式下容器内 47390 只经 pasta 转发可达（目前只转发 22，需在安卓侧增加），SwiftWire 组网入站由 `rungic-link-mesh` 按 §3 的三种情况处理（尚未实现）。
+- 在 G100 上装包、启用服务，`rungic-link status` 看监听地址；局域网与组网入站的验收见“实现（第二片）”末尾。
 - 从电脑用 `rungic-link-client` 配对、`call device.status`、`sms.threads`；收一条真实短信看 `sms.received` 的时延（应在 3 秒左右）。
 - 真实来电：`call.state` 响铃、`call.answer` 接通（§9 指出 answer 接通蜂窝来电尚未验收）、rl-audio 接管后双方声音；CallDaemon 读上行时 5 秒超时，电脑端须持续送 PCM（静音也送）。
 - `desktop.session` 后用 RDP 客户端经 `rungic-link-client rdp` 连入；核对 `certSha256` 与 RemoteSurface Host 实际证书一致。
+
+## 实现（第二片）：发现与入站
+
+2026-12-21，第二片补上电脑找到并连进手机的三段：局域网的端口转发、安卓 NSD 注册、SwiftWire 组网入站。离线测试通过；**都没有在手机上运行过**，安卓侧代码只编译过、没有打进 APK。
+
+### 端口从哪里来
+
+网关的端口是桌面用户（uid 1000，与 `system/rungic-plasma` 相同）`~/.config/rungic-link/config.json` 的 `port`。两个转发方都以 root 运行，读同一个文件，守网关的规则（`gateway.config_port`：1024–65535，没写时 47390）：
+
+- 不合规的设置：网关拒绝启动；转发方改用 47390，照常运行。
+- 读法只有一份：`rungic-own-network` 的 `link_port`（不跟随末端链接、不在 FIFO 上阻塞、只读 64 KiB 以内的普通文件，只取 `port`）。`rungic-link-mesh` 加载已安装的 `/usr/libexec/rungic-own-network` 来调用它（rungic-agent-screen 依赖 rungic-plasma-bridges）。网关所在的包和它不能互相导入，`test_rungic_link.py` 核对两边规则一致。
+- 不认 `XDG_CONFIG_HOME`：root 不知道用户会话的环境。网关的 `--port` 命令行参数也只影响网关自己（测试用）。
+
+### 局域网：pasta 转发
+
+`shared/platform/own-network.py` 把 pasta 的入站从 `-t 22` 改为 `-t 22,<端口>`，细节见 [116](116-own-network.md)。
+
+- pasta 的转发在启动时固定。`host` 每次启动 pasta 前重读端口，所以改端口要等 pasta 下次启动：重启 Linux，或在 Linux 里以 root 结束 `/run/rungic-own-network/status.json` 记的 pasta（约 1 秒后按新端口重启，期间 Linux 的所有连接会断）。`status.json` 的 `linkPort` 是当前转发的端口。更新 rungic-plasma-bridges 本身也要重启 Linux 才生效：运行中的 `host` 还是旧代码。
+- 网关没开时端口也转发，连上即断；开网关不必重启。
+- 端口被安卓上别的程序占了：pasta 若因此一启动就退出，下一次不带这个端口启动（22 和 Linux 的网络照常），网关从局域网不可达，`status.json` 的 `linkPort` 为 null，原因在 `/var/log/plasma/own-network.log`。pasta 绑不上一个端口时是否整体退出取决于 passt 的版本，未在手机上核对。
+- **共享安卓网络时不支持局域网访问。** 这时容器就在安卓的网络命名空间里，网关按 §8 只听 127.0.0.1（不直接开在手机的 Wi-Fi、蜂窝和 VPN 网卡上），也就不注册 NSD。要局域网访问就打开“独立网络”（默认打开）。`config.json` 的 `listen` 仍可手动改成别的地址做调试，此时网关会注册 NSD，但这不是支持的用法。
+
+### 局域网：NSD
+
+- 平台桥新增 `nsd-register`、`nsd-unregister`（`quality/contracts/platform-bridge.json`；会改状态，手机上的契约检查不发）。安卓侧 `AndroidNsdBridge` 在 PlatformBridge 的接受线程里直接处理（不经 UI 线程），用 NsdManager 注册：
+  - 只接受 `_rungic-link._tcp`，每个类型一条注册；
+  - 同样的名称、端口和 TXT 再来一次时，回当前状态：`registering`、`registered`，或 `failed` 加 NsdManager 的 `code`；
+  - 其余情况先注销旧的再注册；回复里的 `name` 是 NSD 实际注册的名字（重名时会改名）；
+  - 平台桥关闭（Activity 销毁）时注销全部。
+- 网关（`rungic_link/discovery.py`）开始监听后，监听地址不是回环就注册：实例名为手机名称（截到 63 字节），TXT `v=1`、`id`=手机 id 前 16 位、`name`=手机名称。每 30 秒重发一次：应用进程结束时安卓会撤掉注册，应用回来后靠这一次补回。停止时注销。没有平台桥时网关照常运行，日志只在状态变化时记一行。
+- 平台桥只在 Rungic 应用的 Activity 活着时存在。应用被关掉期间手机不能被发现，但已知地址照常可连（pasta 不依赖应用）。
+
+### SwiftWire：rungic-link-mesh
+
+`agent/workspace/rungic_link/mesh.py`，启动脚本 `/usr/libexec/rungic-link-mesh`，系统服务 `rungic-link-mesh.service`（root，默认不启用；随 rungic-agent-screen 由同一个 CMake 安装）。每 2 秒看一次：
+
+- 找 Agent：`/proc/*/comm` 或 argv[0] 为 `swiftwire-agent` 的进程；有几个时取命名空间里有 sw0 的。用 `/proc/<pid>/net/dev`、`/proc/<pid>/net/route` 读它那个命名空间，不必进入。
+- 判断（§3 的三种情况）：
+  1. Agent 的网络命名空间不是容器的、里面有 sw0：**转发**。目标地址取该命名空间里不经 sw0 的默认路由的网关；pasta 默认把网关地址映射到宿主（容器）的回环。独立网络下是 10.0.2.2；共享网络下是安卓 Wi-Fi 的网关地址。没有这样的路由时用常量 `PASTA_GATEWAY = 10.0.2.2`。
+  2. Agent 在容器的命名空间、有 sw0：不转发。独立网络下网关监听全部地址，组网直接可达；共享网络下网关只听回环，组网不可达，不支持。
+  3. 没有 Agent：不转发，记一行。SwiftWire 是安卓 VPN 应用时走局域网那层 pasta；该 VPN 是否把入站交给系统仍待实测。
+  - Agent 还没有 sw0：等。
+- 转发进程：服务在 fork 与 exec 之间 `setns` 进入 Agent 的网络命名空间（先核对打开的命名空间就是刚看到的那个，防 PID 被复用），在那里监听网关端口的全部地址（没有 IPv6 时只听 IPv4），每条连接原样转到 `<目标>:<端口>`（复用网关的 `relay`），开始监听后降为 nobody。TLS 两端不变，转发不读内容。
+- 只在网关已在容器里监听该端口时转发（读 `/proc/self/net/tcp`、`tcp6`）。万一 Agent 那层 pasta 开着 `-t auto`（把该命名空间里监听的端口反向转回容器），端口这时已被网关占住，不会被抢。
+- Agent 重启（新 PID 或新命名空间）、目标或端口改变：换掉转发进程。转发进程自己退出（例如端口在那个命名空间里被占）：30 秒后再试。
+- `rungic-link-mesh check`（root）打印一次判断：JSON 的 `kind`（relay/direct/absent/waiting）、`pid`、`netns`、`target`、`port`、`gatewayListening`。
+- 组网进来的连接在网关看来都来自 127.0.0.1，配对失败的锁定（§4）对所有组网来源共用一个计数。
+
+### 启用
+
+- 局域网：打开“独立网络”（默认）并启用网关（`systemctl --user enable --now rungic-link.service`）。要被发现，Rungic 应用须是带 `AndroidNsdBridge` 的新 APK；旧 APK 回错误（`Unsupported operation`，或应用不在前台时的“请先返回 Plasma Mobile”），网关记一行后照常运行，电脑只能手填地址。
+- 组网：`sudo systemctl enable --now rungic-link-mesh.service`。
+- 改端口：改 `config.json` 的 `port`，重启网关；mesh 2 秒内跟上；局域网要等 pasta 重启（见上）。
+
+### 离线测试
+
+- `tools/tests/test_rungic_link.py`（第二片新增 10 项，共 32 项）：
+  - 转发方与网关的端口规则一致；注册请求的 TXT 与长名截断；
+  - 对平台桥契约替身注册、定时重发、停止时注销；没有平台桥、监听回环时不注册；网关启动和停止时注册、注销；
+  - 用假的 `/proc` 判断三种情况和目标地址；服务跟随 Agent 重启、端口变化、网关不在，转发进程自行退出后 30 秒再试；
+  - 转发原样传 300 KB 随机字节，后端不在时关闭该连接；命名空间对不上时不进入；安装方式与默认不启用。
+- `tools/tests/test_own_network.py`：pasta 的 `-t 22,<端口>`；带着端口一启动就退出时下一次不带它；端口读取规则（越界、非整数、坏 JSON、过大的文件、末端链接、FIFO、没有 uid 1000）。
+- `tools/tests/test_platform_bridge_contract.py`：契约里改状态的操作只按 `op` 匹配，示例都符合契约。
+- 安卓：在 K17 上用 JDK 21 和 android-36 的 `android.jar` 编译了全部应用源码（`aapt2 link` 生成 R、`javac -source 8 -target 8`、`d8 --min-api 30`），通过。没有打 APK（缺原生库与 OCR 资源），没有装到手机。
+
+```sh
+.work/venv/bin/python -m pytest -q -p no:cacheprovider tools/tests/test_rungic_link.py tools/tests/test_own_network.py tools/tests/test_platform_bridge_contract.py tools/tests/test_contract_checks.py
+```
+
+### 实机验收（第二片，未做）
+
+- 局域网转发：装新的 rungic-plasma-bridges 后重启 Linux；`/run/rungic-own-network/status.json` 的 `linkPort` 为 47390，安卓侧 `netstat -ltn`（root）有 47390 在监听；从电脑 `rungic-link-client info <手机局域网 IP>` 得到 `phoneId`。改端口后结束 pasta，`linkPort` 跟着变。
+- NSD：装带 `AndroidNsdBridge` 的 APK；网关日志出现 `discovery (_rungic-link._tcp): registering` 后变 `registered`（下一次重发时）；电脑 `dns-sd -B _rungic-link._tcp` 或 `avahi-browse -rt _rungic-link._tcp` 看到实例、端口和 TXT；停网关后实例消失；强行停止应用后消失，应用回来后 30 秒内重新出现。核对 Android 16 是否对 NsdManager 注册要求额外权限。
+- 共享网络：关掉“独立网络”重启 Linux，网关只听 127.0.0.1、不注册。
+- 组网（G100）：`rungic-link-mesh check` 为 `relay`，`target` 为 10.0.2.2；启用服务后从另一台组网机器 `rungic-link-client info <G100 组网地址>`；重启 SwiftWire Agent 后服务日志换到新 PID，仍可连；核对 Agent 那层 pasta 的参数里有没有 `-t auto`。G100 S 上再看一遍判断结果（#rungic:#108）。

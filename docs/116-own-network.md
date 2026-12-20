@@ -16,7 +16,8 @@ Linux 有自己的网络命名空间（`lxc.net.0.type = empty`）。安卓这�
   - DNS 仍由 network-manager 按安卓默认网络写。服务器地址经 pasta 发出，所以 VPN 的 DNS（比如 SwiftWire 的 198.18.0.1）照常可用。
   - 带接口的 IPv6 链路本地 DNS 在独立网络里没有对应接口，会被跳过；pasta 的网关不当作 DNS。
 - **端口**：
-  - 进：22（局域网 SSH 照旧）。
+  - 进：22（局域网 SSH 照旧），以及 Rungic Link 网关的端口（[123](123-rungic-link.md) §3，2026-12-21 加）。这个端口是网关的设置：桌面用户（uid 1000）`~/.config/rungic-link/config.json` 的 `port`，1024–65535，没有、读不了或不合规时用 47390。`host` 以 root 读这个用户文件：不跟随末端链接、不在 FIFO 上阻塞、只读普通文件，只取 `port`。两个端口写在同一个 `-t 22,<端口>` 里。其中一个绑不上时 pasta 是否照常运行取决于 passt 的版本（较新的 fwd.c 让整条规则失败），所以 pasta 带着这个端口一启动就退出（10 秒内）时，下一次不带它启动，SSH 和 Linux 的网络不受它连累；再下一次又带上它试。网关默认不启用，没开时这个端口连上即断。
+    - pasta 的转发在启动时固定。`host` 每次启动 pasta 前重读端口，所以端口改了以后在 pasta 下次启动时生效：重启 Linux，或在 Linux 里以 root 结束 `status.json` 里记的 pasta（`host` 约 1 秒后按新端口重启它，期间 Linux 所有连接会断）。`status.json` 的 `linkPort` 是当前转发的端口。
   - 出：Linux 连自己 127.0.0.1 上的端口，若安卓侧在这个端口监听（PulseAudio 的 20017 等），由 pasta 转到安卓的回环（`-T auto -U auto`）。
 - **抽象 socket**：抽象 Unix socket 属于网络命名空间。Linux 访问安卓服务用的三个（`com.rungic.device.v1`、`com.rungic.calls.v1`、`com.rungic.clipboard.v1`）由 `rungic-own-network host` 中转：在 Linux 的命名空间里监听同名 socket，连到安卓的服务。
   - 只转发 Linux 的 root 和 1000（安卓服务原本接受的就是这几个 uid）。
@@ -82,7 +83,7 @@ pasta 用 `setpriv` 切到应用 uid，带环境能力 sys_admin、net_admin、n
 
 ## 检查
 
-- 离线：`tools/tests/test_own_network.py`（pasta 参数、中转的 uid 检查、路由解析、开关文件），`test_resolv_conf.py`（独立网络里的 DNS 选择）。
+- 离线：`tools/tests/test_own_network.py`（pasta 参数、Rungic Link 端口的读取规则、中转的 uid 检查、路由解析、开关文件），`test_resolv_conf.py`（独立网络里的 DNS 选择）。
 - 实机（G100 S，SwiftWire 开着），独立网络和共享网络各一遍，加重启：
   - 三类流量：root（系统服务）、用户（浏览器、Codex）、Raft；
   - 设备后端、剪贴板、通话 socket、声音（127.0.0.1:20017）；

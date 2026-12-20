@@ -27,8 +27,10 @@ starts (a namespace is chosen before systemd runs).
 """
 import json
 import os
+import pwd
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -54,6 +56,15 @@ RELAYED = {'com.rungic.device.v1': 0, 'com.rungic.calls.v1': 0, 'com.rungic.clip
 # Android system, the app); the relay connects as root, so it passes on only these.
 CLIENT_UIDS = (0, 1000)
 CLONE_NEWNET = 0x40000000
+# Rungic Link's gateway (docs/123 §3) listens in Linux on the port its desktop user (uid 1000, as in
+# system/rungic-plasma) set in ~/.config/rungic-link/config.json (`port`); pasta forwards that port
+# from the local network as well. Read at each start of pasta: its forwards are fixed while it runs.
+# The rule is the gateway's (agent/workspace/rungic_link/gateway.py config_port, which this package
+# cannot import; tools/tests/test_rungic_link.py checks the two agree), except that a missing,
+# unreadable or invalid setting is the default here rather than an error.
+LINK_PORT = 47390
+LINK_USER = 1000
+LINK_CONFIG = '.config/rungic-link/config.json'
 RESTART_MAX_S = 30
 # network-online.target (rungic-network-wait-online.service): how long to wait for pasta's link.
 # The Android side starts pasta after lxc-start returns, while Linux's systemd already starts units.
@@ -65,17 +76,69 @@ def log(*parts):
     print(line, flush=True)
 
 
-def pasta_argv(app_uid, netns=NETNS):
+def read_user_json(path, limit=65536):
+    """A small JSON object from a file its user owns, read as root: not through a link at the end,
+    never blocking on a FIFO, only a regular file. {} for anything else. Only `port` is used, so a
+    link higher up the path can at most choose which port is forwarded."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return {}
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return {}
+        data = os.read(fd, limit + 1)
+    except OSError:
+        return {}
+    finally:
+        os.close(fd)
+    try:
+        value = json.loads(data) if len(data) <= limit else None
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def link_port(path=None):
+    """The Rungic Link gateway's port: its config's `port` from 1024 to 65535, else 47390."""
+    if path is None:
+        try:
+            path = os.path.join(pwd.getpwuid(LINK_USER).pw_dir, LINK_CONFIG)
+        except KeyError:
+            return LINK_PORT
+    port = read_user_json(path).get('port', LINK_PORT)
+    if isinstance(port, int) and not isinstance(port, bool) and 1024 <= port <= 65535:
+        return port
+    return LINK_PORT
+
+
+def link_for_start(previous, quick, read=link_port):
+    """The Rungic Link port to forward at a start of pasta (None: none). Read again at every start,
+    so a changed port applies at the next one. When pasta ended at start (`quick`) while forwarding
+    it (`previous`), the port may be what failed (taken on Android's side): the next start goes
+    without it, so SSH and Linux's network do not depend on it; the one after that tries it again."""
+    if previous is not None and quick:
+        return None
+    return read()
+
+
+def pasta_argv(app_uid, netns=NETNS, link=LINK_PORT):
     """pasta as the app's uid with only the capabilities it needs: to enter Linux's namespace and set
     up its interface (sys_admin, net_admin) and to forward SSH's port 22 (net_bind_service). Not
-    pasta's --runas: it drops to the uid before entering the namespace, and then cannot."""
+    pasta's --runas: it drops to the uid before entering the namespace, and then cannot.
+
+    In: 22 and Rungic Link's port `link` (None: 22 only). The link port is forwarded whether or not
+    the gateway runs (it is off by default): a connection then ends at once, and turning the gateway
+    on needs no restart. Whether pasta goes on when one port of a spec cannot be bound depends on its
+    version (passt's newer fwd.c fails the whole spec): see link_for_start."""
     caps = '+sys_admin,+net_admin,+net_bind_service'
     return ['setpriv', f'--reuid={app_uid}', f'--regid={app_uid}', '--clear-groups',
             f'--inh-caps={caps}', f'--ambient-caps={caps}',
             'pasta', '--foreground', '--quiet', '--netns', netns, '--config-net',
             '-I', INTERFACE, '-a', ADDRESS, '-n', PREFIX, '-g', GATEWAY,
-            # In: SSH from the local network (as when Linux shared Android's network).
-            '-t', '22', '-u', 'none',
+            # In: SSH from the local network (as when Linux shared Android's network), and the
+            # Rungic Link gateway (docs/123 §3: phones are found by NSD, registered by the app).
+            '-t', '22' if link is None else f'22,{link}', '-u', 'none',
             # Out: Linux's 127.0.0.1 ports that Android's side listens on (PulseAudio's TCP and
             # the like) reach Android's loopback.
             '-T', 'auto', '-U', 'auto']
@@ -199,7 +262,8 @@ def host(app_uid):
     except (OSError, subprocess.SubprocessError) as error:
         mark_failed(error)
         raise SystemExit(1)
-    status = {'appUid': app_uid, 'started': time.time(), 'pasta': None, 'restarts': 0, 'relays': []}
+    status = {'appUid': app_uid, 'started': time.time(), 'pasta': None, 'restarts': 0, 'relays': [],
+              'linkPort': None}
     android_fd = os.open('/proc/self/ns/net', os.O_RDONLY)
     netns_fd = os.open(NETNS, os.O_RDONLY)
     servers = {}
@@ -216,13 +280,15 @@ def host(app_uid):
         if os.path.exists('/dev/net/tun'):
             break
         time.sleep(0.2)
-    delay = 1
+    delay, port, quick = 1, None, False
     while os.path.exists('/proc/1'):
         started = time.monotonic()
+        status['linkPort'] = port = link_for_start(port, quick)
+        argv = pasta_argv(app_uid, link=port)
         process = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         status['pasta'] = process.pid
         write_status(status)
-        log('pasta started as uid', app_uid, 'pid', process.pid)
+        log('pasta started as uid', app_uid, 'pid', process.pid, 'forwarding 22' + (f' and {port}' if port else ' only'))
         _out, err = process.communicate()
         log('pasta ended', process.returncode, (err or '').strip()[-500:])
         status['restarts'] += 1
@@ -230,7 +296,8 @@ def host(app_uid):
         write_status(status)
         if time.monotonic() - started < 10 and status['restarts'] == 3 and not status.get('up'):
             mark_failed('pasta ends at start: ' + (err or '').strip()[-200:])
-        status['up'] = status.get('up') or time.monotonic() - started >= 10
+        quick = time.monotonic() - started < 10
+        status['up'] = status.get('up') or not quick
         delay = 1 if time.monotonic() - started > 60 else min(RESTART_MAX_S, delay * 2)
         time.sleep(delay)
 
