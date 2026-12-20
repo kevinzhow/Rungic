@@ -1,0 +1,11 @@
+[Unit]
+Description=Rungic Link: the phone gateway for paired computers (docs/123)
+# Off by default (not in the package's units): `systemctl --user enable --now rungic-link.service`.
+
+[Service]
+ExecStart=/usr/bin/rungic-link run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

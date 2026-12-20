@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: MIT
+"""rungic-link: the phone gateway for paired computers (docs/123-rungic-link.md).
+
+  rungic-link run [--listen ADDR] [--port N] [--name NAME]   what rungic-link.service runs
+  rungic-link pair             pairing mode: shows each computer's name and six digits, asks y/n
+  rungic-link peers            the paired computers
+  rungic-link forget ID        remove a computer (an id prefix) and cut its connections
+  rungic-link status           whether the gateway runs, where it listens, who is connected
+
+The service is off by default: `systemctl --user enable --now rungic-link.service`. Settings in
+~/.config/rungic-link/config.json: name, listen, port.
+"""
+import argparse
+import asyncio
+import json
+import logging
+import socket
+import sys
+import time
+
+from .identity import Paths, PeerStore
+from .protocol import encode
+
+GRANT_NAMES = {'sms': '短信', 'calls': '电话', 'desktop': '远程桌面'}
+
+
+class Control:
+    """The gateway's local control socket, one JSON line each way."""
+
+    def __init__(self, paths):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(str(paths.control))
+        self.stream = self.sock.makefile('rb')
+
+    def send(self, obj):
+        self.sock.sendall(encode(obj))
+
+    def receive(self):
+        line = self.stream.readline()
+        if not line:
+            raise ConnectionError('the gateway closed the control connection')
+        return json.loads(line)
+
+    def request(self, op, **fields):
+        self.send({'id': 1, 'op': op, **fields})
+        while True:
+            reply = self.receive()
+            if 'event' not in reply:
+                return reply
+
+
+def connect(paths):
+    try:
+        return Control(paths)
+    except OSError:
+        print('rungic-link is not running (systemctl --user start rungic-link.service)', file=sys.stderr)
+        return None
+
+
+def when(ms):
+    return time.strftime('%Y-%m-%d %H:%M', time.localtime(ms / 1000)) if ms else '-'
+
+
+def pair(paths, ask=input):
+    control = connect(paths)
+    if control is None:
+        return 1
+    reply = control.request('pair')
+    if not reply.get('ok'):
+        print(reply['error']['message'], file=sys.stderr)
+        return 1
+    print(f'连接电脑：{reply["name"]} 等待电脑配对（端口 {reply["port"]}，手机 id {reply["phoneId"][:16]}）。Ctrl-C 结束。', flush=True)
+    while True:
+        event = control.receive()
+        kind = event.get('event')
+        if kind == 'confirm':
+            code = event['code']
+            print(f'\n电脑：{event["name"]}（{event["platform"]}，{event["computerId"][:16]}）\n'
+                  f'配对码：{code[:3]} {code[3:]}\n'
+                  f'允许：{"、".join(GRANT_NAMES.get(g, g) for g in event["grants"])}', flush=True)
+            answer = ask('与电脑上显示的一致吗？[y/N] ').strip().lower() in ('y', 'yes', '是')
+            control.send({'op': 'confirm', 'request': event['request'], 'accept': answer, 'grants': event['grants']})
+        elif kind == 'paired':
+            print(f'已配对：{event["name"]}（{event["computerId"][:16]}）')
+            return 0
+        elif kind == 'failed':
+            print(f'未配对：{event["name"]}。继续等待。', flush=True)
+
+
+def peers(paths):
+    control = connect(paths) if paths.control.exists() else None
+    found = control.request('peers')['peers'] if control else PeerStore(paths.peers).all()
+    for p in found:
+        print(f'{p["id"][:16]}  {p["name"]}  {p["platform"]}  {",".join(p["grants"])}  '
+              f'配对 {when(p["pairedAt"])}  最近 {when(p.get("lastSeen"))} {p.get("lastPath") or ""}')
+    if not found:
+        print('没有已配对的电脑')
+    return 0
+
+
+def forget(paths, prefix):
+    control = connect(paths) if paths.control.exists() else None
+    if control:
+        reply = control.request('forget', peer=prefix)
+        if not reply.get('ok'):
+            print(reply['error']['message'], file=sys.stderr)
+            return 1
+        print(f'已移除：{reply["forgot"]["name"]}（{reply["forgot"]["id"][:16]}）')
+        return 0
+    store = PeerStore(paths.peers)            # the gateway is not running: nothing to disconnect
+    found = store.find(prefix)
+    if len(found) != 1:
+        print('no paired computer with that id' if not found else 'the id prefix matches several computers', file=sys.stderr)
+        return 1
+    store.remove(found[0]['id'])
+    print(f'已移除：{found[0]["name"]}（{found[0]["id"][:16]}）')
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='rungic-link', description=__doc__.split('\n')[0],
+                                     formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    run = commands.add_parser('run')
+    run.add_argument('--listen')
+    run.add_argument('--port', type=int)
+    run.add_argument('--name')
+    run.add_argument('--verbose', action='store_true')
+    commands.add_parser('pair')
+    commands.add_parser('peers')
+    commands.add_parser('status')
+    forgetting = commands.add_parser('forget')
+    forgetting.add_argument('id')
+    args = parser.parse_args(argv)
+    paths = Paths.from_env()
+    if args.command == 'run':
+        from .gateway import serve_forever
+        logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format='%(message)s')
+        try:
+            asyncio.run(serve_forever(paths, args.name, args.listen, args.port))
+        except KeyboardInterrupt:
+            pass
+        return 0
+    try:
+        if args.command == 'pair':
+            return pair(paths)
+        if args.command == 'peers':
+            return peers(paths)
+        if args.command == 'forget':
+            return forget(paths, args.id)
+        control = connect(paths)
+        if control is None:
+            return 1
+        print(json.dumps(control.request('status'), ensure_ascii=False))
+        return 0
+    except KeyboardInterrupt:
+        return 130
+

@@ -15,6 +15,12 @@
         "foreground": true,
         "keepAwake": false
       },
+      "comment": "PlatformBridge.status() also gives `battery` (percent, plugged, status) and `network` (connected, transport). Rungic Link's device.status (agent/workspace/rungic_link/backends.py, docs/123 §5.1) reads them when present and leaves its fields out when they are not, so they are not required here.",
+      "examples": [
+        {"version": 1, "model": "XT2537-4", "android": "16", "orientation": "portrait", "foreground": true, "keepAwake": false,
+         "battery": {"percent": 76, "temperature": 30.5, "status": 2, "plugged": 2},
+         "network": {"connected": true, "transport": "Wi-Fi", "validated": true, "metered": false}}
+      ],
       "read_only": true
     },
     {

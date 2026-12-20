@@ -74,8 +74,12 @@ target_link_libraries(rungic-workspace-portal PRIVATE PkgConfig::WAYLAND_CLIENT)
 install(TARGETS rungic-workspace-portal rungic-workspace-input rungic-workspace-stream rungic-workspace-desktop rungic-workspace-keeper rungic-workspace-present DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})
 install(FILES com.rungic.WorkspaceInput.desktop com.rungic.WorkspaceStream.desktop DESTINATION share/applications)
 install(PROGRAMS rungic-workspace rungic-workspace-env rungic-workspace-sound rungic-user rungic-remote
-    rungic-bus-forward rungic-desktop-dirs rungic-desktop-plasma DESTINATION bin)
-install(FILES rungic-workspace@.service rungic-remote.service DESTINATION lib/systemd/user)
+    rungic-bus-forward rungic-desktop-dirs rungic-desktop-plasma rungic-link rungic-link-client DESTINATION bin)
+install(FILES rungic-workspace@.service rungic-remote.service rungic-link.service DESTINATION lib/systemd/user)
+# Rungic Link's gateway (docs/123): pure Python, its launchers look in lib/rungic-link. The unit is not
+# enabled by the package (packaging/rungic-agent-screen/package.json units): pairing a computer is opt-in.
+file(GLOB RUNGIC_LINK_MODULES rungic_link/*.py)
+install(FILES ${RUNGIC_LINK_MODULES} DESTINATION lib/rungic-link/rungic_link)
 install(FILES defaults/kwinrc DESTINATION share/rungic-workspace/defaults)
 install(PROGRAMS rungic-workspace-a11y rungic-agent-wakelock DESTINATION libexec)
 install(FILES rungic-agent-wakelock.service DESTINATION lib/systemd/system)

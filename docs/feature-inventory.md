@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 167 条功能、753 条体验，其中 705 条有检查。
+共 168 条功能、760 条体验，其中 711 条有检查。
 
 ## Agent 能力
 
@@ -2521,6 +2521,31 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 文档：[docs/49-plasma-performance.md](../docs/49-plasma-performance.md)、[docs/research/30-feature-adaptation.md](../docs/research/30-feature-adaptation.md)、[docs/113-independent-linux-services.md](../docs/113-independent-linux-services.md)、[docs/117-media-backend.md](../docs/117-media-backend.md)
 
+### 在电脑上用手机
+
+电脑和手机配对一次之后，在电脑上收发短信、接打电话、进入手机的远程桌面，局域网和 SwiftWire 组网都能连（Rungic Link，docs/123）。
+
+#### 电脑配对与连接（Rungic Link 手机网关）（实验）
+
+`desktop.rungic-link` · Linux 系统功能 — 手机容器里的 rungic-link 网关在 47390 端口（可配置）用 TLS 1.3 和 ALPN 接待已配对的电脑：数字比较配对，之后经已有的平台桥、CallDaemon 和 rungic-remote 提供短信、电话、通话音频和远程桌面。电脑端应用另行实现。第一片的推送由网关轮询代替（短信 3 秒、通话 1 秒）。
+
+经由接口：`platform-bridge`、`telephony`、`device-backend`
+
+- **E1** 配对用数字比较：两端显示同一个 6 位数字，手机和电脑都点“一致”才记住电脑，并只给勾选的能力。承诺不符、手机拒绝、120 秒超时都不配对；手机不在配对模式时拒绝；同一来源 10 分钟内失败 3 次后暂停配对 10 分钟。（单元测试）
+- **E2** 只有配对过的电脑能用控制、音频和远程桌面连接：未配对的证书在 TLS 握手时被拒，不带证书的连接收到 not_paired；每个请求和每条流都按允许的能力检查；在手机上移除一台电脑，它的所有连接立刻断开。默认只在容器自己的网络里监听。（单元测试）
+- **E3** 控制连接一行一个 JSON：连上先收到 hello（名称、端口、能力、设备状态）；坏行回 invalid 不断开，超过 1 MiB 的行断开；30 秒无数据发 ping，90 秒无数据断开。端口来自配置，默认 47390。（单元测试）
+- **E4** 在电脑上看短信会话、读某个号码的短信、发短信。发送结果与 rungic-sms 相同，不自动重试；日志和 actions.log 不记短信正文，只记时间、电脑和号码。（单元测试）
+- **E5** 在电脑上看通话、拨号、接听、挂断和按键，紧急号码被拒绝；新短信、通话状态和设备状态推送到已允许的电脑，每条只推一次。（单元测试）
+- **E6** 电脑开远程桌面时拿到 RDP 账号、密码和证书指纹，rl-rdp 原样转发到本机 3390；rl-audio 把一路通话的 24 kHz PCM 与 CallDaemon 双向转接。（单元测试）
+- **E7** 从局域网和 SwiftWire 组网连到手机网关，真实来电时电脑在 1 秒左右收到 call.state，接管通话声音后对方听得清。（缺口：还没有电脑端应用和手机端 47390 入站转发（docs/123 §3、§9），尚无实机验收场景；离线只测了经替身的同一条路径（E2–E6）。；只能在手机上看：入站要经安卓侧 pasta 转发 47390 和 SwiftWire Expose；来电、通话音频与短信推送的时延依赖真实蜂窝网络和 CallDaemon，替身测不到。）
+
+注意：
+- 推送是临时的轮询（短信每 3 秒按时间水位、通话每 1 秒、设备状态每 10 秒），只在有电脑连着时运行。安卓侧 ContentObserver 与 InCallBridge 回调写好后，换掉 events.py 里的轮询器即可，协议层不动。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- 平台桥的短信列表每次最多 100 条、没有 before：会话列表和翻页只在最近 100 条里，超出时 truncated。device.status 暂无 sims；desktop.session 暂无 width/height；call.mute 回 unavailable（CallDaemon 不转发 mute）。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- 手机端“连接电脑”确认界面还没有，第一片用命令行 `rungic-link pair` 确认（Confirmer 接口可换成安卓或 Plasma 对话框）。服务默认不启用。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+
+文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)
+
 ### 设置与管理手机里的电脑
 
 设置应用、安卓设备页、亮屏与息屏、录屏、系统服务页、改密码、桌面中文，以及 Rungic 应用的统一外观。
@@ -3139,7 +3164,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 | 接口 | 说明 | 使用它的功能 | 使用方测试 | 提供方测试 |
 |---|---|---|---|---|
-| `platform-bridge` 平台桥 | Rungic 应用通过 files/tmp/platform.sock 提供 Unix socket 接口，每行传输一个 JSON 对象。接口涵盖状态、显示、亮度、方向、振动、设置面板、桌面模式、助理屏、电视、导播台和文字提交。 | `agent.voice`、`agent.progress`、`agent.task-control`、`agent.phone-mode`、`agent.workspaces`、`agent.where`、`delivery.acceptance`、`delivery.agent-diagnostics`、`delivery.release-checklist`、`delivery.system-tests`、`desktop-mode.on-off`、`desktop-mode.floating-window`、`desktop-mode.fullscreen`、`desktop-mode.cast-connect`、`desktop-mode.tv-computer-mode`、`desktop-mode.tv-touchpad`、`desktop-mode.audio-follow`、`desktop-mode.director`、`desktop-mode.tv-director`、`desktop-mode.remote-viewing`、`desktop-mode.cast-test-pattern`、`desktop.orientation`、`desktop.resolution-refresh`、`desktop.brightness`、`desktop.host-bridges`、`desktop.power`、`desktop.device-panel` | 12 | 1 |
+| `platform-bridge` 平台桥 | Rungic 应用通过 files/tmp/platform.sock 提供 Unix socket 接口，每行传输一个 JSON 对象。接口涵盖状态、显示、亮度、方向、振动、设置面板、桌面模式、助理屏、电视、导播台和文字提交。 | `agent.voice`、`agent.progress`、`agent.task-control`、`agent.phone-mode`、`agent.workspaces`、`agent.where`、`delivery.acceptance`、`delivery.agent-diagnostics`、`delivery.release-checklist`、`delivery.system-tests`、`desktop-mode.on-off`、`desktop-mode.floating-window`、`desktop-mode.fullscreen`、`desktop-mode.cast-connect`、`desktop-mode.tv-computer-mode`、`desktop-mode.tv-touchpad`、`desktop-mode.audio-follow`、`desktop-mode.director`、`desktop-mode.tv-director`、`desktop-mode.remote-viewing`、`desktop-mode.cast-test-pattern`、`desktop.orientation`、`desktop.resolution-refresh`、`desktop.brightness`、`desktop.host-bridges`、`desktop.rungic-link`、`desktop.power`、`desktop.device-panel` | 13 | 1 |
 | `kwin-android-host` KWin 安卓宿主 | KWin 的 android-host 后端连接 Rungic 应用内的宿主。接口提供输出、帧时钟、零拷贝呈现、显式同步、空闲抑制和投屏输出。 | `agent.workspaces`、`apps.gpu`、`apps.vulkan`、`apps.xwayland-gpu`、`delivery.acceptance`、`delivery.trace`、`delivery.probes`、`desktop-mode.tv-computer-mode`、`desktop-mode.external-screen`、`desktop-mode.tv-director`、`desktop-mode.apk-fullscreen`、`desktop.session`、`desktop.panels`、`desktop.orientation`、`desktop.host-display`、`desktop.resolution-refresh`、`desktop.display-size`、`desktop.power`、`install.desktop-entry`、`install.app-restart-recovery`、`install.apk-build` | — | 5 |
 | `host-input` 宿主输入 | Android 将触摸、按键、指针、手势和输入法文字送入 KWin。输入方式包括直接触摸、触控板、电视遥控和键盘。 | `delivery.acceptance`、`delivery.ui-automation`、`delivery.release-checklist`、`desktop-mode.fullscreen`、`desktop-mode.fullscreen-touch`、`desktop-mode.tv-computer-mode`、`desktop-mode.tv-touchpad`、`desktop-mode.apk-fullscreen`、`desktop.touch`、`desktop.edge-back`、`desktop.android-text` | — | 1 |
 | `camera` 相机 | Android Camera2 通过 PipeWire 相机节点 rungic.camera.N 提供画面，并按需开关相机。平台桥的 capture-info 查询返回可用相机。 | `apps.camera`、`apps.snapshot`、`apps.plasma-camera`、`apps.firefox`、`delivery.acceptance`、`delivery.release-checklist`、`delivery.probes` | 2 | 3 |
@@ -3149,10 +3174,10 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 | `clipboard` 剪贴板 | Android ClipboardDaemon 与 Wayland 剪贴板双向同步。 | `desktop-mode.clipboard`、`desktop.clipboard`、`desktop.clipboard-history` | 3 | 1 |
 | `network` 网络 | Android 提供 Wi-Fi 和网络状态。Linux 通过 NetworkManager D-Bus 接口将这些能力提供给桌面。 | `desktop.network` | 4 | 2 |
 | `bluetooth` 蓝牙 | Android 提供蓝牙能力。Linux 通过 BlueZ D-Bus 接口将这些能力提供给桌面。 | `desktop.bluetooth` | 3 | 2 |
-| `telephony` 蜂窝与通话 | 接口提供 ModemManager 使用的蜂窝网络状态，以及来电、去电和通话控制。 | `agent.cellular-call`、`desktop.cellular`、`desktop.sms` | 11 | 2 |
+| `telephony` 蜂窝与通话 | 接口提供 ModemManager 使用的蜂窝网络状态，以及来电、去电和通话控制。 | `agent.cellular-call`、`desktop.cellular`、`desktop.sms`、`desktop.rungic-link` | 14 | 2 |
 | `ocr` 文字识别 | PP-OCR 在手机 GPU 上识别文字，供目标式电脑操作使用。 | `agent.plan-two` | 2 | 1 |
 | `wifi-display` 无线投屏 | 接口通过 Android 的高通 Wi-Fi Display 栈将输出投到电视，支持扫描、连接、断开和重连。 | `desktop-mode.cast-connect`、`desktop-mode.tv-shows-linux`、`desktop-mode.cast-video-modes`、`desktop-mode.cast-install`、`desktop-mode.tv-director` | 4 | 1 |
 | `shared-storage` 共享存储 | Android 通过 MediaProvider FUSE 提供 /storage/emulated/0/Plasma。该目录挂载到容器的 /mnt/android-shared，承载用户目录和 ~/Shared。 | `desktop.screen-recording` | 3 | 1 |
 | `gpu-device` GPU 设备 | 内核提供 KGSL 节点 /dev/kgsl-3d0 和 dma-heap 节点 /dev/dma_heap/system。Mesa、Xwayland、Flatpak 和系统监视器通过这些节点使用 Adreno。PC 使用 DRM。 | `desktop.host-display` | — | 1 |
 | `host-controller` 宿主控制器 | Rungic 应用通过 Magisk su 调用 rungic-plasma，查询和设置账户、安装发布、启停会话及管理内存上限。安装状态记录在应用私有的 rungic-install.properties。 | `desktop.session`、`desktop.edge-back`、`desktop.host-display` | 3 | 1 |
-| `device-backend` 独立硬件后端 | Linux 客户端直连独立端点（当前 Android root com.rungic.device.v1）。网络、蓝牙、SIM、短信和事件不跟随显示 APK。显示/相机/编解码仍走各自接口，替换后端不重放提交。 | `desktop.sms`、`desktop.host-bridges` | 1 | 1 |
+| `device-backend` 独立硬件后端 | Linux 客户端直连独立端点（当前 Android root com.rungic.device.v1）。网络、蓝牙、SIM、短信和事件不跟随显示 APK。显示/相机/编解码仍走各自接口，替换后端不重放提交。 | `desktop.sms`、`desktop.host-bridges`、`desktop.rungic-link` | 2 | 1 |
