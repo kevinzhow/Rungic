@@ -237,6 +237,23 @@ start_container() {
     # retain the caller's private mask for controller files and credentials.
     (umask 022; "$ENTER" /usr/bin/lxc-start -n plasma -d -l INFO -o /var/log/lxc/plasma.log "$@" 9>&-)
     [ -z "$own_network" ] || own_network_start
+    grow_rootfs_online
+}
+# After rootfs-image grow: the image file is larger than its ext4. Android's resize2fs (1.46) does
+# not know the image's orphan_file feature, so the container's own resize2fs grows it online,
+# from its mount and PID namespaces (its /proc/self must resolve), on a device node made for it.
+grow_rootfs_online() {
+    [ -e "$IMAGES/grow-pending" ] || return 0
+    dev=$("$BASE/rootfs-image" attach) || return 0
+    pid=$("$ENTER" /usr/bin/lxc-info -n plasma -pH 2>/dev/null) || return 0
+    numbers=$(stat -L -c '%t %T' "$dev") || return 0
+    major=$((0x${numbers% *})) minor=$((0x${numbers#* }))
+    if nsenter -t "$pid" -m -p -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c \
+        "mknod /dev/.rungic-root-grow b $major $minor && resize2fs /dev/.rungic-root-grow; rc=\$?; rm -f /dev/.rungic-root-grow; exit \$rc" >&2; then
+        rm -f "$IMAGES/grow-pending"
+    else
+        echo 'rungic-plasma: growing the rootfs filesystem failed; retried on the next start' >&2
+    fi
 }
 case "$action" in
   account-status)

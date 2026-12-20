@@ -607,6 +607,8 @@ features:
         docs: [docs/61-delivery-diagnostics-plan.md, docs/70-rungic-rebrand.md]
       - text: toybox loop 的 autoclear 会在容器退出后留下失效的 dm 映射，下次启动前由 rootfs-image attach 检查并重建。LXC 早期日志目录要在镜像里预建。
         docs: [docs/79-g100-ci-execution.md]
+      - text: 安卓自带的 e2fsck/resize2fs（1.46）不认识系统盘镜像的 orphan_file 特性，不能离线检查或扩容。rootfs-image grow 只扩文件，下次启动时由容器自己的 resize2fs 在线扩 ext4（要进容器的 mount 与 PID 命名空间）。
+        docs: [docs/85-lxc-rootless-docker.md]
       - text: 手机 toybox 的 `flock -n 9` 对继承的 fd 报 Bad file descriptor，首启锁用 Magisk BusyBox 的 `flock -n 文件 命令`。
         docs: [docs/79-g100-ci-execution.md]
       - text: 不要升级时擅自关闭 SSH 等用户要求开启的服务。服务默认状态只在首次安装配置包时落地一次。

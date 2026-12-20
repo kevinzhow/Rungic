@@ -5,7 +5,8 @@
 # device "rungic-root" (system/rootfs-image) onto that directory.
 for d in /sys/block/dm-*; do
     [ "$(cat "$d/dm/name" 2>/dev/null)" = rungic-root ] || continue
-    exec mount -t ext4 -o noatime "/dev/block/${d##*/}" "$LXC_ROOTFS_PATH"
+    # discard: blocks of deleted files go back to /data (the image is sparse, system/rootfs-image).
+    exec mount -t ext4 -o noatime,discard "/dev/block/${d##*/}" "$LXC_ROOTFS_PATH"
 done
 echo 'rungic-root: no such device-mapper device' >&2
 exit 1

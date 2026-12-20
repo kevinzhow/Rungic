@@ -83,3 +83,14 @@
 ## 编译机的内存上限（2026-12-20，G100）
 
 Linux 内存上限的默认档是 4096 MiB（内存加交换 5120 MiB，见 `install.memory-limit`）。G100 作为 CI 编 Swift release 镜像时在这个上限触发 OOM（`oom_memcg=/rungic-plasma`），当时安卓的 zram 交换还剩约 7 GB。做编译机时在设备面板选"不限"（`rungic-plasma memory-limit unlimited`），内存与交换都不设上限。
+
+## 系统盘不设固定上限（2026-12-20，G100，Kevin：“没有绝对限制，平等使用手机的存储空间”）
+
+G100 的系统盘镜像来自 CI2，只有 16 GiB，Swift release 构建写满（`No space left on device`）。镜像是 `/data` 上的稀疏文件，做法是让它的大小等于 `/data`，实际只占已写入的部分：
+
+- `rootfs-image grow [SIZE]`（容器已停、没有快照）：把镜像文件扩到 SIZE，默认是 `/data` 的大小，并留下 `images/grow-pending`。
+- 下次 `rungic-plasma start` 时在线扩 ext4：安卓自带的 e2fsck/resize2fs 是 1.46.6，不认识镜像的 `orphan_file` 特性（`unsupported feature(s): FEATURE_C12`），不能离线检查或扩容；改由容器自己的 resize2fs（Ubuntu 26.04，1.47.2）从容器的 mount 与 PID 命名空间里（否则 `/proc/self` 解析不了，resize2fs 判断不了挂载）对临时建的设备节点在线扩容，成功后删掉标记。
+- 根分区挂载加 `discard`：删除的文件把块还给 `/data`，镜像不会只增不减。
+- 有快照时不能扩（快照与 COW 只覆盖原大小），先 `commit` 或 `rollback`。
+
+G100 实测（Kevin 同意丢掉 10-08 升级前的快照）：stop → commit → 文件扩到 233871224832 字节（`/data` 的大小）→ start → 在线扩容，`/` 由 16G 变为 215G，已用 6.8G；`discard` 生效。
