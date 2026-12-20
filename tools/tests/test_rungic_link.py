@@ -9,10 +9,12 @@ import base64
 import hashlib
 import json
 import os
+import signal
 import socket
 import ssl
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -844,6 +846,37 @@ def test_the_gateway_advertises_while_it_listens(home):
         assert calls == [('start', 'G100', running.gateway.port, gateway.phone_id, '127.0.0.1')]
     assert calls[-1] == ('stop',)
 
+
+
+# covers: desktop.rungic-link/E8
+def test_a_service_stopped_by_sigterm_withdraws_its_registration(home):
+    """systemd stops rungic-link.service with SIGTERM. Python's default for it ends the process with no
+    cleanup, and on the G100 (2026-12-21) Android went on advertising the stopped gateway."""
+    root, _ = home
+    (root / 'run').mkdir()
+    # Listening on loopback (a test), counted as reachable so that it registers as on the phone.
+    program = ('import sys; sys.path.insert(0, sys.argv[1]); from rungic_link import cli, discovery; '
+               'discovery.lan_reachable = lambda host: True; '
+               'sys.exit(cli.main(["run", "--listen", "127.0.0.1", "--port", "0"]))')
+    with contracts.StandIn('platform-bridge') as bridge:
+        env = {**os.environ, 'RUNGIC_PLATFORM_SOCKET': bridge.path, 'XDG_CONFIG_HOME': str(root / 'config'),
+               'XDG_STATE_HOME': str(root / 'state'), 'XDG_RUNTIME_DIR': str(root / 'run')}
+        process = subprocess.Popen([sys.executable, '-c', program, str(ROOT / 'agent/workspace')], env=env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            deadline = time.time() + 20
+            while not bridge.requests and time.time() < deadline and process.poll() is None:
+                time.sleep(0.05)
+            assert [r['op'] for r in bridge.requests] == ['nsd-register'], 'registered once it listens'
+            process.send_signal(signal.SIGTERM)
+            output = process.communicate(timeout=10)[0]
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    assert process.returncode == 0, output
+    assert [r['op'] for r in bridge.requests] == ['nsd-register', 'nsd-unregister'], output
+    assert 'withdrawn' in output and bridge.problems == []
 
 # ---- the mesh helper (rungic_link/mesh.py) -------------------------------------------------------
 DEV = 'Inter-|   Receive\n face |bytes    packets\n'

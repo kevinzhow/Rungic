@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import socket
 import ssl
 import struct
@@ -684,8 +685,12 @@ async def serve_forever(paths=None, name=None, host=None, port=None):
     paths = paths or Paths.from_env()
     gateway = from_settings(paths, name, host, port)
     await gateway.start()
+    stopping = asyncio.Event()
+    # systemd stops the service with SIGTERM, whose default action ends Python at once: the close below
+    # would never run and Android would keep advertising a gateway that is gone (seen on the G100).
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stopping.set)
     try:
-        await asyncio.Event().wait()
+        await stopping.wait()
     finally:
         await gateway.close()
 

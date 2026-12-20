@@ -101,7 +101,9 @@ class Advertiser:
         await asyncio.gather(self.task, return_exceptions=True)
         self.task = None
         try:
-            await asyncio.wait_for(asyncio.to_thread(self.request, UNREGISTRATION), 5)
-        except (OSError, ValueError, asyncio.TimeoutError):
-            pass
+            reply = await asyncio.wait_for(asyncio.to_thread(self.request, UNREGISTRATION), 5)
+        except (OSError, ValueError, asyncio.TimeoutError) as e:
+            reply = {'error': e.__class__.__name__}
+        reply = reply if isinstance(reply, dict) else {}
+        log.info('discovery (%s): withdrawn%s', SERVICE_TYPE, f' ({reply["error"]})' if reply.get('error') else '')
         self.state = None
