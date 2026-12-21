@@ -89,3 +89,21 @@ thermal 状态一直是 0。传画面多出约 100% 单核：scrcpy 与编码器
 - avfoundation 录屏要 `-pixel_format uyvy422 -fps_mode passthrough`；不加 passthrough 时 ffmpeg 无限复制帧，52 秒写了 68 GB。
 - 会话包（12 字节，最高位置位）也会在流中间单独出现（只有头）；宽高在第 4–11 字节。
 - 探针 APK 每次构建生成新签名，重装前要先卸载。
+
+## 8. 之后：Martin 的调优（Rungic #110）
+
+另一位 Agent（Martin）在 #108 之上做了手机侧调优（Rungic #110：编码器 `operating-rate:int=240`、`color-standard:int=4`、
+投屏时显示锁 90 Hz、`lan` 档 90 fps、过渡 Host 的队列上限 4 帧），方法与数据见他的报告（K8
+`/mnt/data/tmp/martin/rungic-latency/REPORT.md`）和 #110 的说明。以下是**他的测量**（G100 → Mac mini，Wi-Fi，各两轮），
+我没有重测这几项：
+
+| 项（Martin） | 调优前 | 调优后 |
+|---|---|---|
+| 送到 Mac 的帧率 | 59.8–60.0 fps | 88.3 fps |
+| PTS → Mac（编码 + Wi-Fi）p50 | 37.7–37.9 ms | 23.7–24.6 ms |
+| 画出 → Mac 硬件解码完成 p50 | 83.6–84.5 ms | 68.6–69.3 ms（p95 少 13 ms） |
+
+我这边只多一个样本，方法同 §4（Mac 屏幕上的条码，含 87 / 95 ms 的录屏底数），14:10Z，#108 + #110 装在 G100 上、
+经 Rungic Link 应用（`runs/screen-latency-android-60-1410-pr110.json`，对时前后 90.9 / 90.8 ms）：
+画出 → Mac 屏幕上可见 **p50 114 / p95 129 ms**（§4 的 12:56Z 那轮是 136 / 153 ms）。两轮手机温度、时间都不同，
+只说明方向一致、没有变差；Mac 屏上可见的新帧仍约 44 fps（受 Mac 一侧显示和录屏所限，看不出 60 → 90 fps）。
