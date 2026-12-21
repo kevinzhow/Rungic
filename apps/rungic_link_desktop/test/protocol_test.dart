@@ -44,7 +44,10 @@ void main() {
       expect(computer.id, matches(RegExp(r'^[0-9a-f]{64}$')));
       expect(base64.decode(computer.certificateBase64), computer.der);
       final parsed = X509Utils.x509CertificateFromPem(computer.certificatePem);
-      expect(parsed.tbsCertificate?.subject['2.5.4.3'], 'rungic-link');
+      // Its own name: the gateway finds trust anchors by subject (see the two-computer interop test).
+      expect(parsed.tbsCertificate?.subject['2.5.4.3'], matches(RegExp(r'^rungic-link-[0-9a-f]{16}$')));
+      expect(X509Utils.x509CertificateFromPem(phone.certificatePem).tbsCertificate?.subject['2.5.4.3'],
+          isNot(parsed.tbsCertificate?.subject['2.5.4.3']));
       expect(parsed.tbsCertificate?.validity.notAfter.year, 2049);
 
       String? seen;

@@ -5,9 +5,11 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:basic_utils/basic_utils.dart';
+import 'package:convert/convert.dart';
 import 'package:crypto/crypto.dart';
 
 /// §1's identity of a certificate.
@@ -16,7 +18,11 @@ String certificateId(List<int> der) => sha256.convert(der).toString();
 class LinkIdentity {
   const LinkIdentity({required this.certificatePem, required this.privateKeyPem});
 
-  /// A new key and certificate, `CN=rungic-link` like the phone's.
+  /// A new key and certificate named `CN=rungic-link-<16 random hex digits>`.
+  ///
+  /// The name must not be another computer's: the phone gateway trusts each paired certificate as
+  /// an OpenSSL anchor, and anchors are looked up by subject name, so of two computers both called
+  /// `CN=rungic-link` only one gets through the handshake (G100, 2026-12-21).
   ///
   /// §1 asks for 100 years; X.509 writes dates up to 2049 as UTCTime, which is all the
   /// certificate library writes, so this one is valid until the end of 2049.
@@ -24,7 +30,9 @@ class LinkIdentity {
     final pair = CryptoUtils.generateEcKeyPair(curve: 'prime256v1');
     final privateKey = pair.privateKey as ECPrivateKey;
     final publicKey = pair.publicKey as ECPublicKey;
-    final csr = X509Utils.generateEccCsrPem({'CN': 'rungic-link'}, privateKey, publicKey);
+    final random = Random.secure();
+    final name = 'rungic-link-${hex.encode([for (var i = 0; i < 8; i++) random.nextInt(256)])}';
+    final csr = X509Utils.generateEccCsrPem({'CN': name}, privateKey, publicKey);
     final from = (now ?? DateTime.now()).toUtc();
     final certificate = X509Utils.generateSelfSignedCertificate(
       privateKey,

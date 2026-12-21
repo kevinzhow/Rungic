@@ -102,4 +102,43 @@ void main() {
       throwsA(isA<LinkError>().having((e) => e.code, 'code', 'not_granted')),
     );
   }, skip: skip, timeout: const Timeout(Duration(minutes: 2)));
+
+  // covers: desktop.rungic-link-mac/E1 desktop.rungic-link-mac/E2
+  test('two computers paired with one phone both get their control connection', () async {
+    // G100, 2026-12-21: the gateway trusts each paired certificate as an OpenSSL anchor, and anchors
+    // are found by subject name. Two computers both named CN=rungic-link: only the first one listed
+    // verified, the Mac's handshake failed with CERTIFICATE_VERIFY_FAILED right after pairing.
+    final gateway = await Process.start('python3', [fixture.path]);
+    addTearDown(() async {
+      await gateway.stdin.close();
+      await gateway.exitCode.timeout(const Duration(seconds: 10), onTimeout: () {
+        gateway.kill();
+        return -1;
+      });
+    });
+    final errors = StringBuffer();
+    gateway.stderr.transform(utf8.decoder).listen(errors.write);
+    final lines = StreamIterator(gateway.stdout.transform(utf8.decoder).transform(const LineSplitter()));
+    Future<Map<String, Object?>> line() async {
+      if (!await lines.moveNext().timeout(const Duration(seconds: 30))) fail('the gateway exited: $errors');
+      return jsonDecode(lines.current) as Map<String, Object?>;
+    }
+
+    final listening = await line();
+    final phoneId = listening['phoneId'] as String;
+    final where = Endpoint('127.0.0.1', listening['port'] as int);
+    final computers = [LinkIdentity.generate(), LinkIdentity.generate()];
+    for (final (i, computer) in computers.indexed) {
+      final pending = await PendingPairing.start(where, computer, name: 'computer $i');
+      final paired = pending.confirm();
+      await line();
+      await paired;
+    }
+    for (final computer in computers) {
+      final control = await LinkConnection.open(where, Alpn.control, computer, phoneId: phoneId);
+      addTearDown(control.close);
+      final hello = await control.events.firstWhere((e) => e.name == 'hello').timeout(const Duration(seconds: 10));
+      expect(hello.body['grants'], ['sms', 'desktop'], reason: errors.toString());
+    }
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 2)));
 }
