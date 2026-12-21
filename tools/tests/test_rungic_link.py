@@ -1260,3 +1260,24 @@ def test_the_mesh_helper_is_installed_off_by_default(monkeypatch):
     assert 'rungic-plasma-bridges' in package['depends'], 'mesh.py reads the port through rungic-own-network'
     monkeypatch.setattr(mesh.own_network(), 'LINK_USER', 4000000)       # no such user: the default
     assert mesh.configured_port() == protocol.PORT
+
+
+def test_gateway_sets_tcp_nodelay_on_tcp_sockets():
+    async def check():
+        got = {}
+        async def handle(reader, writer):
+            gateway_module.set_tcp_nodelay(writer)
+            sock = writer.get_extra_info('socket')
+            got['server'] = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+            writer.close()
+        server = await asyncio.start_server(handle, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        _, writer = await asyncio.open_connection('127.0.0.1', port)
+        gateway_module.set_tcp_nodelay(writer)
+        got['client'] = writer.get_extra_info('socket').getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+        writer.close()
+        await asyncio.sleep(0.05)
+        server.close()
+        return got
+    res = asyncio.run(check())
+    assert res['server'] != 0 and res['client'] != 0

@@ -77,6 +77,7 @@ class LinkConnection {
       onBadCertificate: (_) => true,           // self-signed by design: checked by id below
       timeout: timings.connect,
     );
+    socket.setOption(SocketOption.tcpNoDelay, true);
     final der = socket.peerCertificate?.der;
     final id = der == null ? null : certificateId(der);
     if (id == null || (phoneId != null && id != phoneId)) {

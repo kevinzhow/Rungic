@@ -28,6 +28,7 @@ class RdpBridge {
   int get port => _server.port;
 
   Future<void> _accept(Socket local) async {
+    local.setOption(SocketOption.tcpNoDelay, true);
     final RawLink remote;
     try {
       remote = await _open(Alpn.rdp, {'screen': screen});
