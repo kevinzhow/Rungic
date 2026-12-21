@@ -9,6 +9,17 @@ if [ ! -c /dev/net/tun ]; then
         echo "rungic-docker: no /dev/net/tun (the container config does not allow c 10:200)" >&2
 fi
 if [ -c /dev/net/tun ]; then chmod 0666 /dev/net/tun; fi
+# A privileged container (docker run --privileged, BuildKit's docker-container builder) mounts a
+# writable sysfs, which the kernel allows inside a user namespace only while a fully visible
+# sysfs is mounted writable there. The container's /sys is read-only (sys:ro) and LXC leaves the
+# nesting sysfs read-only as well: make that one writable, before any user's Docker starts. Two
+# flags: the mount's (bind remount) and its superblock's, which the container's read-only sysfs
+# shares and which comes up read-only after a phone restart. /sys keeps its own read-only mount
+# flag; sysfs's own permissions still keep everyone but the container's root out.
+if grep -q ' /dev/.lxc/sys ' /proc/self/mountinfo; then
+    { mount -o remount,bind,rw /dev/.lxc/sys && mount -o remount,rw /dev/.lxc/sys; } ||
+        echo "rungic-docker: /dev/.lxc/sys stays read-only; privileged containers will not start" >&2
+fi
 install -d -m 0755 /var/lib/rungic-docker
 # Each login account (UID 1000-59999): subordinate ID ranges (useradd adds them for new accounts;
 # older ones may lack them) and a data directory on the root filesystem, named by UID.

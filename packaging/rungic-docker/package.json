@@ -3,7 +3,7 @@
   "architecture": "all",
   "build": "host",
   "paths": ["system/docker"],
-  "depends": "docker.io, docker-buildx, docker-compose-v2, rootlesskit, slirp4netns, uidmap, iptables, util-linux, procps, rungic-plasma-config",
+  "depends": "docker.io, docker-buildx, docker-compose-v2, rootlesskit, slirp4netns, uidmap, iptables, iproute2, util-linux, procps, redsocks, dnscrypt-proxy, rungic-plasma-config",
   "units": {"system": ["rungic-docker-prepare.service"]},
-  "description": "Plasma Mobile on Android: rootless Docker\nDocker runs per user in rootless mode inside the container, which shares Android's network\nwithout net_admin; Settings -> Services turns it on. Needs the container config's TUN device\nand nesting mounts (plasma.config). See docs/85-lxc-rootless-docker.md."
+  "description": "Plasma Mobile on Android: rootless Docker\nDocker runs per user in rootless mode inside the container, which shares Android's network\nwithout net_admin; Settings -> Services turns it on; an optional transparent proxy (redsocks, dnscrypt-proxy) sends\ncontainers and BuildKit builders through the phone's proxy. Needs the container config's TUN device\nand nesting mounts (plasma.config). See docs/85-lxc-rootless-docker.md."
 }

@@ -1,0 +1,133 @@
+#!/bin/bash
+# Run by dockerd-child in RootlessKit's namespaces when the user unit sets
+# RUNGIC_DOCKER_TRANSPARENT_PROXY=1 (docs/85). Every container's TCP, BuildKit's included, then goes
+# through the phone's HTTP proxy, and its DNS through DNS over HTTPS behind that proxy, so a job
+# needs no proxy settings of its own (a `docker buildx create` builder gets none, and neither do
+# the RUN steps it executes) and never sees the local DNS, which may be poisoned. Private
+# destinations (other containers, the LAN, the proxy itself) stay direct. Containers that set
+# their own *_PROXY keep using the proxy directly. redsocks and dnscrypt-proxy are Ubuntu packages;
+# their system units stay masked, the copies here belong to this user's Docker and stop with it.
+set -eu
+TCP_PORT=65080
+DNS_PORT=65053
+SLIRP_DNS=10.0.2.3
+fail() { echo "rungic-docker: transparent proxy: $*; containers use the network directly" >&2; exit 1; }
+
+proxy=${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-}}}}
+[ -n "$proxy" ] || fail 'no proxy is configured (/etc/profile.d/proxy.sh)'
+case $proxy in http://*) ;; *) fail 'the proxy is not an http:// URL' ;; esac
+command -v redsocks >/dev/null || fail 'redsocks is not installed'
+command -v dnscrypt-proxy >/dev/null || fail 'dnscrypt-proxy is not installed'
+
+# http://[user:password@]host[:port][/]: redsocks wants the parts, percent-decoded.
+urldecode() { local s=${1//\\/\\\\}; printf '%b' "${s//%/\\x}"; }
+rest=${proxy#http://}
+rest=${rest%%/*}
+auth=
+case $rest in *@*) auth=${rest%@*}; rest=${rest##*@} ;; esac
+host=${rest%:*}
+port=80
+case $rest in *:*) port=${rest##*:} ;; esac
+user=
+password=
+if [ -n "$auth" ]; then
+    user=$(urldecode "${auth%%:*}")
+    case $auth in *:*) password=$(urldecode "${auth#*:}") ;; esac
+fi
+case $host$port$user$password in *[\"\\\'\ ]*|*$'\n'*) fail 'the proxy URL has characters the configurations cannot quote' ;; esac
+case $proxy in *\'*) fail 'the proxy URL has characters the configurations cannot quote' ;; esac
+# By address: once the rules below are in, a name lookup from here would come back to this proxy.
+proxy_ip=$host
+case $host in *[!0-9.]*) proxy_ip=$(getent ahostsv4 "$host" | awk 'NR == 1 { print $1 }') ;; esac
+[ -n "$proxy_ip" ] || fail "the proxy host $host does not resolve"
+
+# The credentials stay in the user's runtime directory (0700), as the proxy file they come from.
+dir=$XDG_RUNTIME_DIR/rungic-docker-proxy
+umask 077
+mkdir -p "$dir"
+{
+    echo 'base { log_debug = off; log_info = off; log = stderr; daemon = off; redirector = iptables; }'
+    echo 'redsocks {'
+    echo "    local_ip = 0.0.0.0; local_port = $TCP_PORT;"
+    echo "    ip = $proxy_ip; port = $port; type = http-connect;"
+    if [ -n "$user" ]; then echo "    login = \"$user\"; password = \"$password\";"; fi
+    echo '}'
+} > "$dir/redsocks.conf"
+# DoH servers by address (stamps carry 1.1.1.1 and 8.8.8.8), reached through the proxy: nothing
+# here resolves a name locally. AAAA gets an empty answer: RootlessKit's network has no IPv6.
+cat > "$dir/dnscrypt-proxy.toml" <<TOML
+listen_addresses = ['0.0.0.0:$DNS_PORT']
+max_clients = 1000
+server_names = ['cloudflare', 'google']
+http_proxy = 'http://${auth:+$auth@}$proxy_ip:$port'
+ipv4_servers = true
+ipv6_servers = false
+dnscrypt_servers = false
+doh_servers = true
+require_dnssec = false
+require_nolog = false
+require_nofilter = false
+block_ipv6 = true
+ignore_system_dns = true
+bootstrap_resolvers = ['$SLIRP_DNS:53']
+netprobe_timeout = 0
+cache = true
+cache_min_ttl = 60
+cache_max_ttl = 3600
+cache_neg_min_ttl = 10
+cache_neg_max_ttl = 60
+log_level = 2
+
+[static]
+  [static.'cloudflare']
+  stamp = 'sdns://AgYAAAAAAAAABzEuMS4xLjEAEmNsb3VkZmxhcmUtZG5zLmNvbQovZG5zLXF1ZXJ5'
+  [static.'google']
+  stamp = 'sdns://AgYAAAAAAAAABzguOC44LjgACmRucy5nb29nbGUKL2Rucy1xdWVyeQ'
+TOML
+
+supervise() {
+    local name=$1; shift
+    while :; do
+        "$@" || true
+        echo "rungic-docker: transparent proxy: $name exited; restarting" >&2
+        sleep 2
+    done
+}
+supervise redsocks redsocks -c "$dir/redsocks.conf" </dev/null &
+supervise dnscrypt-proxy dnscrypt-proxy -config "$dir/dnscrypt-proxy.toml" </dev/null &
+
+listening() { grep -qi ":$(printf '%04X' "$1") 00000000:0000 0A" /proc/net/tcp; }
+i=0
+until listening "$TCP_PORT" && listening "$DNS_PORT"; do
+    i=$((i + 1))
+    if [ "$i" -gt 300 ]; then echo "rungic-docker: transparent proxy: redsocks or dnscrypt-proxy is not listening yet" >&2; break; fi
+    sleep 0.1
+done
+
+# Traffic from the bridges (PREROUTING) and from this namespace itself (OUTPUT: dockerd's resolver
+# for user-defined networks, host-network containers, builds with --network host); connections to
+# the proxy itself stay direct. DNS from this namespace is sent to tap0's address, not 127.0.0.1:
+# dnscrypt-proxy answers UDP from the address the reply is routed from, and only a source equal to
+# the rewritten destination is translated back for the client.
+tap=$(ip -4 -o addr show dev tap0 2>/dev/null | awk '{ sub("/.*", "", $4); print $4; exit }')
+chain() {
+    local name=$1; shift
+    iptables -t nat -N "$name" 2>/dev/null || iptables -t nat -F "$name"
+    iptables -t nat -A "$name" -d "$proxy_ip" -p tcp --dport "$port" -j RETURN
+    for proto in udp tcp; do
+        iptables -t nat -A "$name" -d "$SLIRP_DNS" -p "$proto" --dport 53 "$@"
+    done
+    for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
+        iptables -t nat -A "$name" -d "$net" -j RETURN
+    done
+    for proto in udp tcp; do
+        iptables -t nat -A "$name" -p "$proto" --dport 53 "$@"
+    done
+    iptables -t nat -A "$name" -p tcp -j REDIRECT --to-ports "$TCP_PORT"
+}
+chain RUNGIC_PROXY -j REDIRECT --to-ports "$DNS_PORT"
+chain RUNGIC_PROXY_LOCAL -j DNAT --to-destination "${tap:-10.0.2.100}:$DNS_PORT"
+iptables -t nat -C PREROUTING ! -i tap0 -j RUNGIC_PROXY 2>/dev/null ||
+    iptables -t nat -A PREROUTING ! -i tap0 -j RUNGIC_PROXY
+iptables -t nat -C OUTPUT -j RUNGIC_PROXY_LOCAL 2>/dev/null ||
+    iptables -t nat -A OUTPUT -j RUNGIC_PROXY_LOCAL

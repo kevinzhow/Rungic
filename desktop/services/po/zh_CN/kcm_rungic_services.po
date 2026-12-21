@@ -237,6 +237,18 @@ msgid "It needs permission to manage the network, and this container shares netw
 msgstr "它需要管理网络的权限，而本容器与 Android 共用网卡。即使放开也无法运行容器，只会反复报错。"
 
 #: policy.json
+msgid "Proxy helpers for Docker (system services)"
+msgstr "Docker 的代理组件（系统服务）"
+
+#: policy.json
+msgid "The system services of redsocks and dnscrypt-proxy, installed for rootless Dockers optional transparent proxy. That proxy runs its own copies inside each users Docker network (docs/85); the system services would act on the whole container, which shares the network with Android."
+msgstr "redsocks 与 dnscrypt-proxy 的系统服务，随 rootless Docker 的可选透明代理安装。透明代理在每个用户自己的 Docker 网络里运行它们的副本（docs/85）；系统服务则作用于整个容器，而本容器与 Android 共用网络。"
+
+#: policy.json
+msgid "dnscrypt-proxys system service rewrites the containers DNS settings, and redsocks only works with firewall rules this container cannot set. Turned on, they do nothing for Docker and may break name lookups."
+msgstr "dnscrypt-proxy 的系统服务会改写容器的 DNS 设置，redsocks 需要本容器设不了的防火墙规则才能工作。打开后对 Docker 毫无用处，还可能让域名解析失效。"
+
+#: policy.json
 msgid "Android manages the network. Rungic's network compatibility service holds the D-Bus name org.freedesktop.NetworkManager and gives Linux apps Android's network state (docs/research/32)."
 msgstr "网络由 Android 管理。Rungic 的网络兼容服务占用 org.freedesktop.NetworkManager 这个 D-Bus 名称，向 Linux 应用提供 Android 的网络状态（docs/research/32）。"
 
