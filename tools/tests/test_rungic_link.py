@@ -259,19 +259,50 @@ def test_the_desktop_session_starts_the_host_once_and_reads_its_credentials(tmp_
     ran = []
 
     class Done:
-        def __init__(self, code):
-            self.returncode, self.stdout, self.stderr = code, '{"password": "secret-pw"}', ''
+        def __init__(self, code, stdout='{"password": "secret-pw"}', stderr=''):
+            self.returncode, self.stdout, self.stderr = code, stdout, stderr
 
     def run(argv, **kwargs):
         ran.append(argv)
+        if argv == ['rungic-remote', 'geometry']:
+            return geometry
         return Done(3 if argv[0] == 'systemctl' else 0)
+    geometry = Done(0, '{"width": 1080, "height": 2400, "scalePercent": 300}\n')
     desktop = backends.DesktopBackend(config=config, run=run)
     session = desktop.session()
-    assert session == {'username': 'rungic', 'password': 'secret-pw', 'certSha256': hashlib.sha256(der).hexdigest()}
-    assert ran[-1] == ['rungic-remote', 'on']
+    # The phone's own geometry, read after `on`: a viewer asking for any other size or scale makes
+    # the Host resize the phone's real output (Host 1.4.3, G100 2026-12-21).
+    assert session == {'username': 'rungic', 'password': 'secret-pw', 'certSha256': hashlib.sha256(der).hexdigest(),
+                       'width': 1080, 'height': 2400, 'scalePercent': 300}
+    assert ran[-2:] == [['rungic-remote', 'on'], ['rungic-remote', 'geometry']]
     with pytest.raises(protocol.LinkError) as caught:
         desktop.session('ws-1')
     assert caught.value.code == 'not_found'
+
+
+# covers: desktop.rungic-link/E6
+@pytest.mark.parametrize('code, stdout, stderr, why', [
+    (1, '', '{"error": "kscreen-doctor has no output WL-0"}', 'kscreen-doctor has no output WL-0'),
+    (0, '{"width": 1080, "height": "2400", "scalePercent": 300}', '', 'height'),
+    (0, 'not json', '', 'not json'),
+], ids=['geometry-fails', 'not-a-number', 'not-json'])
+def test_a_session_without_known_geometry_leaves_it_out_and_says_why(tmp_path, caplog, code, stdout, stderr, why):
+    config = tmp_path / 'rungic-remote'
+    config.mkdir()
+    (config / 'server-cert.pem').write_text(ssl.DER_cert_to_PEM_cert(ensure_identity(tmp_path / 'rdp').der))
+    (config / 'host.json').write_text(json.dumps({'username': 'rungic', 'password': 'secret-pw',
+                                                  'certificate': str(config / 'server-cert.pem')}))
+
+    class Done:
+        def __init__(self, code, stdout='', stderr=''):
+            self.returncode, self.stdout, self.stderr = code, stdout, stderr
+
+    def run(argv, **kwargs):
+        return Done(code, stdout, stderr) if argv == ['rungic-remote', 'geometry'] else Done(0)
+    caplog.set_level('INFO', logger='rungic-link')
+    session = backends.DesktopBackend(config=config, run=run).session()
+    assert set(session) == {'username', 'password', 'certSha256'}, 'never a guessed size'
+    assert why in caplog.text and 'secret-pw' not in caplog.text
 
 
 # covers: desktop.rungic-link/E2

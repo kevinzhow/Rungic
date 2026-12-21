@@ -213,3 +213,76 @@ def test_a_host_error_fails_the_command_with_the_host_s_message(tmp_path, comman
                           capture_output=True, text=True, timeout=15)
     assert done.returncode != 0 and done.stdout == ''
     assert ('Unknown command' if not replies else 'Usage: remote-surface-host') in done.stderr
+
+
+# ---- the phone desktop's geometry, for a viewer that must not resize it -------------------------------
+# kscreen-doctor -j as recorded on the G100 (provenance/plasma-display-settings-20260923: KScreen 6,
+# the phone's output WL-0 at 1080x2400, scale 3).
+RECORDED_KSCREEN = json.loads((SCRIPT.parents[2] / 'provenance/plasma-display-settings-20260923/rate-validation.json')
+                              .read_text())[0]['kscreen']
+# The Host's status as on the G100 (rungic-link-rs 06), with a second output to pick from.
+HOST_STATUS = {'hostVersion': '1.4.3', 'width': 0, 'height': 0,
+               'monitors': [{'height': 2400, 'index': 0, 'name': 'WL-0', 'width': 1080},
+                            {'height': 1080, 'index': 1, 'name': 'CAST-1', 'width': 1920}]}
+FAKE_KSCREEN = f'''#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+Path(os.environ['KSCREEN_ENV']).write_text(json.dumps({{k: os.environ.get(k) for k in
+    ('WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'QT_QPA_PLATFORM')}}))
+if sys.argv[1:] != ['-j'] or not os.environ.get('KSCREEN_JSON'):
+    sys.exit('kscreen-doctor: could not connect')
+print(Path(os.environ['KSCREEN_JSON']).read_text())
+'''
+
+
+def geometry(tmp_path, replies, kscreen, monitor=0):
+    env = asked_host(tmp_path, replies)
+    config = tmp_path / 'home/.config/rungic-remote'
+    config.mkdir(parents=True)
+    (config / 'host.json').write_text(json.dumps({'monitor': monitor, 'port': 3390}))
+    bin = tmp_path / 'bin'
+    bin.mkdir()
+    (bin / 'kscreen-doctor').write_text(FAKE_KSCREEN)
+    (bin / 'kscreen-doctor').chmod(0o755)
+    env.update({'PATH': f'{bin}:{env["PATH"]}', 'KSCREEN_ENV': str(tmp_path / 'kscreen-env.json'),
+                'WAYLAND_DISPLAY': 'wayland-ws-1', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/elsewhere'})
+    if kscreen is not None:
+        (tmp_path / 'kscreen.json').write_text(json.dumps(kscreen))
+        env['KSCREEN_JSON'] = str(tmp_path / 'kscreen.json')
+    return subprocess.run([str(SCRIPT), 'geometry'], env=env, capture_output=True, text=True, timeout=30)
+
+
+# covers: desktop.rungic-link/E6
+@pytest.mark.parametrize('scale, percent', [(3, 300), (2.75, 275)])
+def test_geometry_is_the_phone_output_s_size_from_the_host_and_scale_from_kscreen(tmp_path, scale, percent):
+    kscreen = json.loads(json.dumps(RECORDED_KSCREEN))
+    kscreen['outputs'][0]['scale'] = scale
+    kscreen['outputs'].append({**kscreen['outputs'][0], 'id': 2, 'name': 'CAST-1', 'scale': 1})
+    # The first status fails: `on` has just restarted the Host and its control socket is not up yet.
+    done = geometry(tmp_path, {'status': [{'fail': 'Host control service is unavailable'}, HOST_STATUS]}, kscreen)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {'width': 1080, 'height': 2400, 'scalePercent': percent}
+    # KScreen asked in the phone desktop's session (its desktop.json entry), whatever the caller's is.
+    asked = json.loads((tmp_path / 'kscreen-env.json').read_text())
+    assert asked == {'WAYLAND_DISPLAY': str(tmp_path / 'run/wayland-0'),
+                     'DBUS_SESSION_BUS_ADDRESS': f'unix:path={tmp_path / "run"}/bus', 'QT_QPA_PLATFORM': 'wayland'}
+
+
+# covers: desktop.rungic-link/E6
+@pytest.mark.parametrize('case', ['kscreen-fails', 'no-such-output', 'no-scale', 'no-such-monitor', 'host-down'])
+def test_geometry_that_cannot_be_read_fails_with_why_and_is_never_guessed(tmp_path, case):
+    kscreen = json.loads(json.dumps(RECORDED_KSCREEN))
+    status, monitor = HOST_STATUS, 0
+    if case == 'kscreen-fails':
+        kscreen = None
+    elif case == 'no-such-output':
+        kscreen['outputs'][0]['name'] = 'Android-1'
+    elif case == 'no-scale':
+        del kscreen['outputs'][0]['scale']
+    elif case == 'no-such-monitor':
+        monitor = 2
+    else:
+        status = {'fail': 'Host control service is unavailable'}
+    done = geometry(tmp_path, {'status': [status]}, kscreen, monitor)
+    assert done.returncode != 0 and done.stdout == ''
+    assert json.loads(done.stderr)['error']

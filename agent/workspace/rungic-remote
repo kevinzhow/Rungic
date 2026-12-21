@@ -6,6 +6,7 @@
   rungic-remote status                its state (the Host's own status)
   rungic-remote screens               the screens it offers, and which one is shown
   rungic-remote select ID             show screen ID to the connected viewer (desktop, ws-N)
+  rungic-remote geometry              the phone desktop's size and scale, for a viewer to ask for
   rungic-remote run                   what rungic-remote.service runs
 
 One RemoteSurface Host (~/github/RemoteSurface: a Swift RDP server, zkde_screencast + fake
@@ -42,6 +43,7 @@ CONFIG = HOME / '.config/rungic-remote'
 PORT = 3390
 UNIT = 'rungic-remote.service'
 UNREACHABLE_FOR_S = 60   # rungic_cua.router's mark of a host that did not answer
+HOST_START_S = 5         # how long `geometry` waits for a Host `on` has just (re)started
 
 
 def runtime() -> Path:
@@ -129,11 +131,15 @@ def phone_answers() -> tuple[bool, str]:
     return False, 'The phone is asleep'
 
 
+def phone_session() -> dict:
+    """The phone's own Plasma session: its KWin's socket and its session bus."""
+    return {'wayland': str(runtime() / 'wayland-0'), 'dbus': f'unix:path={runtime()}/bus'}
+
+
 def write_desktop_entry() -> None:
     available, reason = phone_answers()
     entry = {'version': 1, 'id': 'desktop', 'name': 'Phone desktop', 'kind': 'desktop', 'order': 0,
-             'wayland': str(runtime() / 'wayland-0'), 'dbus': f'unix:path={runtime()}/bus',
-             'desktop': 'plasma', 'resizable': False, 'wake': False,
+             **phone_session(), 'desktop': 'plasma', 'resizable': False, 'wake': False,
              'available': available, 'reason': reason}
     target = registry() / 'desktop.json'
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -191,6 +197,46 @@ def control(*command: str) -> dict:
     return reply
 
 
+def geometry() -> dict:
+    """The phone desktop as it is now: its size (the Host's monitor) and its scale (KScreen's).
+    Host 1.4.3's Plasma backend applies a viewer's requested size and scale to the phone's real
+    output (G100, 2026-12-21), so a viewer must ask for exactly these. Never guessed: what cannot
+    be read fails the command with why."""
+    monitor = json.loads((CONFIG / 'host.json').read_text()).get('monitor', 0)
+    deadline = time.monotonic() + HOST_START_S
+    while True:
+        try:
+            status = control('status')
+            break
+        except HostError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.25)            # `on` has just started it: its control socket is not up yet
+    shown = next((m for m in status.get('monitors') or [] if isinstance(m, dict) and m.get('index') == monitor), {})
+    if not (shown.get('name') and all(type(shown.get(k)) is int and shown[k] > 0 for k in ('width', 'height'))):
+        raise SystemExit(json.dumps({'error': f'the Host lists no monitor {monitor}', 'monitors': status.get('monitors')}))
+    # KScreen in the phone's session, not the caller's: a user service (the gateway) has whatever
+    # display the user manager was last given, if any.
+    session = phone_session()
+    env = {**os.environ, 'WAYLAND_DISPLAY': session['wayland'], 'DBUS_SESSION_BUS_ADDRESS': session['dbus'],
+           'QT_QPA_PLATFORM': 'wayland'}
+    try:
+        done = subprocess.run(['kscreen-doctor', '-j'], env=env, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SystemExit(json.dumps({'error': f'kscreen-doctor: {e.__class__.__name__}'}))
+    try:
+        outputs = json.loads(done.stdout).get('outputs') if done.returncode == 0 else None
+    except (ValueError, AttributeError):
+        outputs = None
+    if not isinstance(outputs, list):
+        raise SystemExit(json.dumps({'error': 'kscreen-doctor -j gave no outputs: ' + done.stderr.strip()[-200:]}))
+    output = next((o for o in outputs if isinstance(o, dict) and o.get('name') == shown['name']), {})
+    scale = output.get('scale')
+    if type(scale) not in (int, float) or scale <= 0:
+        raise SystemExit(json.dumps({'error': f'kscreen-doctor has no scale for output {shown["name"]}'}))
+    return {'width': shown['width'], 'height': shown['height'], 'scalePercent': round(scale * 100)}
+
+
 def main() -> None:
     try:
         dispatch(sys.argv[1:])
@@ -223,6 +269,8 @@ def dispatch(args: list[str]) -> None:
         print(json.dumps({'service': active, 'host': control('status') if active == 'active' else None}, ensure_ascii=False))
     elif command == 'screens':
         print(json.dumps(control('screens'), ensure_ascii=False))
+    elif command == 'geometry':
+        print(json.dumps(geometry()))
     elif command == 'select' and len(args) == 2:
         print(json.dumps(control('select-screen', args[1]), ensure_ascii=False))
     else:
