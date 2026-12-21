@@ -37,17 +37,21 @@ final class AndroidScreen {
         this.apk=apk;
     }
 
-    /** Profiles: lan (local network: 864x1920, 60 fps, 8 Mb/s), mesh (SwiftWire: 720x1600, 30 fps, 4 Mb/s). */
+    /** Profiles: lan (local network: 864x1920, 90 fps, 90 Hz display lock, 8 Mb/s),
+     * mesh (SwiftWire: 720x1600, 30 fps, 4 Mb/s). Both set operating-rate=240 (keeps the
+     * Qualcomm encoder off its 30 fps DVFS OPP) and color-standard=4 (BT.601 VUI so Apple
+     * VideoToolbox stays on native NV12). */
     static String arguments(String profile,String version) {
-        String size,fps,rate;
+        String size,fps,rate,mirrorRate;
         switch(profile) {
-            case "lan": size="1920";fps="60";rate="8000000";break;
-            case "mesh": size="1600";fps="30";rate="4000000";break;
+            case "lan": size="1920";fps="90";rate="8000000";mirrorRate=" mirror_refresh_rate=90";break;
+            case "mesh": size="1600";fps="30";rate="4000000";mirrorRate="";break;
             default: throw new IllegalArgumentException("Unknown screen profile");
         }
         if(!version.matches("[0-9.]+"))throw new IllegalStateException("Bad screen server version");
         return version+" scid="+String.format("%08x",SCID)+" log_level=info tunnel_forward=true peer_uids=0:1000"
                 +" audio=false control=true video_codec=h264 max_size="+size+" max_fps="+fps+" video_bit_rate="+rate
+                +" video_codec_options=operating-rate:int=240,color-standard:int=4"+mirrorRate
                 +" send_dummy_byte=true send_device_meta=false cleanup=true power_on=true stay_awake=false";
     }
 

@@ -30,6 +30,9 @@ HOST = Path.home() / '.local/share/remote-surface-host/current'
 CONFIG = Path.home() / '.config/rungic-remote/host.json'
 SOCKET = 'scrcpy_72756e67'      # AndroidScreen.SOCKET (docs/124)
 PORT = 3391
+# Bound queued frames inside RDPServer before dropping to a fresh keyframe: RemoteSurface's
+# server caps at 32 frames (~355-533 ms), which lets Wi-Fi bursts build standing latency.
+MAX_QUEUED_FRAMES = 4
 
 # RDP input flags (MS-RDPBCGR 2.2.8.1.1.3.1.1)
 PTR_MOVE, PTR_DOWN, PTR_BUTTON1, PTR_BUTTON2, PTR_BUTTON3 = 0x0800, 0x8000, 0x1000, 0x2000, 0x4000
@@ -48,6 +51,15 @@ KEYS.update({(0, 0x0B): 7, (0, 0x1C): 66, (1, 0x1C): 66, (0, 0x0E): 67, (0, 0x0F
              (1, 0x53): 112, (1, 0x47): 122, (1, 0x4F): 123, (1, 0x49): 92, (1, 0x51): 93,
              (0, 0x3B): 3, (0, 0x3C): 4, (0, 0x3D): 187})          # F1 Home, F2 Back, F3 recent apps
 META = {59: 0x41, 60: 0x81, 113: 0x3000, 114: 0x5000, 57: 0x12, 58: 0x22, 117: 0x30000, 118: 0x50000}
+
+
+class ServerStats(C.Structure):
+    _fields_ = [('generation', C.c_uint64), ('connections', C.c_uint64), ('authentication_failures', C.c_uint64),
+                ('sent_frames', C.c_uint64), ('sent_bytes', C.c_uint64), ('acknowledged_frames', C.c_uint64),
+                ('queue_bytes', C.c_uint64), ('queue_high_water', C.c_uint64), ('input_events', C.c_uint64),
+                ('queued_frames', C.c_uint32), ('width', C.c_uint32), ('height', C.c_uint32),
+                ('unacknowledged_frames', C.c_uint32),
+                ('listening', C.c_int32), ('connected', C.c_int32), ('transport_open', C.c_int32)]
 
 
 class AckSample(C.Structure):
@@ -96,6 +108,7 @@ def load_server():
             ('rsh_server_poll_event', C.c_int, [p, C.POINTER(Event)]),
             ('rsh_server_submit', C.c_int, [p, C.c_uint64, C.c_char_p, C.c_size_t, C.c_uint32, C.c_uint32, C.c_int]),
             ('rsh_server_disconnect', None, [p, C.c_uint64]),
+            ('rsh_server_snapshot', None, [p, C.POINTER(ServerStats)]),
             ('rsh_server_take_ack_samples', C.c_int, [p, C.POINTER(AckSample), C.c_int]),
             ('rsh_server_take_frame_samples', C.c_int, [p, C.POINTER(FrameSample), C.c_int]),
             ('rsh_server_error', None, [p, C.c_char_p, C.c_size_t]),
@@ -103,6 +116,304 @@ def load_server():
         fn = getattr(library, name)
         fn.restype, fn.argtypes = res, args
     return library
+
+
+# ---- H.264 SPS VUI normalization (zero-reorder + Qualcomm invalid 0/6/0 color matrix) ----
+EXTENDED_PROFILES = frozenset((100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135))
+
+
+def _split_annexb(data: bytes) -> list[tuple[int, int, int]]:
+    n = len(data)
+    starts: list[tuple[int, int]] = []
+    i = 0
+    while i < n - 2:
+        if data[i] == 0 and data[i + 1] == 0:
+            if data[i + 2] == 1:
+                starts.append((i, i + 3))
+                i += 3
+                continue
+            if i + 3 < n and data[i + 2] == 0 and data[i + 3] == 1:
+                starts.append((i, i + 4))
+                i += 4
+                continue
+        i += 1
+    return [(sc, nal, starts[idx + 1][0] if idx + 1 < len(starts) else n) for idx, (sc, nal) in enumerate(starts)]
+
+
+def _unescape(raw: bytes) -> bytes:
+    out = bytearray()
+    zeros = 0
+    for b in raw:
+        if zeros >= 2 and b == 0x03:
+            zeros = 0
+            continue
+        out.append(b)
+        zeros = zeros + 1 if b == 0 else 0
+    return bytes(out)
+
+
+def _escape(rbsp: bytes) -> bytes:
+    out = bytearray()
+    zeros = 0
+    for b in rbsp:
+        if zeros >= 2 and b <= 0x03:
+            out.append(0x03)
+            zeros = 0
+        out.append(b)
+        zeros = zeros + 1 if b == 0 else 0
+    return bytes(out)
+
+
+class _Reader:
+    def __init__(self, data: bytes):
+        self.data = data
+        self.bit = 0
+        self.limit = len(data) * 8
+
+    def u(self, count: int) -> int:
+        if count < 0 or count > 32 or self.bit + count > self.limit:
+            raise ValueError("underrun")
+        val = 0
+        for _ in range(count):
+            val = (val << 1) | ((self.data[self.bit >> 3] >> (7 - (self.bit & 7))) & 1)
+            self.bit += 1
+        return val
+
+    def ue(self) -> int:
+        zeros = 0
+        while self.u(1) == 0:
+            zeros += 1
+            if zeros > 31:
+                raise ValueError("ue overflow")
+        return ((1 << zeros) - 1) + (self.u(zeros) if zeros else 0)
+
+    def se(self) -> int:
+        v = self.ue()
+        return (v + 1) // 2 if (v & 1) else -(v // 2)
+
+
+class _Writer:
+    def __init__(self):
+        self.data = bytearray()
+        self.used = 0
+
+    def u(self, val: int, count: int) -> None:
+        for i in range(count - 1, -1, -1):
+            if self.used == 0:
+                self.data.append(0)
+            self.data[-1] |= ((val >> i) & 1) << (7 - self.used)
+            self.used = (self.used + 1) & 7
+
+    def ue(self, val: int) -> None:
+        code = val + 1
+        zeros = code.bit_length() - 1
+        self.u(0, zeros)
+        self.u(code, zeros + 1)
+
+    def se(self, val: int) -> None:
+        self.ue(-2 * val if val <= 0 else 2 * val - 1)
+
+    def trailing(self) -> None:
+        self.u(1, 1)
+        while self.used != 0:
+            self.u(0, 1)
+
+
+def _copy_scaling(r: _Reader, w: _Writer, entries: int) -> None:
+    last_scale, next_scale = 8, 8
+    for _ in range(entries):
+        if next_scale != 0:
+            delta = r.se()
+            w.se(delta)
+            next_scale = (last_scale + delta + 256) % 256
+        last_scale = next_scale if next_scale != 0 else last_scale
+
+
+def _copy_hrd(r: _Reader, w: _Writer) -> None:
+    cpb = r.ue()
+    w.ue(cpb)
+    if cpb >= 32:
+        raise ValueError("cpb overflow")
+    w.u(r.u(8), 8)
+    for _ in range(cpb + 1):
+        w.ue(r.ue())
+        w.ue(r.ue())
+        w.u(r.u(1), 1)
+    w.u(r.u(20), 20)
+
+
+def normalize_sps_nal(nal: bytes) -> bytes | None:
+    """Return rewritten SPS NAL unit, or None when unchanged or malformed."""
+    if len(nal) < 4 or (nal[0] & 0x1F) != 7:
+        return None
+    try:
+        r = _Reader(_unescape(nal[1:]))
+        w = _Writer()
+
+        def cu(n: int) -> int:
+            v = r.u(n)
+            w.u(v, n)
+            return v
+
+        def cue() -> int:
+            v = r.ue()
+            w.ue(v)
+            return v
+
+        def cse() -> int:
+            v = r.se()
+            w.se(v)
+            return v
+
+        profile = cu(8)
+        cu(16)
+        cue()
+        chroma = 1
+        if profile in EXTENDED_PROFILES:
+            chroma = cue()
+            if chroma == 3:
+                cu(1)
+            cue()
+            cue()
+            cu(1)
+            if cu(1):
+                for i in range(12 if chroma == 3 else 8):
+                    if cu(1):
+                        _copy_scaling(r, w, 16 if i < 6 else 64)
+
+        cue()  # log2_max_frame_num_minus4
+        poc = cue()
+        if poc == 0:
+            cue()
+        elif poc == 1:
+            cu(1)
+            cse()
+            cse()
+            cycle = cue()
+            if cycle >= 256:
+                raise ValueError("poc cycle")
+            for _ in range(cycle):
+                cse()
+        refs = cue()
+        cu(1)
+        cue()
+        cue()
+        if not cu(1):
+            cu(1)
+        cu(1)
+        if cu(1):
+            for _ in range(4):
+                cue()
+
+        vui = r.u(1)
+        w.u(1, 1)
+        changed = False
+        if not vui:
+            changed = True
+            w.u(0, 8)
+            w.u(1, 1)
+            w.u(1, 1)
+            w.ue(0)
+            w.ue(0)
+            w.ue(16)
+            w.ue(16)
+            w.ue(0)
+            w.ue(max(1, min(refs, 16)))
+            w.trailing()
+            return bytes((nal[0],)) + _escape(bytes(w.data))
+
+        if cu(1):
+            if cu(8) == 255:
+                cu(32)
+        if cu(1):
+            cu(1)
+        if cu(1):
+            cu(4)
+            if cu(1):
+                cp, tc, mc = r.u(8), r.u(8), r.u(8)
+                fallback = (6 if tc == 6 else 1 if tc == 1 else None) if chroma != 3 else None
+                new_cp = fallback if (cp == 0 and fallback is not None) else cp
+                new_mc = fallback if (mc == 0 and fallback is not None) else mc
+                if new_cp != cp or new_mc != mc:
+                    changed = True
+                w.u(new_cp, 8)
+                w.u(tc, 8)
+                w.u(new_mc, 8)
+        if cu(1):
+            cue()
+            cue()
+        if cu(1):
+            cu(32)
+            cu(32)
+            cu(1)
+        nal_hrd = cu(1)
+        if nal_hrd:
+            _copy_hrd(r, w)
+        vcl_hrd = cu(1)
+        if vcl_hrd:
+            _copy_hrd(r, w)
+        if nal_hrd or vcl_hrd:
+            cu(1)
+        cu(1)  # pic_struct_present_flag
+
+        brf = r.u(1)
+        if brf:
+            mv_over = r.u(1)
+            max_bytes = r.ue()
+            max_bits = r.ue()
+            mv_h = r.ue()
+            mv_v = r.ue()
+            reorder = r.ue()
+            buffering = r.ue()
+            w.u(1, 1)
+            w.u(mv_over, 1)
+            w.ue(max_bytes)
+            w.ue(max_bits)
+            w.ue(mv_h)
+            w.ue(mv_v)
+            w.ue(reorder)
+            w.ue(buffering)
+        else:
+            changed = True
+            w.u(1, 1)
+            w.u(1, 1)
+            w.ue(0)
+            w.ue(0)
+            w.ue(16)
+            w.ue(16)
+            w.ue(0)
+            w.ue(max(1, min(refs, 16)))
+
+        if not changed:
+            return None
+        w.trailing()
+        return bytes((nal[0],)) + _escape(bytes(w.data))
+    except ValueError:
+        return None
+
+
+def normalize_annexb_sps(access_unit: bytes) -> bytes:
+    """Rewrite SPS NAL units in an Annex B buffer; return original bytes if no change."""
+    if len(access_unit) < 5:
+        return access_unit
+    units = _split_annexb(access_unit)
+    out = bytearray()
+    pos = 0
+    changed = False
+    for sc, start, end in units:
+        if start < end and (access_unit[start] & 0x1F) == 7:
+            rewritten = normalize_sps_nal(access_unit[start:end])
+            if rewritten is not None:
+                out.extend(access_unit[pos:start])
+                out.extend(rewritten)
+                pos = end
+                changed = True
+        elif start < end and (access_unit[start] & 0x1F) in (1, 5):
+            break
+    if not changed:
+        return access_unit
+    out.extend(access_unit[pos:])
+    return bytes(out)
 
 
 def exactly(sock, n):
@@ -278,11 +589,18 @@ class AndroidHost:
                     continue
                 payload = exactly(s.video, size)
                 if pts_flags >> 62 & 1:
-                    config = payload
+                    config = normalize_annexb_sps(payload)
                     continue
                 key = bool(pts_flags >> 61 & 1)
                 if waiting_key and not key:
                     continue
+                if not key:
+                    snap = ServerStats()
+                    self.rsh.rsh_server_snapshot(self.server, C.byref(snap))
+                    if snap.queued_frames >= MAX_QUEUED_FRAMES:
+                        waiting_key = True
+                        s.reset_video()
+                        continue
                 data = config + payload if key else payload
                 done = self.rsh.rsh_server_submit(self.server, generation, data, len(data), s.width, s.height, int(key))
                 if done == 0:
