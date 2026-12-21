@@ -442,6 +442,25 @@ def test_the_desktop_session_starts_the_host_once_and_reads_its_credentials(tmp_
 
 
 # covers: desktop.rungic-link/E6
+def test_the_android_screen_starts_its_own_host_and_gives_the_same_login_and_its_size(tmp_path, monkeypatch):
+    """Early probe (docs/research/android-screen-share-probe.md): rungic-android-host on 3391, started
+    as a transient user unit when it does not answer; no desktop-show (the phone's front app is shown
+    as it is), the Linux Host's login and certificate, and scrcpy's picture size at scale 100."""
+    asked = []
+    desktop, der = desktop_backend(tmp_path, asked)
+    answers = iter([False, False, True])
+    monkeypatch.setattr(backends.DesktopBackend, 'answers', staticmethod(lambda address: next(answers)))
+    session = desktop.session('android')
+    assert session == {'username': 'rungic', 'password': 'secret-pw', 'certSha256': hashlib.sha256(der).hexdigest(),
+                       'width': 864, 'height': 1920, 'scalePercent': 100}
+    assert len(asked) == 1 and asked[0][:4] == ['systemd-run', '--user', '--collect', '--unit=rungic-android-host']
+    monkeypatch.setattr(backends.DesktopBackend, 'answers', staticmethod(lambda address: False))
+    with pytest.raises(protocol.LinkError) as caught:
+        desktop.session('android')
+    assert caught.value.code == 'unavailable'
+
+
+# covers: desktop.rungic-link/E6
 @pytest.mark.parametrize('code, stdout, stderr, why', [
     (1, '', '{"error": "kscreen-doctor has no output WL-0"}', 'kscreen-doctor has no output WL-0'),
     (0, '{"width": 1080, "height": "2400", "scalePercent": 300}', '', 'height'),
@@ -820,8 +839,11 @@ def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
 
         def release(self):
             self.released.set()
+    closed = socket.create_server(('127.0.0.1', 0))
+    nobody = closed.getsockname()
+    closed.close()
     gateway = make_gateway(paths, Backends(desktop=backends.DesktopBackend(inhibit=Lease)),
-                           confirmer=pairing.AutoConfirmer(), rdp=echo.getsockname())
+                           confirmer=pairing.AutoConfirmer(), rdp=echo.getsockname(), android_rdp=nobody)
     with Running(gateway) as running, echo:
         client, viewer = Client(root / 'computer'), Client(root / 'viewer')
         client.pair(running.where, 'laptop')
@@ -839,6 +861,10 @@ def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
         with pytest.raises(LinkFailure) as caught:
             client.stream(running.where, protocol.ALPN_RDP, {'screen': 'ws-1'})
         assert caught.value.code == 'not_found'
+        # The Android screen (early probe): its own Host, here nobody listening, so `unavailable`.
+        with pytest.raises(LinkFailure) as caught:
+            client.stream(running.where, protocol.ALPN_RDP, {'screen': 'android'})
+        assert caught.value.code == 'unavailable' and str(gateway.android_rdp[1]) in str(caught.value)
         gateway.confirmer = pairing.AutoConfirmer(grants=['sms'])
         viewer.pair(running.where, 'no desktop')
         with pytest.raises(LinkFailure) as caught:

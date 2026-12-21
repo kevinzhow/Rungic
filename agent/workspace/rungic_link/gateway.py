@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import pairing
-from .backends import UNLOCK_KEYS, CallBackend, DesktopBackend, DeviceBackend, SmsBackend, number as sms_number
+from .backends import ANDROID_HOST, UNLOCK_KEYS, CallBackend, DesktopBackend, DeviceBackend, SmsBackend, number as sms_number
 from .discovery import Advertiser
 from .events import CallPoller, DevicePoller, SmsPoller
 from .identity import PeerStore, Paths, cert_id, ensure_identity, private_dir
@@ -84,7 +84,7 @@ class Writer:
 
 class Gateway:
     def __init__(self, paths=None, backends=None, *, name=None, host=None, port=PORT, rdp=RDP_TARGET,
-                 sources=None, pair_timeout=pairing.TIMEOUT_S, ping_after=30.0, dead_after=90.0,
+                 android_rdp=ANDROID_HOST, sources=None, pair_timeout=pairing.TIMEOUT_S, ping_after=30.0, dead_after=90.0,
                  handshake_timeout=15.0, control=True, advertiser=None):
         self.paths = paths or Paths.from_env()
         self.backends = backends or Backends()
@@ -92,7 +92,7 @@ class Gateway:
         self.store = PeerStore(self.paths.peers)
         self.name = name or socket.gethostname()
         self.host = host or default_listen()
-        self.port, self.rdp = port, rdp
+        self.port, self.rdp, self.android_rdp = port, rdp, android_rdp
         self.pair_timeout, self.ping_after, self.dead_after = pair_timeout, ping_after, dead_after
         self.handshake_timeout, self.with_control = handshake_timeout, control
         self.lockout = pairing.Lockout()
@@ -292,13 +292,15 @@ class Gateway:
         frame = await self.header(reader, write)
         if frame is None:
             return
-        if frame.get('screen', 'desktop') != 'desktop':
-            await write(error_line('not_found', 'only the screen "desktop" in v1'))
+        screen = frame.get('screen', 'desktop')
+        if screen not in ('desktop', 'android'):
+            await write(error_line('not_found', 'only the screens "desktop" and "android"'))
             return
+        target = self.rdp if screen == 'desktop' else self.android_rdp  # android: early probe (docs/research/android-screen-share-probe.md)
         try:
-            host_reader, host_writer = await asyncio.wait_for(asyncio.open_connection(*self.rdp), 5)
+            host_reader, host_writer = await asyncio.wait_for(asyncio.open_connection(*target), 5)
         except (OSError, asyncio.TimeoutError):
-            await write(error_line('unavailable', f'the RDP host does not answer on {self.rdp[0]}:{self.rdp[1]}'))
+            await write(error_line('unavailable', f'the RDP host does not answer on {target[0]}:{target[1]}'))
             return
         await write({'ok': True})
         screen_on = await asyncio.to_thread(self.backends.desktop.keep_screen_on)

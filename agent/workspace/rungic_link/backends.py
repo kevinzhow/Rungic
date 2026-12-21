@@ -14,6 +14,8 @@ import importlib
 import json
 import logging
 import re
+import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -374,7 +376,11 @@ class CallBackend:
 
 
 # ---- remote desktop -------------------------------------------------------------------------------
-SCREENS = [{'id': 'desktop', 'name': '我的桌面'}]
+SCREENS = [{'id': 'desktop', 'name': '我的桌面'}, {'id': 'android', 'name': 'Android'}]
+# The Android screen (early probe, docs/research/android-screen-share-probe.md): rungic-android-host on 127.0.0.1:3391 passes
+# scrcpy-server's picture through; scrcpy's longest side is 1920, so 1080x2400 arrives as 864x1920.
+ANDROID_HOST = ('127.0.0.1', 3391)
+ANDROID_SIZE = {'width': 864, 'height': 1920, 'scalePercent': 100}
 GEOMETRY = ('width', 'height', 'scalePercent')
 
 
@@ -415,6 +421,8 @@ class DesktopBackend:
     def session(self, screen='desktop'):
         if screen not in {s['id'] for s in SCREENS}:
             raise LinkError('not_found', f'no screen {screen!r}')
+        if screen == 'android':
+            return self.android_session()
         self.show()
         try:
             if not self.active():
@@ -433,6 +441,38 @@ class DesktopBackend:
         self.release_touch()
         out.update(self.geometry())
         return out
+
+    def android_session(self):
+        """The Android screen's Host (rungic-android-host), started as a transient user unit when it
+        does not answer yet; same login and certificate as rungic-remote's Host. scrcpy-server wakes
+        the phone's screen when the viewer connects (its power_on)."""
+        if not self.answers(ANDROID_HOST):
+            command = shutil.which('rungic-android-host') or str(Path.home() / '.local/bin/rungic-android-host')
+            try:
+                self.run(['systemd-run', '--user', '--collect', '--unit=rungic-android-host', command],
+                         capture_output=True, text=True, timeout=15)
+            except (OSError, subprocess.SubprocessError) as e:
+                raise LinkError('unavailable', f'rungic-android-host: {e.__class__.__name__}') from None
+            deadline = self.clock() + 10
+            while not self.answers(ANDROID_HOST):
+                if self.clock() >= deadline:
+                    raise LinkError('unavailable', 'Android 画面服务没有启动（rungic-android-host）')
+                self.sleep(0.25)
+        try:
+            data = json.loads((self.config / 'host.json').read_text())
+            cert = data.get('certificate') or str(self.config / 'server-cert.pem')
+            out = {'username': data['username'], 'password': data['password'], 'certSha256': certificate_sha256(cert)}
+        except (OSError, ValueError, KeyError) as e:
+            raise LinkError('unavailable', f'rungic-remote configuration: {e.__class__.__name__}') from None
+        return {**out, **ANDROID_SIZE}
+
+    @staticmethod
+    def answers(address):
+        try:
+            socket.create_connection(address, timeout=1).close()
+            return True
+        except OSError:
+            return False
 
     def platform(self, data, timeout):
         module = self.module or transport()
