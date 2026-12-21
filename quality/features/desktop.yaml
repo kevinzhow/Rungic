@@ -1069,6 +1069,7 @@ features:
       - agent/workspace/rungic-android-host.service
       - apps/rungic_link_desktop/lib/src/ui/desktop_page.dart
       - tools/tests/test_rungic_link.py
+      - shared/android/screen-share-probe/
     docs: [docs/124-android-screen.md, docs/research/android-screen-share-probe.md]
 
   - id: desktop.rungic-link-mac
