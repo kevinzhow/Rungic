@@ -152,12 +152,18 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
     }
   }
 
+  /// Right after launch the item has no place in the menu bar yet (its window sits at 0,0): the
+  /// panel then goes to the screen's top-right corner. Either way it stays on the screen.
   private func placeUnderStatusItem(_ window: NSWindow) {
-    guard let button = statusItem.button, let buttonWindow = button.window else { return }
-    let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-    let visible = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? anchor
-    var origin = NSPoint(x: anchor.midX - window.frame.width / 2, y: anchor.minY - window.frame.height - 6)
-    origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - window.frame.width - 8)
+    let size = window.frame.size
+    guard let visible = (statusItem.button?.window?.screen ?? NSScreen.main)?.visibleFrame else { return }
+    var anchor = NSRect(x: visible.maxX - 8 - size.width / 2, y: visible.maxY + 6, width: 0, height: 0)
+    if let button = statusItem.button, let buttonWindow = button.window, buttonWindow.frame.minY >= visible.maxY - 1 {
+      anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+    var origin = NSPoint(x: anchor.midX - size.width / 2, y: anchor.minY - size.height - 6)
+    origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - size.width - 8)
+    origin.y = min(max(origin.y, visible.minY), visible.maxY - size.height)
     window.setFrameOrigin(origin)
   }
 
