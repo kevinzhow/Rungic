@@ -7,6 +7,7 @@
   rungic-remote screens               the screens it offers, and which one is shown
   rungic-remote select ID             show screen ID to the connected viewer (desktop, ws-N)
   rungic-remote geometry              the phone desktop's size and scale, for a viewer to ask for
+  rungic-remote release-touch         end any touch point the phone desktop's KWin still holds
   rungic-remote run                   what rungic-remote.service runs
 
 One RemoteSurface Host (~/github/RemoteSurface: a Swift RDP server, zkde_screencast + fake
@@ -42,6 +43,7 @@ DESKTOP = HOME / '.local/share/applications/com.rungic.RemoteHost.desktop'
 CONFIG = HOME / '.config/rungic-remote'
 PORT = 3390
 UNIT = 'rungic-remote.service'
+INPUT = os.environ.get('RUNGIC_WORKSPACE_INPUT', '/usr/libexec/rungic-workspace-input')
 UNREACHABLE_FOR_S = 60   # rungic_cua.router's mark of a host that did not answer
 HOST_START_S = 5         # how long `geometry` waits for a Host `on` has just (re)started
 
@@ -237,6 +239,26 @@ def geometry() -> dict:
     return {'width': shown['width'], 'height': shown['height'], 'scalePercent': round(scale * 100)}
 
 
+def release_touch() -> dict:
+    """End every touch point the phone desktop's KWin holds, before a viewer's clicks: one left down
+    (its up lost) keeps every pointer press from reaching a window, and the viewer sees the cursor
+    move and nothing happen (G100, 2026-12-21; one real tap cleared it). rungic-workspace-input's
+    touch-cancel does it without tapping anything: through KWin's fake input, which the phone's KWin
+    grants that helper by its desktop file."""
+    session = phone_session()
+    env = {**os.environ, 'WAYLAND_DISPLAY': session['wayland'], 'DBUS_SESSION_BUS_ADDRESS': session['dbus'],
+           'QT_QPA_PLATFORM': 'wayland'}
+    try:
+        done = subprocess.run([INPUT], input='touch-cancel\n', env=env, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SystemExit(json.dumps({'error': f'{INPUT}: {e.__class__.__name__}'}))
+    answer = (done.stdout.strip().splitlines() or [''])[-1]
+    if answer != 'ok':
+        raise SystemExit(json.dumps({'error': f'touch-cancel: {answer or done.stderr.strip()[-200:] or "no answer"}'},
+                                    ensure_ascii=False))
+    return {'released': True}
+
+
 def main() -> None:
     try:
         dispatch(sys.argv[1:])
@@ -271,6 +293,8 @@ def dispatch(args: list[str]) -> None:
         print(json.dumps(control('screens'), ensure_ascii=False))
     elif command == 'geometry':
         print(json.dumps(geometry()))
+    elif command == 'release-touch':
+        print(json.dumps(release_touch()))
     elif command == 'select' and len(args) == 2:
         print(json.dumps(control('select-screen', args[1]), ensure_ascii=False))
     else:

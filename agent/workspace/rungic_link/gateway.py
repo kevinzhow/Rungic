@@ -301,7 +301,12 @@ class Gateway:
             await write(error_line('unavailable', f'the RDP host does not answer on {self.rdp[0]}:{self.rdp[1]}'))
             return
         await write({'ok': True})
-        await relay(reader, write.writer, host_reader, host_writer)
+        screen_on = await asyncio.to_thread(self.backends.desktop.keep_screen_on)
+        try:
+            await relay(reader, write.writer, host_reader, host_writer)
+        finally:
+            if screen_on is not None:
+                await asyncio.to_thread(release, screen_on)
 
     # ---- the local control socket ------------------------------------------------------------
     async def start_control(self):
@@ -372,6 +377,14 @@ class Gateway:
                     self.confirmer = None
                 confirmer.close()
             write.close()
+
+
+def release(holder):
+    """Let go of what DesktopBackend.keep_screen_on gave; a failure only goes to the log."""
+    try:
+        holder.release()
+    except Exception as e:
+        log.warning('rl-rdp: the screen-on lease was not released: %s', e.__class__.__name__)
 
 
 async def relay(a_reader, a_writer, b_reader, b_writer, chunk=65536):

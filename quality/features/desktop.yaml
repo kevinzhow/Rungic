@@ -1002,7 +1002,7 @@ features:
       - id: E5
         text: 在电脑上看通话、拨号、接听、挂断和按键，紧急号码被拒绝；新短信、通话状态和设备状态推送到已允许的电脑，每条只推一次。
       - id: E6
-        text: 电脑开远程桌面时拿到 RDP 账号、密码、证书指纹和手机屏幕此刻的尺寸与缩放（读不到时不给、不猜），rl-rdp 原样转发到本机 3390；rl-audio 把一路通话的 24 kHz PCM 与 CallDaemon 双向转接。
+        text: 电脑开远程桌面时拿到 RDP 账号、密码、证书指纹和手机屏幕此刻的尺寸与缩放（读不到时不给、不猜），rl-rdp 原样转发到本机 3390；rl-audio 把一路通话的 24 kHz PCM 与 CallDaemon 双向转接。开之前手机亮屏、收起不需验证的锁屏并把 Rungic 调到前台，到不了前台时说明原因（锁屏或不在前台）而不给冻住的画面；再结束 KWin 里残留的触摸点，不点到任何东西，电脑的点击不会被残留的触摸挡住；连接期间手机屏幕保持常亮。
       - id: E7
         text: 从局域网和 SwiftWire 组网连到手机网关，真实来电时电脑在 1 秒左右收到 call.state，接管通话声音后对方听得清。
         device: 入站经安卓侧 pasta 的端口转发（E8）和 rungic-link-mesh（E9）；来电、通话音频与短信推送的时延依赖真实蜂窝网络和 CallDaemon，替身测不到。
@@ -1033,8 +1033,11 @@ features:
       - agent/workspace/rungic-link-mesh
       - agent/workspace/rungic-link-mesh.service
       - agent/workspace/rungic_link/
+      - agent/workspace/input.cpp
       - android/app/src/com/rungic/plasma/AndroidNsdBridge.java
+      - android/app/src/com/rungic/plasma/DeviceDaemon.java
       - tools/tests/test_rungic_link.py
+      - tools/system/tests/touch_cancel.py
     docs: [docs/123-rungic-link.md]
 
   - id: desktop.rungic-link-mac

@@ -248,6 +248,112 @@ def test_device_status_keeps_only_what_the_bridges_give():
     assert poller.poll() == [{'event': 'device.status', 'device': {'battery': 49}}]
 
 
+class Phone:
+    """rungic_platform_transport against the phone: `desktop-show` (the device backend) answers
+    `shown`, and `status` (the Rungic app) says foreground as `foreground` lists it, one per ask (the
+    last one repeats). Records what was asked, in order, into `asked` (shared with the run log)."""
+
+    def __init__(self, asked, shown=None, foreground=(True,)):
+        self.asked, self.shown, self.foreground = asked, shown, list(foreground)
+
+    def request(self, data, timeout, **kwargs):
+        self.asked.append(data['op'])
+        if data['op'] == 'desktop-show':
+            if isinstance(self.shown, Exception):
+                raise self.shown
+            return self.shown or {'ok': True, 'woke': True, 'secure': False, 'locked': False}
+        assert data == {'op': 'status'}
+        value = self.foreground.pop(0) if len(self.foreground) > 1 else self.foreground[0]
+        if isinstance(value, Exception):
+            raise value
+        return {'version': 1, 'foreground': value}
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def desktop_config(tmp_path):
+    config = tmp_path / 'rungic-remote'
+    config.mkdir()
+    der = ensure_identity(tmp_path / 'rdp').der
+    (config / 'server-cert.pem').write_text(ssl.DER_cert_to_PEM_cert(der))
+    (config / 'host.json').write_text(json.dumps({'username': 'rungic', 'password': 'secret-pw', 'port': 3390,
+                                                  'certificate': str(config / 'server-cert.pem')}))
+    return config, der
+
+
+class Ran:
+    """subprocess.run for rungic-remote and systemctl: records argv into `asked`."""
+    class Done:
+        def __init__(self, code, stdout='', stderr=''):
+            self.returncode, self.stdout, self.stderr = code, stdout, stderr
+
+    def __init__(self, asked, release=None):
+        self.asked = asked
+        self.release = release or self.Done(0, '{"released": true}\n')
+
+    def __call__(self, argv, **kwargs):
+        self.asked.append(argv)
+        if argv == ['rungic-remote', 'geometry']:
+            return self.Done(0, '{"width": 1080, "height": 2400, "scalePercent": 300}\n')
+        if argv == ['rungic-remote', 'release-touch']:
+            return self.release
+        return self.Done(3 if argv[0] == 'systemctl' else 0, '{"password": "secret-pw"}')
+
+
+def desktop_backend(tmp_path, asked, release=None, **phone):
+    config, der = desktop_config(tmp_path)
+    clock = Clock()
+    desktop = backends.DesktopBackend(config=config, run=Ran(asked, release), module=Phone(asked, **phone),
+                                      sleep=clock.sleep, clock=clock)
+    return desktop, der
+
+
+# covers: desktop.rungic-link/E6
+def test_a_session_brings_the_phone_desktop_to_the_front_then_releases_touches_before_the_viewer(tmp_path):
+    asked = []
+    # Rungic comes to the front on the third look (the wake and the activity start take a moment).
+    desktop, _ = desktop_backend(tmp_path, asked, foreground=(False, OSError('frozen'), True))
+    desktop.session()
+    assert asked == ['desktop-show', 'status', 'status', 'status',
+                     ['systemctl', '--user', 'is-active', '--quiet', 'rungic-remote.service'], ['rungic-remote', 'on'],
+                     ['rungic-remote', 'release-touch'], ['rungic-remote', 'geometry']]
+
+
+# covers: desktop.rungic-link/E6
+@pytest.mark.parametrize('shown, message', [
+    ({'ok': True, 'woke': True, 'secure': True, 'locked': True}, backends.LOCKED),
+    ({'ok': True, 'woke': False, 'secure': False, 'locked': False}, backends.BACKGROUND),
+    ({'error': 'Unsupported device operation'}, backends.BACKGROUND),      # an APK from before desktop-show
+], ids=['secure-lock-screen', 'stays-behind', 'old-device-backend'])
+def test_a_desktop_that_cannot_come_to_the_front_is_refused_with_why_not_a_frozen_frame(tmp_path, shown, message):
+    asked = []
+    desktop, _ = desktop_backend(tmp_path, asked, shown=shown, foreground=(False,))
+    with pytest.raises(protocol.LinkError) as caught:
+        desktop.session()
+    assert caught.value.code == 'unavailable' and caught.value.message == message
+    # Asked until the deadline; the Host neither started nor given a touch-cancel.
+    assert asked[0] == 'desktop-show' and set(asked[1:]) == {'status'} and len(asked) > 10
+
+
+# covers: desktop.rungic-link/E6
+def test_touches_not_released_leave_the_session_going_and_say_why(tmp_path, caplog):
+    asked = []
+    failed = Ran.Done(1, '', '{"error": "touch-cancel: error unknown command: touch-cancel"}')
+    desktop, _ = desktop_backend(tmp_path, asked, release=failed)
+    caplog.set_level('INFO', logger='rungic-link')
+    assert desktop.session()['password'] == 'secret-pw'
+    assert 'unknown command: touch-cancel' in caplog.text and 'secret-pw' not in caplog.text
+
+
 # covers: desktop.rungic-link/E6
 def test_the_desktop_session_starts_the_host_once_and_reads_its_credentials(tmp_path):
     config = tmp_path / 'rungic-remote'
@@ -268,13 +374,13 @@ def test_the_desktop_session_starts_the_host_once_and_reads_its_credentials(tmp_
             return geometry
         return Done(3 if argv[0] == 'systemctl' else 0)
     geometry = Done(0, '{"width": 1080, "height": 2400, "scalePercent": 300}\n')
-    desktop = backends.DesktopBackend(config=config, run=run)
+    desktop = backends.DesktopBackend(config=config, run=run, module=Phone([]))
     session = desktop.session()
     # The phone's own geometry, read after `on`: a viewer asking for any other size or scale makes
     # the Host resize the phone's real output (Host 1.4.3, G100 2026-12-21).
     assert session == {'username': 'rungic', 'password': 'secret-pw', 'certSha256': hashlib.sha256(der).hexdigest(),
                        'width': 1080, 'height': 2400, 'scalePercent': 300}
-    assert ran[-2:] == [['rungic-remote', 'on'], ['rungic-remote', 'geometry']]
+    assert ran[-3:] == [['rungic-remote', 'on'], ['rungic-remote', 'release-touch'], ['rungic-remote', 'geometry']]
     with pytest.raises(protocol.LinkError) as caught:
         desktop.session('ws-1')
     assert caught.value.code == 'not_found'
@@ -300,7 +406,7 @@ def test_a_session_without_known_geometry_leaves_it_out_and_says_why(tmp_path, c
     def run(argv, **kwargs):
         return Done(code, stdout, stderr) if argv == ['rungic-remote', 'geometry'] else Done(0)
     caplog.set_level('INFO', logger='rungic-link')
-    session = backends.DesktopBackend(config=config, run=run).session()
+    session = backends.DesktopBackend(config=config, run=run, module=Phone([])).session()
     assert set(session) == {'username', 'password', 'certSha256'}, 'never a guessed size'
     assert why in caplog.text and 'secret-pw' not in caplog.text
 
@@ -649,7 +755,18 @@ def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
             while data := conn.recv(65536):
                 conn.sendall(data)
     threading.Thread(target=serve, daemon=True).start()
-    gateway = make_gateway(paths, confirmer=pairing.AutoConfirmer(), rdp=echo.getsockname())
+    leases = []
+
+    class Lease:
+        """The phone's screen held on (a ScreenSaver inhibition on the phone) while a viewer is connected."""
+        def __init__(self):
+            self.released = threading.Event()
+            leases.append(self)
+
+        def release(self):
+            self.released.set()
+    gateway = make_gateway(paths, Backends(desktop=backends.DesktopBackend(inhibit=Lease)),
+                           confirmer=pairing.AutoConfirmer(), rdp=echo.getsockname())
     with Running(gateway) as running, echo:
         client, viewer = Client(root / 'computer'), Client(root / 'viewer')
         client.pair(running.where, 'laptop')
@@ -661,7 +778,9 @@ def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
         while len(got) < len(payload):
             got += stream.sock.recv(65536)
         assert bytes(got) == payload
+        assert len(leases) == 1 and not leases[0].released.is_set(), 'the screen held on while the viewer is there'
         stream.close()
+        assert leases[0].released.wait(5), 'and let go when the viewer leaves'
         with pytest.raises(LinkFailure) as caught:
             client.stream(running.where, protocol.ALPN_RDP, {'screen': 'ws-1'})
         assert caught.value.code == 'not_found'

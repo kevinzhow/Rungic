@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 package com.rungic.plasma;
 
+import android.app.KeyguardManager;
 import android.content.Context;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Looper;
+import android.os.PowerManager;
 import org.json.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +17,7 @@ import java.util.concurrent.*;
 public final class DeviceDaemon {
     static final String SOCKET="com.rungic.device.v1";
     private final int appUid;
+    private final Context context;
     private final AndroidNetworkBridge network;
     private final AndroidBluetoothBridge bluetooth;
     private final AndroidTelephonyBridge telephony;
@@ -26,6 +29,7 @@ public final class DeviceDaemon {
     }
     private DeviceDaemon(Context context,int appUid,String apkPath) {
         this.appUid=appUid;
+        this.context=context;
         network=new AndroidNetworkBridge(context,apkPath);
         bluetooth=new AndroidBluetoothBridge(context,network);
         telephony=new AndroidTelephonyBridge(context,network);
@@ -45,6 +49,7 @@ public final class DeviceDaemon {
             case "desktop-boost":
                 network.rootShell("/data/adb/rungic-plasma/rungic-plasma boost "+(request.getBoolean("enabled")?"on":"off"),10000);
                 return new JSONObject().put("ok",true);
+            case "desktop-show": return desktopShow();
             case "device-status":
                 return new JSONObject().put("protocol",1).put("uid",android.os.Process.myUid())
                         .put("pid",android.os.Process.myPid()).put("epoch",HostEvents.EPOCH)
@@ -57,6 +62,24 @@ public final class DeviceDaemon {
                 return HostEvents.await(request,Math.max(1,Math.min(60000,request.optLong("timeout",30000))));
             default: throw new IllegalArgumentException("Unsupported device operation");
         }
+    }
+    /** A paired computer opens the phone's desktop (Rungic Link, docs/123 §5.4). It has a picture only
+     * while MainActivity is in front: KWin draws into that window, and Android stops its frames behind
+     * another app, the lock screen or a dark screen (docs/research/97 §5). So: wake the screen, put away
+     * a lock screen that asks for nothing (swipe or none) and bring the activity forward. A lock screen
+     * with a PIN, pattern or password stays (secure, locked): unlocking is the owner's. A power-manager
+     * wake and an activity start, no input event: nothing on the screen is tapped. */
+    private JSONObject desktopShow() throws Exception {
+        PowerManager power=context.getSystemService(PowerManager.class);
+        KeyguardManager keyguard=context.getSystemService(KeyguardManager.class);
+        boolean woke=!power.isInteractive();
+        if(woke)network.rootShell("/system/bin/cmd power wakeup",5000);
+        boolean secure=keyguard.isDeviceSecure();
+        if(!secure && keyguard.isKeyguardLocked())network.rootShell("/system/bin/cmd window dismiss-keyguard",5000);
+        // FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_REORDER_TO_FRONT: the running desktop, not a new one.
+        network.rootShell("/system/bin/am start -n com.rungic.plasma/.MainActivity -f 0x10020000",10000);
+        return new JSONObject().put("ok",true).put("woke",woke).put("secure",secure)
+                .put("locked",keyguard.isKeyguardLocked());
     }
     private void write(LocalSocket socket,JSONObject reply) throws IOException {
         socket.getOutputStream().write((reply.toString()+"\n").getBytes(StandardCharsets.UTF_8));

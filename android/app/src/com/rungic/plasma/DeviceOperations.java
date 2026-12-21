@@ -8,7 +8,7 @@ final class DeviceOperations {
         switch(op) {
             case "network-get": case "wifi": case "network-wifi": case "bluetooth":
             case "telephony": case "sms": case "container-memory": case "screen-timeout":
-            case "desktop-boost": case "device-status": return true;
+            case "desktop-boost": case "desktop-show": case "device-status": return true;
             default: return false;
         }
     }

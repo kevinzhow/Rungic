@@ -11,6 +11,7 @@
 //   axis 0|1 VALUE    vertical or horizontal scroll, in pointer axis units (15 a notch)
 //   key KEYSYM 0|1    a keysym through KWin (chord modifiers are explicit)
 //   text UTF8_HEX     printable text through KWin; validate the whole request first
+//   touch-cancel      end every touch point KWin holds, without touching anything (below)
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QHash>
@@ -22,6 +23,19 @@
 #include <string>
 #include <unistd.h>
 #include <xkbcommon/xkbcommon.h>
+
+// touch-cancel: a touch point left down in KWin's seat (its up lost) keeps every pointer press from
+// reaching a window: KWin 6.6.6 does not move pointer focus while seat->isTouchSequence()
+// (PointerInputRedirection::focusUpdatesBlocked). Seen on the phone's desktop over RDP, cleared by
+// one real tap (Rungic Link, 2026-12-21). fake-input touch_cancel alone does nothing when KWin's own
+// list of active points is empty while the seat still has one (TouchInputRedirection::cancel), so a
+// point goes down first, far outside every output: there is no window under it, so no client gets
+// it (ForwardInputFilter::touchDown) and nothing is tapped. The cancel then reaches the seat, which
+// ends every point (SeatInterface::notifyTouchCancel): clients holding one get wl_touch.cancel.
+// Twice: a stuck three-finger gesture makes KWin's GlobalShortcutFilter keep the first cancel to
+// itself (it ends the gesture); the second one then reaches the seat.
+static constexpr uint32_t kCancelTouchId = 0x7fff;   // no real finger's id (Android numbers from 0)
+static constexpr double kNowhere = -32768;            // logical coordinates outside every output
 
 #include "qwayland-fake-input.h"
 #include "qwayland-keystate.h"
@@ -106,6 +120,11 @@ int main(int argc, char *argv[])
                 return;
             }
             input.keyboard_keysym(uint32_t(a), uint32_t(b));
+        } else if (name == "touch-cancel" && fields == 1) {
+            for (int round = 0; round < 2; ++round) {
+                input.touch_down(kCancelTouchId, wl_fixed_from_double(kNowhere), wl_fixed_from_double(kNowhere));
+                input.touch_cancel();
+            }
         } else if (name == "text" && line.size() >= 5 && line[4] == ' ') {
             const QByteArray hex = QByteArray::fromStdString(line.substr(5));
             const QByteArray bytes = QByteArray::fromHex(hex);
