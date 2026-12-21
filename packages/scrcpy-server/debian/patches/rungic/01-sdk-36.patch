@@ -1,0 +1,24 @@
+From: Alice <alice@raft.local>
+Date: Mon, 21 Dec 2026 12:30:00 +0000
+Subject: Build against SDK 36
+
+API_37_ANDROID_17 as the number: Build.VERSION_CODES.CINNAMON_BUN is not in the android.jar of SDK 36, which the Rungic APK builds against (android/build-apk.sh). Same value, same behaviour.
+
+Forwarded: not-needed
+Last-Update: 2026-12-21
+X-Rungic-Status: Inappropriate; upstream builds against SDK 37
+X-Rungic-Tests: L1:android/build-apk.sh (the APK build compiles the server)
+X-Rungic-Docs: docs/124-android-screen.md
+---
+diff --git a/src/main/java/com/genymobile/scrcpy/AndroidVersions.java b/src/main/java/com/genymobile/scrcpy/AndroidVersions.java
+index a7b741f..f25db05 100644
+--- a/src/main/java/com/genymobile/scrcpy/AndroidVersions.java
++++ b/src/main/java/com/genymobile/scrcpy/AndroidVersions.java
+@@ -29,6 +29,6 @@ public final class AndroidVersions {
+     public static final int API_34_ANDROID_14 = Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
+     public static final int API_35_ANDROID_15 = Build.VERSION_CODES.VANILLA_ICE_CREAM;
+     public static final int API_36_ANDROID_16 = Build.VERSION_CODES.BAKLAVA;
+-    public static final int API_37_ANDROID_17 = Build.VERSION_CODES.CINNAMON_BUN;
++    public static final int API_37_ANDROID_17 = 37; // Build.VERSION_CODES.CINNAMON_BUN, absent from SDK 36
+ 
+ }

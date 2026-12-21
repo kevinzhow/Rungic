@@ -83,6 +83,10 @@ install(FILES ${RUNGIC_LINK_MODULES} DESTINATION lib/rungic-link/rungic_link)
 # Its SwiftWire mesh inbound (rungic_link/mesh.py): a root service, likewise not enabled by the package.
 install(PROGRAMS rungic-link-mesh DESTINATION libexec)
 install(FILES rungic-link-mesh.service DESTINATION lib/systemd/system)
+# Android's own screen for a paired computer (docs/124): its Host, started by the gateway when a
+# computer opens it (INTERIM bridge until RemoteSurface's Host has a scrcpy screen backend).
+install(PROGRAMS rungic-android-host DESTINATION libexec)
+install(FILES rungic-android-host.service DESTINATION lib/systemd/user)
 install(FILES defaults/kwinrc DESTINATION share/rungic-workspace/defaults)
 install(PROGRAMS rungic-workspace-a11y rungic-agent-wakelock DESTINATION libexec)
 install(FILES rungic-agent-wakelock.service DESTINATION lib/systemd/system)

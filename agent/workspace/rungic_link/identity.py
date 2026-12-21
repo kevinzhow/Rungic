@@ -173,6 +173,13 @@ class PeerStore:
         self.save()
         return self.peers[peer_id]
 
+    def set_grants(self, peer_id, grants):
+        peer = self.peers.get(peer_id)
+        if peer:
+            peer['grants'] = list(grants)
+            self.save()
+        return peer
+
     def find(self, prefix):
         prefix = prefix.lower()
         return [p for p in self.all() if p['id'].startswith(prefix)] if prefix else []

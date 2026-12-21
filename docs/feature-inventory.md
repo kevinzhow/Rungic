@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 169 条功能、767 条体验，其中 718 条有检查。
+共 170 条功能、770 条体验，其中 721 条有检查。
 
 ## Agent 能力
 
@@ -2551,6 +2551,23 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)
 
+#### 在电脑上看和操作手机的 Android（Rungic Link）（实验）
+
+`desktop.rungic-link-android` · Linux 系统功能 — 允许了 android 的电脑在远程桌面里切到 Android：安卓设备后端（root）按电脑的每次观看以 Shell 身份从 APK 启动 scrcpy 的服务端（packages/scrcpy-server，固定 5.1 加补丁队列，作为 APK 的另一个 dex），硬件编码的 H.264 原样经 Android 屏的 Host（127.0.0.1:3391，过渡期由 rungic-android-host 桥接 RemoteSurface Host 的 RDP 服务）送到电脑，电脑的点按、滚动和按键注入 Android。见 docs/124。
+
+经由接口：`device-backend`
+
+- **E1** android 是单独的能力，配对时不默认勾选（命令行单独问），之后用 `rungic-link allow/deny <电脑> android` 开关；停掉时这台电脑的连接立刻断开。没有它的电脑在 desktop.screens 里看不到 Android，desktop.session 和 rl-rdp 的 Android 都回 not_granted。（单元测试）
+- **E2** 每条 rl-rdp {"screen":"android"} 前网关请设备后端 screen-start（profile lan：长边 1920、90 fps、8 Mb/s、锁定 90 Hz 刷新率；mesh：1600、30 fps、4 Mb/s；只收这两档，不收命令行；两档均设 operating-rate:int=240,color-standard:int=4）；服务端只接受 root 和 uid 1000 的连接（独立网络时经 rungic-own-network 转发同名抽象 socket），一次一位观看者，观看者走了它就退出并恢复屏幕电源与刷新率，设备后端同时持久化刷新率基线并在停止或开机无活跃会话时兜底恢复，防止异常重启卡在 90 Hz。打开即唤醒手机屏幕。（单元测试）
+- **E3** desktop.screens 给出 Android 的状态 awake / asleep / locked / unavailable，亮灭屏和锁屏变化经设备后端的 display 主题推送 screens.state。电脑上：休眠时不显示旧画面，显示“Android 已休眠”和“唤醒并查看”；有 PIN 的锁屏照实显示，顶上一条“Android 已锁定”，“输入密码”沿用 Linux 桌面的逐键 PIN 输入（不存、不记日志）。（单元测试；只能在手机上看：画面、注入、亮灭屏与锁屏广播只在手机上有；离线只测网关一侧（替身设备后端）和补丁后的服务端参数。）
+
+注意：
+- 过渡做法：Android 屏的 Host 是 rungic-android-host，把已安装的 RemoteSurface Host 可执行文件去掉 PIE 标志后当库加载、用它的 rsh_server_* 接口；RemoteSurface 的 scrcpy 屏后端合并并发布后换掉。 [docs/124-android-screen.md](../docs/124-android-screen.md)
+- rungic-own-network 的转发表在它启动时固定：新加的 scrcpy_72756e67 要等它下次启动（重启 Linux，或重启它）才有。 [docs/124-android-screen.md](../docs/124-android-screen.md) [docs/116-own-network.md](../docs/116-own-network.md)
+- 经转发连 scrcpy 时 connect 在服务端 accept 之前就成功，两条连接的先后不保证；要先在视频 socket 上读到服务端的第一个字节（send_dummy_byte=true）再连控制 socket，否则控制连接可能被当成视频连接，服务端几秒后「Video socket send timeout」退出（2026-12-21 G100 上实际发生）。 [docs/124-android-screen.md](../docs/124-android-screen.md)
+
+文档：[docs/124-android-screen.md](../docs/124-android-screen.md)、[docs/research/android-screen-share-probe.md](../docs/research/android-screen-share-probe.md)
+
 #### 电脑端 Rungic Link（macOS 第一版）（实验）
 
 `desktop.rungic-link-mac` · Linux 系统功能 — Mac 上的菜单栏应用（Flutter 界面与协议层，Swift 原生层）：和 Rungic 手机配对后，在电脑上看和发短信、接打电话（通话声音可转到电脑，回声消除），并打开手机的远程桌面（RemoteSurfaceKit）。协议层是纯 Dart，以后 Windows、Linux 共用；平台相关的只有菜单栏、通知、通话音频和钥匙串。相册第二期。
@@ -3202,4 +3219,4 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 | `shared-storage` 共享存储 | Android 通过 MediaProvider FUSE 提供 /storage/emulated/0/Plasma。该目录挂载到容器的 /mnt/android-shared，承载用户目录和 ~/Shared。 | `desktop.screen-recording` | 3 | 1 |
 | `gpu-device` GPU 设备 | 内核提供 KGSL 节点 /dev/kgsl-3d0 和 dma-heap 节点 /dev/dma_heap/system。Mesa、Xwayland、Flatpak 和系统监视器通过这些节点使用 Adreno。PC 使用 DRM。 | `desktop.host-display` | — | 1 |
 | `host-controller` 宿主控制器 | Rungic 应用通过 Magisk su 调用 rungic-plasma，查询和设置账户、安装发布、启停会话及管理内存上限。安装状态记录在应用私有的 rungic-install.properties。 | `desktop.session`、`desktop.edge-back`、`desktop.host-display` | 3 | 1 |
-| `device-backend` 独立硬件后端 | Linux 客户端直连独立端点（当前 Android root com.rungic.device.v1）。网络、蓝牙、SIM、短信和事件不跟随显示 APK。显示/相机/编解码仍走各自接口，替换后端不重放提交。 | `desktop.sms`、`desktop.host-bridges`、`desktop.rungic-link` | 2 | 1 |
+| `device-backend` 独立硬件后端 | Linux 客户端直连独立端点（当前 Android root com.rungic.device.v1）。网络、蓝牙、SIM、短信和事件不跟随显示 APK。显示/相机/编解码仍走各自接口，替换后端不重放提交。 | `desktop.sms`、`desktop.host-bridges`、`desktop.rungic-link`、`desktop.rungic-link-android` | 2 | 1 |

@@ -1,0 +1,217 @@
+From: Martin <martin@raft.local>
+Date: Mon, 21 Dec 2026 22:00:00 +0900
+Subject: Add optional mirror_refresh_rate with crash-proof CleanUp restore
+
+New option mirror_refresh_rate=HZ (float > 0, default 0 disabled): when set,
+CleanUp saves the current system peak_refresh_rate and min_refresh_rate
+(distinguishing absent/null keys), locks both to HZ while mirroring is active,
+and restores the saved values (deleting keys that were absent) in the detached
+setsid CleanUp watchdog process on exit, SIGTERM, or SIGKILL.
+
+Forwarded: no
+Last-Update: 2026-12-21
+X-Rungic-Status: Pending; latency optimization for Moto G100 (90 Hz mirroring)
+X-Rungic-Tests: L1:tools/tests/test_android_screen_opt.py; L4:G100 2026-12-21 (90 Hz lock and restore on exit, SIGTERM, and SIGKILL)
+X-Rungic-Docs: docs/124-android-screen.md
+---
+--- a/src/main/java/com/genymobile/scrcpy/CleanUp.java
++++ b/src/main/java/com/genymobile/scrcpy/CleanUp.java
+@@ -26,6 +26,8 @@
+     private static final int PENDING_CHANGE_DISPLAY_POWER = 1 << 0;
+     private int pendingChanges;
+     private boolean pendingRestoreDisplayPower;
++    private static final String REFRESH_NO_RESTORE = "__NONE__";
++    private static final String REFRESH_DELETE = "__DELETE__";
+ 
+     private Thread thread;
+     private boolean interrupted;
+@@ -115,15 +117,39 @@
+ 
+         boolean powerOffScreen = options.getPowerOffScreenOnClose();
+ 
++        String restorePeakRefresh = REFRESH_NO_RESTORE;
++        String restoreMinRefresh = REFRESH_NO_RESTORE;
++        float mirrorRefreshRate = options.getMirrorRefreshRate();
++        if (mirrorRefreshRate > 0) {
++            String target = String.valueOf(mirrorRefreshRate);
++            try {
++                String oldPeak = Settings.getAndPutValue(Settings.TABLE_SYSTEM, "peak_refresh_rate", target);
++                if (!target.equals(oldPeak)) {
++                    restorePeakRefresh = oldPeak == null ? REFRESH_DELETE : oldPeak;
++                }
++            } catch (SettingsException e) {
++                Ln.e("Could not change \"peak_refresh_rate\"", e);
++            }
++            try {
++                String oldMin = Settings.getAndPutValue(Settings.TABLE_SYSTEM, "min_refresh_rate", target);
++                if (!target.equals(oldMin)) {
++                    restoreMinRefresh = oldMin == null ? REFRESH_DELETE : oldMin;
++                }
++            } catch (SettingsException e) {
++                Ln.e("Could not change \"min_refresh_rate\"", e);
++            }
++        }
++
+         try {
+-            run(displayId, restoreStayOn, disableShowTouches, powerOffScreen, restoreScreenOffTimeout, restoreDisplayImePolicy);
++            run(displayId, restoreStayOn, disableShowTouches, powerOffScreen, restoreScreenOffTimeout, restoreDisplayImePolicy,
++                    restorePeakRefresh, restoreMinRefresh);
+         } catch (IOException e) {
+             Ln.e("Clean up I/O exception", e);
+         }
+     }
+ 
+     private void run(int displayId, int restoreStayOn, boolean disableShowTouches, boolean powerOffScreen, int restoreScreenOffTimeout,
+-            int restoreDisplayImePolicy) throws IOException {
++            int restoreDisplayImePolicy, String restorePeakRefresh, String restoreMinRefresh) throws IOException {
+         String[] cmd = {
+                 "app_process",
+                 "/",
+@@ -134,6 +160,8 @@
+                 String.valueOf(powerOffScreen),
+                 String.valueOf(restoreScreenOffTimeout),
+                 String.valueOf(restoreDisplayImePolicy),
++                restorePeakRefresh,
++                restoreMinRefresh,
+         };
+ 
+         ProcessBuilder builder = new ProcessBuilder(cmd);
+@@ -207,6 +235,8 @@
+         boolean powerOffScreen = Boolean.parseBoolean(args[3]);
+         int restoreScreenOffTimeout = Integer.parseInt(args[4]);
+         int restoreDisplayImePolicy = Integer.parseInt(args[5]);
++        String restorePeakRefresh = args.length > 6 ? args[6] : REFRESH_NO_RESTORE;
++        String restoreMinRefresh = args.length > 7 ? args[7] : REFRESH_NO_RESTORE;
+ 
+         // Dynamic option
+         boolean restoreDisplayPower = false;
+@@ -257,6 +287,9 @@
+             ServiceManager.getWindowManager().setDisplayImePolicy(displayId, restoreDisplayImePolicy);
+         }
+ 
++        restoreSystemSetting("peak_refresh_rate", restorePeakRefresh);
++        restoreSystemSetting("min_refresh_rate", restoreMinRefresh);
++
+         // Change the power of the main display when mirroring a virtual display
+         int targetDisplayId = displayId != Device.DISPLAY_ID_NONE ? displayId : 0;
+         if (Device.isScreenOn(targetDisplayId)) {
+@@ -271,4 +304,20 @@
+ 
+         System.exit(0);
+     }
++
++    private static void restoreSystemSetting(String key, String value) {
++        if (REFRESH_NO_RESTORE.equals(value)) {
++            return;
++        }
++        Ln.i("Restoring \"" + key + "\"");
++        try {
++            if (REFRESH_DELETE.equals(value)) {
++                Settings.deleteValue(Settings.TABLE_SYSTEM, key);
++            } else {
++                Settings.putValue(Settings.TABLE_SYSTEM, key, value);
++            }
++        } catch (SettingsException e) {
++            Ln.e("Could not restore \"" + key + "\"", e);
++        }
++    }
+ }
+--- a/src/main/java/com/genymobile/scrcpy/Options.java
++++ b/src/main/java/com/genymobile/scrcpy/Options.java
+@@ -87,6 +87,7 @@
+     private boolean sendFrameMeta = true; // send PTS so that the client may record properly
+     private boolean sendDummyByte = true; // write a byte on start to detect connection issues
+     private int[] peerUids; // tunnel_forward: only these uids may connect (null: anyone)
++    private float mirrorRefreshRate; // > 0: lock system peak/min refresh rate during mirroring and restore on exit
+     private boolean sendStreamMeta = true; // write the stream metadata (codec and session)
+ 
+     public Ln.Level getLogLevel() {
+@@ -321,6 +322,10 @@
+         return peerUids;
+     }
+ 
++    public float getMirrorRefreshRate() {
++        return mirrorRefreshRate;
++    }
++
+     public boolean getSendDummyByte() {
+         return sendDummyByte;
+     }
+@@ -576,6 +581,13 @@
+                         options.peerUids[u] = Integer.parseInt(uids[u]);
+                     }
+                     break;
++                case "mirror_refresh_rate":
++                    float rate = Float.parseFloat(value);
++                    if (rate < 0 || rate > 240 || Float.isNaN(rate)) {
++                        throw new IllegalArgumentException("Invalid mirror_refresh_rate: " + value);
++                    }
++                    options.mirrorRefreshRate = rate;
++                    break;
+                 case "send_dummy_byte":
+                     options.sendDummyByte = Boolean.parseBoolean(value);
+                     break;
+--- a/src/main/java/com/genymobile/scrcpy/util/Settings.java
++++ b/src/main/java/com/genymobile/scrcpy/util/Settings.java
+@@ -26,6 +26,12 @@
+ 
+     }
+ 
++    public static void deleteValue(String table, String key) throws SettingsException {
++        try (ContentProvider provider = ServiceManager.getActivityManager().createSettingsProvider()) {
++            provider.deleteValue(table, key);
++        }
++    }
++
+     public static String getAndPutValue(String table, String key, String value) throws SettingsException {
+         try (ContentProvider provider = ServiceManager.getActivityManager().createSettingsProvider()) {
+             String oldValue = provider.getValue(table, key);
+--- a/src/main/java/com/genymobile/scrcpy/wrappers/ContentProvider.java
++++ b/src/main/java/com/genymobile/scrcpy/wrappers/ContentProvider.java
+@@ -29,6 +29,10 @@
+     private static final String CALL_METHOD_PUT_SECURE = "PUT_secure";
+     private static final String CALL_METHOD_PUT_GLOBAL = "PUT_global";
+ 
++    private static final String CALL_METHOD_DELETE_SYSTEM = "DELETE_system";
++    private static final String CALL_METHOD_DELETE_SECURE = "DELETE_secure";
++    private static final String CALL_METHOD_DELETE_GLOBAL = "DELETE_global";
++
+     private static final String CALL_METHOD_USER_KEY = "_user";
+ 
+     private static final String NAME_VALUE_TABLE_VALUE = "value";
+@@ -132,6 +136,19 @@
+         }
+     }
+ 
++    private static String getDeleteMethod(String table) {
++        switch (table) {
++            case TABLE_SECURE:
++                return CALL_METHOD_DELETE_SECURE;
++            case TABLE_SYSTEM:
++                return CALL_METHOD_DELETE_SYSTEM;
++            case TABLE_GLOBAL:
++                return CALL_METHOD_DELETE_GLOBAL;
++            default:
++                throw new IllegalArgumentException("Invalid table: " + table);
++        }
++    }
++
+     public String getValue(String table, String key) throws SettingsException {
+         String method = getGetMethod(table);
+         Bundle arg = new Bundle();
+@@ -159,4 +176,15 @@
+             throw new SettingsException(table, "put", key, value, e);
+         }
+     }
++
++    public void deleteValue(String table, String key) throws SettingsException {
++        String method = getDeleteMethod(table);
++        Bundle arg = new Bundle();
++        arg.putInt(CALL_METHOD_USER_KEY, FakeContext.ROOT_UID);
++        try {
++            call(method, key, arg);
++        } catch (Exception e) {
++            throw new SettingsException(table, "delete", key, null, e);
++        }
++    }
+ }
