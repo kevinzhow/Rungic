@@ -1,0 +1,125 @@
+import 'dart:async';
+
+import 'package:charcoal_icons/charcoal_icons.dart';
+import 'package:charcoal_ui/charcoal_ui.dart';
+import 'package:flutter/material.dart';
+import 'package:remote_surface_kit/remote_surface_kit.dart';
+
+import '../protocol/models.dart';
+import '../protocol/streams.dart';
+import '../protocol/wire.dart';
+import 'app.dart';
+
+/// The phone's remote desktop (docs/123 §5.4, §7): `desktop.session` gives the RDP login and the
+/// Host certificate's fingerprint, a loopback port carries the RDP bytes over `rl-rdp/1`, and
+/// RemoteSurfaceKit's session engine and view do the rest. The large window while open.
+class DesktopPage extends StatefulWidget {
+  const DesktopPage({required this.services, super.key});
+
+  final Services services;
+
+  @override
+  State<DesktopPage> createState() => _DesktopPageState();
+}
+
+enum _Phase { starting, live, failed }
+
+class _DesktopPageState extends State<DesktopPage> {
+  RdpSessionController? _controller;
+  RdpBridge? _bridge;
+  _Phase _phase = _Phase.starting;
+  String _problem = '';
+
+  @override
+  void initState() {
+    super.initState();
+    widget.services.native.setLargeWindow(true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+  }
+
+  @override
+  void dispose() {
+    widget.services.native.setLargeWindow(false);
+    _close();
+    super.dispose();
+  }
+
+  Future<void> _open() async {
+    setState(() => _phase = _Phase.starting);
+    try {
+      final RdpSessionController controller;
+      try {
+        controller = _controller ??= RdpSessionController()..addListener(_sessionChanged);
+      } on Object catch (e) {
+        throw LinkError('unavailable', '远程桌面引擎没有打包进这个应用（$e）');
+      }
+      final session = DesktopSession.fromJson(await widget.services.link.request('desktop.session', {'screen': 'desktop'}));
+      final bridge = _bridge ??= await RdpBridge.start(widget.services.link.openStream);
+      if (!mounted) return;
+      final media = MediaQuery.of(context);
+      await controller.connect(
+        host: '127.0.0.1',
+        port: bridge.port,
+        username: session.username,
+        password: session.password,
+        width: (media.size.width * media.devicePixelRatio).round(),
+        height: (media.size.height * media.devicePixelRatio).round(),
+        certificatePin: canonicalFingerprint(session.certSha256),
+      );
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _phase = _Phase.failed;
+        _problem = '$e';
+      });
+    }
+  }
+
+  void _sessionChanged() {
+    final controller = _controller;
+    if (controller == null || !mounted) return;
+    setState(() {
+      switch (controller.state) {
+        case RdpState.connected:
+          _phase = _Phase.live;
+        case RdpState.error || RdpState.closed:
+          _phase = _Phase.failed;
+          _problem = controller.error.isEmpty ? '远程桌面已断开' : controller.error;
+        case RdpState.idle || RdpState.connecting:
+          break;
+      }
+    });
+  }
+
+  void _close() {
+    final controller = _controller;
+    _controller = null;
+    if (controller != null) {
+      controller.removeListener(_sessionChanged);
+      unawaited(controller.disconnect().whenComplete(controller.dispose));
+    }
+    unawaited(_bridge?.close());
+    _bridge = null;
+  }
+
+  @override
+  Widget build(BuildContext context) => CharcoalScaffold(
+    navigationBar: CharcoalNavigationBar(
+      leading: CharcoalIconButton(
+        icon: const CharcoalIconView(CharcoalIcons.chevronLeft),
+        semanticLabel: '断开并返回',
+        onPressed: Navigator.of(context).maybePop,
+      ),
+      title: const Text('远程桌面 · 我的桌面'),
+    ),
+    body: switch (_phase) {
+      _Phase.live => SessionView(controller: _controller!, pointerMode: PointerMode.trackpad),
+      _Phase.starting => const CharcoalLoadingState(semanticLabel: '正在打开远程桌面'),
+      _Phase.failed => CharcoalEmptyState(
+        icon: CharcoalIcons.warnTriangle,
+        message: '没有打开远程桌面：$_problem',
+        actions: [CharcoalButton(variant: CharcoalButtonVariant.primary, onPressed: _open, child: const Text('再试一次'))],
+      ),
+    },
+  );
+}

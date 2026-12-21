@@ -1,0 +1,147 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../platform/native.dart';
+import '../protocol/models.dart';
+import '../protocol/phone_link.dart';
+import '../protocol/streams.dart';
+import '../protocol/wire.dart';
+
+/// Calls on this computer (docs/123 §5.3, §6): the phone's calls, a notification while one rings,
+/// answering, hanging up, dialling, keys, and taking the call's sound onto this computer.
+class CallCenter extends ChangeNotifier {
+  CallCenter(this.link, this.native) {
+    _events = link.events.listen(_event);
+    _actions = native.notificationActions.listen(_action);
+    link.addListener(_linkChanged);
+  }
+
+  final PhoneLink link;
+  final NativeBridge native;
+  late final StreamSubscription<Event> _events;
+  late final StreamSubscription<NotificationAction> _actions;
+  LinkStatus? _seen;
+  final _ringing = <String>{};
+
+  List<Call> calls = const [];
+  CallAudio? audio;
+  LinkError? error;
+
+  bool get granted => link.grants.contains('calls');
+
+  List<Call> get live => calls.where((c) => c.live).toList();
+
+  Future<void> refresh() async {
+    if (!granted) return;
+    try {
+      _update(_calls(await link.request('call.status')));
+      error = null;
+    } on LinkError catch (e) {
+      error = e;
+      notifyListeners();
+    }
+  }
+
+  /// Dialled here, so talked here: the sound comes to this computer once the call exists.
+  Future<void> dial(String number) => _run(() async {
+    final reply = await link.request('call.dial', {'number': number});
+    if (reply['call'] case final Map<String, Object?> call) await takeOver(Call.fromJson(call).id);
+    await refresh();
+  });
+
+  /// Answered here, so talked here.
+  Future<void> answer(Call call) => _run(() async {
+    await link.request('call.answer', {'call': call.id});
+    await takeOver(call.id);
+  });
+
+  Future<void> hangUp(Call call) => _run(() => link.request('call.hangup', {'call': call.id}));
+
+  Future<void> key(Call call, String digit) => _run(() => link.request('call.dtmf', {'call': call.id, 'digit': digit}));
+
+  /// §6: the call's sound on this computer; [release] gives it back to the phone.
+  Future<void> takeOver(String callId) async {
+    if (audio?.callId == callId) return;
+    await release();
+    try {
+      final started = audio = await CallAudio.start(link.openStream, native.callAudio, callId);
+      unawaited(started.done.whenComplete(() {
+        if (identical(audio, started)) {
+          audio = null;
+          notifyListeners();
+        }
+      }));
+      error = null;
+    } on Object catch (e) {
+      error = e is LinkError ? e : LinkError('failed', '$e');
+    }
+    notifyListeners();
+  }
+
+  Future<void> release() async {
+    final current = audio;
+    audio = null;
+    await current?.stop();
+    notifyListeners();
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    try {
+      await action();
+      error = null;
+    } on LinkError catch (e) {
+      error = e;
+    }
+    notifyListeners();
+  }
+
+  List<Call> _calls(Map<String, Object?> frame) =>
+      [for (final c in frame['calls'] as List? ?? const []) Call.fromJson(c as Map<String, Object?>)];
+
+  void _update(List<Call> next) {
+    calls = next;
+    for (final call in next) {
+      final ringing = call.state == CallState.ringing;
+      if (ringing && _ringing.add(call.id)) {
+        unawaited(native.notify(id: 'call-${call.id}', kind: 'call', title: '来电', body: call.number.isEmpty ? '未知号码' : call.number,
+                                info: {'call': call.id}));
+      } else if (!ringing && _ringing.remove(call.id)) {
+        unawaited(native.withdraw('call-${call.id}'));
+      }
+    }
+    if (audio case final current? when !next.any((c) => c.id == current.callId && c.live)) unawaited(release());
+    notifyListeners();
+  }
+
+  void _event(Event event) {
+    if (event.name == 'call.state') _update(_calls(event.body));
+  }
+
+  Future<void> _action(NotificationAction action) async {
+    final id = action.info['call'];
+    if (id == null) return;
+    final call = calls.where((c) => c.id == id).firstOrNull ?? Call(id: id, number: '', state: CallState.ringing);
+    switch (action.action) {
+      case 'answer':
+        await answer(call);
+      case 'hangup':
+        await hangUp(call);
+    }
+  }
+
+  void _linkChanged() {
+    if (link.status == _seen) return;
+    _seen = link.status;
+    if (link.status == LinkStatus.online) unawaited(refresh());
+  }
+
+  @override
+  void dispose() {
+    _events.cancel();
+    _actions.cancel();
+    link.removeListener(_linkChanged);
+    unawaited(audio?.stop());
+    super.dispose();
+  }
+}
