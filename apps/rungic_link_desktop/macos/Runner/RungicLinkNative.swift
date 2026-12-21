@@ -60,22 +60,24 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
       UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
       result(nil)
     case "audioStart":
-      AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+      // No input device (a Mac mini) or no access: the call still plays here, the uplink is silence.
+      let begin: (Bool) -> Void = { [weak self] microphone in
         DispatchQueue.main.async {
           guard let self else { return }
-          guard granted else {
-            result(FlutterError(code: "microphone", message: "没有麦克风权限（系统设置 › 隐私与安全性 › 麦克风）", details: nil))
-            return
-          }
           do {
-            try self.audio.start { [weak self] chunk in
-              DispatchQueue.main.async { self?.microphoneSink?(FlutterStandardTypedData(bytes: chunk)) }
+            try self.audio.start(microphone: microphone) { [weak self] chunk in
+              self?.microphoneSink?(FlutterStandardTypedData(bytes: chunk))
             }
-            result(nil)
+            result(["microphone": microphone])
           } catch {
             result(FlutterError(code: "audio", message: error.localizedDescription, details: nil))
           }
         }
+      }
+      if AVCaptureDevice.default(for: .audio) == nil {
+        begin(false)
+      } else {
+        AVCaptureDevice.requestAccess(for: .audio) { granted in begin(granted) }
       }
     case "audioPlay":
       if let pcm = args["pcm"] as? FlutterStandardTypedData { audio.play(pcm.data) }

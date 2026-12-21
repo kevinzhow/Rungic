@@ -130,7 +130,11 @@ class _CallsPageState extends State<CallsPage> {
               const CharcoalGap(CharcoalSpace.sm),
               CharcoalSwitchField(
                 label: '声音在这台电脑上',
-                hint: here ? '回声消除已打开' : '声音在手机上',
+                hint: !here
+                    ? '声音在手机上'
+                    : widget.services.native.callAudio.microphone
+                        ? '回声消除已打开'
+                        : '这台电脑没有可用的麦克风：你听得到对方，对方听不到你',
                 value: here,
                 onChanged: (on) => on ? calls.takeOver(call.id) : calls.release(),
               ),

@@ -61,6 +61,10 @@ abstract interface class CallAudioDevice {
   Stream<Uint8List> start();
   void play(Uint8List pcm);
   Future<void> stop();
+
+  /// Once started: whether the uplink is a microphone. Without one the phone's side still plays
+  /// here and the uplink is silence (the other party hears nothing).
+  bool get microphone;
 }
 
 /// One call's audio on this computer (§6): the phone's downlink to [device], the microphone to
@@ -72,7 +76,10 @@ class CallAudio {
     final link = await open(Alpn.audio, {'call': callId, ...audioFormat});
     final audio = CallAudio._(link, device, callId);
     link.bytes.listen(device.play, onDone: audio.stop, onError: (_) => audio.stop());
-    audio._microphone = device.start().listen(link.add);
+    audio._microphone = device.start().listen(link.add, onError: (Object e) {
+      audio.failure = e is LinkError ? e : LinkError('audio', '$e');
+      unawaited(audio.stop());                  // the call's sound stays on the phone
+    });
     return audio;
   }
 
@@ -81,6 +88,9 @@ class CallAudio {
   final String callId;
   StreamSubscription<Uint8List>? _microphone;
   bool _stopped = false;
+
+  /// Why this computer's audio device stopped the call's sound, if it did.
+  LinkError? failure;
 
   /// Completes when the phone ends the stream (the call ended) or [stop] was called.
   Future<LinkError?> get done => link.done;

@@ -69,6 +69,7 @@ class CallCenter extends ChangeNotifier {
       unawaited(started.done.whenComplete(() {
         if (identical(audio, started)) {
           audio = null;
+          if (started.failure case final failure?) error = failure;
           notifyListeners();
         }
       }));

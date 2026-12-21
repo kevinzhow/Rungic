@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rungic_link_desktop/src/protocol/connection.dart';
 import 'package:rungic_link_desktop/src/protocol/identity.dart';
 import 'package:rungic_link_desktop/src/protocol/pairing.dart';
+import 'package:rungic_link_desktop/src/protocol/streams.dart';
 import 'package:rungic_link_desktop/src/protocol/wire.dart';
 
 import 'support/fake_gateway.dart';
@@ -106,6 +107,25 @@ void main() {
   });
 
   // covers: desktop.rungic-link-mac/E4
+  test('call audio whose device cannot start ends the stream and gives the call back', () async {
+    final ended = Completer<void>();
+    final running = await gateway((peer) async {
+      await peer.next();
+      peer.raw = (_) {};
+      peer.socket.add(encodeFrame({'ok': true, ...audioFormat}));
+      await peer.closed.future;
+      ended.complete();
+    });
+    final connection = await open(running, Alpn.audio);
+    final device = _FailingDevice();
+    final audio = await CallAudio.start((alpn, header) => connection.startStream(header), device, 'c1');
+    await ended.future.timeout(const Duration(seconds: 5));
+    await audio.done.timeout(const Duration(seconds: 5));
+    expect(device.stopped, isTrue);
+    expect(audio.failure?.message, 'no device');
+  });
+
+  // covers: desktop.rungic-link-mac/E4
   test('a refused stream fails with the phone’s code', () async {
     final running = await gateway((peer) async {
       await peer.next();
@@ -178,4 +198,21 @@ void main() {
       );
     });
   });
+}
+
+/// A computer whose audio device fails to start (no access, no device).
+class _FailingDevice implements CallAudioDevice {
+  bool stopped = false;
+
+  @override
+  bool get microphone => false;
+
+  @override
+  Stream<Uint8List> start() => Stream.error(const LinkError('audio', 'no device'));
+
+  @override
+  void play(Uint8List pcm) {}
+
+  @override
+  Future<void> stop() async => stopped = true;
 }

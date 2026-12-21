@@ -85,11 +85,15 @@ class _CallAudio implements CallAudioDevice {
   StreamSubscription<Object?>? _microphone;
 
   @override
+  bool microphone = true;
+
+  @override
   Stream<Uint8List> start() {
     final chunks = StreamController<Uint8List>();
     chunks.onListen = () async {
       try {
-        await _channel.invokeMethod('audioStart');
+        final started = await _channel.invokeMapMethod<String, Object?>('audioStart');
+        microphone = started?['microphone'] != false;
         _microphone = NativeBridge._microphone.receiveBroadcastStream().listen(
           (chunk) => chunks.add(chunk as Uint8List),
           onError: chunks.addError,
