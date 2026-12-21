@@ -14,8 +14,9 @@ UI_DEFAULT = '/mnt/android-wayland/platform.sock'
 DEVICE_DEFAULT = '\0com.rungic.device.v1'
 DEVICE_OPS = frozenset(('network-get', 'wifi', 'network-wifi', 'bluetooth', 'telephony',
                         'sms', 'container-memory', 'screen-timeout', 'desktop-boost', 'desktop-show',
-                        'keyguard-key', 'device-status'))
-DEVICE_TOPICS = frozenset(('network', 'bluetooth', 'telephony'))
+                        'keyguard-key', 'device-status', 'screen-start', 'screen-stop', 'display-state',
+                        'display-wake'))
+DEVICE_TOPICS = frozenset(('network', 'bluetooth', 'telephony', 'display'))
 
 
 class ResponseTooLarge(ValueError):

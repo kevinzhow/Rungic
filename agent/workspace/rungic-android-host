@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """rungic-android-host: the phone's Android screen as a second RemoteSurface Host on 127.0.0.1:3391.
 
-EARLY PROBE VERSION (docs/research/android-screen-share-probe.md), not the design's Host backend: the
-Android side's picture and input come from scrcpy-server 5.1 (uid 2000, started on demand by the
-Android-side relay `com.rungic.shareprobe.Relay`, reached on Android's 127.0.0.1:27183 through pasta),
-and the RDP side is the installed Host's own RDP server (its C ABI, `rsh_server_*`), loaded from the
-Host executable. Nothing is decoded or re-encoded here: scrcpy's H.264 access units go to the viewer
+INTERIM (docs/124 §4): until RemoteSurface's Host has its scrcpy screen backend, this bridge is the
+Android screen's Host. The picture and input come from scrcpy's server (packages/scrcpy-server, run
+as Android shell by the device backend's `screen-start`, which the gateway asks for before each
+viewer), reached on its abstract socket; the RDP side is the installed Host's own RDP server (its C
+ABI, `rsh_server_*`), loaded from the Host executable (a copy with the PIE flag cleared). Nothing is decoded or re-encoded here: scrcpy's H.264 access units go to the viewer
 as they are (keyframes get the stream's SPS/PPS in front), and the viewer's mouse and keys become
 scrcpy control messages (left button = finger, right = Back, middle = Home, wheel = scroll; F1 Home,
 F2 Back, F3 recent apps, Esc Back).
@@ -28,7 +28,7 @@ from pathlib import Path
 log = logging.getLogger('rungic-android-host')
 HOST = Path.home() / '.local/share/remote-surface-host/current'
 CONFIG = Path.home() / '.config/rungic-remote/host.json'
-SCRCPY = ('127.0.0.1', 27183)
+SOCKET = 'scrcpy_72756e67'      # AndroidScreen.SOCKET (docs/124)
 PORT = 3391
 
 # RDP input flags (MS-RDPBCGR 2.2.8.1.1.3.1.1)
@@ -117,19 +117,42 @@ def exactly(sock, n):
 
 class Scrcpy:
     """One scrcpy session: the video socket, then the control socket (scrcpy accepts them in that
-    order), then the codec id and the session packet with the picture's size."""
+    order), then the codec id and the session packet with the picture's size. The server listens on
+    the abstract socket SOCKET (Android's device backend starts it, `screen-start`; with Linux's own
+    network rungic-own-network relays the name). A relay with nobody behind it closes at once: retried
+    until `wait` seconds have passed."""
 
-    def __init__(self):
-        self.video = socket.create_connection(SCRCPY, timeout=15)
-        self.control = socket.create_connection(SCRCPY, timeout=15)
-        for s in (self.video, self.control):
-            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        if exactly(self.video, 4) != b'h264':
-            raise OSError('scrcpy did not offer H.264')
-        self.width, self.height = struct.unpack('>II', exactly(self.video, 12)[4:])
+    def __init__(self, wait=5.0):
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                self.video, self.control = self.connect(), None
+                self.control = self.connect()
+                if exactly(self.video, 4) != b'h264':
+                    raise OSError('scrcpy did not offer H.264')
+                self.width, self.height = struct.unpack('>II', exactly(self.video, 12)[4:])
+                break
+            except (OSError, EOFError):
+                for s in (getattr(self, 'video', None), self.control):
+                    if s is not None:
+                        s.close()
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
         self.video.settimeout(None)
         self.lock = threading.Lock()
         self.meta = 0
+
+    @staticmethod
+    def connect():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(15)
+        try:
+            s.connect('\0' + SOCKET)
+        except OSError:
+            s.close()
+            raise
+        return s
 
     def send(self, data):
         with self.lock:

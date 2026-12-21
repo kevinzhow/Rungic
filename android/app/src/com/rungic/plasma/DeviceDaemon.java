@@ -27,6 +27,7 @@ public final class DeviceDaemon {
     private final AndroidBluetoothBridge bluetooth;
     private final AndroidTelephonyBridge telephony;
     private final AndroidSmsBridge sms;
+    private final AndroidScreen screen;
     private final ExecutorService clients=pool(8), watches=pool(4);
     private static ExecutorService pool(int size) {
         return new ThreadPoolExecutor(0,size,30,TimeUnit.SECONDS,new SynchronousQueue<Runnable>(),
@@ -39,6 +40,7 @@ public final class DeviceDaemon {
         bluetooth=new AndroidBluetoothBridge(context,network);
         telephony=new AndroidTelephonyBridge(context,network);
         sms=new AndroidSmsBridge(context,network);
+        screen=new AndroidScreen(context,network,apkPath);
     }
     private JSONObject handle(JSONObject request) throws Exception {
         String op=request.optString("op");
@@ -56,13 +58,18 @@ public final class DeviceDaemon {
                 return new JSONObject().put("ok",true);
             case "desktop-show": return desktopShow();
             case "keyguard-key": return keyguardKey(request.getString("key"));
+            // Android's own screen for a paired computer (docs/124).
+            case "screen-start": return screen.start(request);
+            case "screen-stop": return screen.stop();
+            case "display-state": return screen.state();
+            case "display-wake": return screen.wake();
             case "device-status":
                 return new JSONObject().put("protocol",1).put("uid",android.os.Process.myUid())
                         .put("pid",android.os.Process.myPid()).put("epoch",HostEvents.EPOCH)
                         .put("independent",true);
             case "watch":
                 JSONArray topics=request.getJSONArray("topics");
-                if(topics.length()<1 || topics.length()>3)throw new IllegalArgumentException("Invalid device topics");
+                if(topics.length()<1 || topics.length()>4)throw new IllegalArgumentException("Invalid device topics");
                 for(int i=0;i<topics.length();i++)if(!DeviceOperations.topic(topics.getString(i)))
                     throw new IllegalArgumentException("UI topic belongs to the presentation bridge");
                 return HostEvents.await(request,Math.max(1,Math.min(60000,request.optLong("timeout",30000))));
@@ -176,6 +183,7 @@ public final class DeviceDaemon {
             // Publish ownership only after binding; a second instance cannot replace a live PID.
             try(FileWriter pid=new FileWriter("pid")) { pid.write(Integer.toString(android.os.Process.myPid())); }
             daemon.network.start();
+            daemon.screen.watch();
             new Thread(()->{
                 for(;;)try { daemon.accept(server.accept()); }
                 catch(IOException e) { System.exit(1); }

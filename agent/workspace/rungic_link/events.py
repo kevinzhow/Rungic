@@ -126,3 +126,26 @@ class DevicePoller(Poller):
             return []
         self.last, self.sent_at = status, now
         return [{'event': 'device.status', 'device': status}]     # as hello carries it
+
+
+class ScreenWatcher(EventSource):
+    """screens.state (docs/124): Android's screen state, pushed when the device backend's `display`
+    topic moves (screen on or off, lock screen up or gone). Sent only when the state differs from
+    the last one; the first is only remembered (desktop.screens carried it). An APK without the
+    topic: nothing is pushed (the computer asks desktop.screens again)."""
+
+    def __init__(self, desktop, retry=10.0):
+        self.desktop, self.retry = desktop, retry
+
+    async def run(self, emit):
+        epoch = seen = last = None
+        while True:
+            state = await asyncio.to_thread(self.desktop.android_state)
+            if last is not None and state != last:
+                emit({'event': 'screens.state', 'screens': [{'id': 'android', 'state': state}]})
+            last = state
+            try:
+                epoch, seen = await asyncio.to_thread(self.desktop.watch_display, epoch, seen)
+            except (OSError, ValueError) as e:
+                log.debug('ScreenWatcher: %s', e.__class__.__name__)
+                await asyncio.sleep(self.retry)

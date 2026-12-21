@@ -5,6 +5,8 @@
   rungic-link pair             pairing mode: shows each computer's name and six digits, asks y/n
   rungic-link peers            the paired computers
   rungic-link forget ID        remove a computer (an id prefix) and cut its connections
+  rungic-link allow ID GRANT   allow a paired computer one more thing (android: Android's own screen)
+  rungic-link deny ID GRANT    stop allowing it (its connections are cut and come back without it)
   rungic-link status           whether the gateway runs, where it listens, who is connected
 
 The service is off by default: `systemctl --user enable --now rungic-link.service`. Settings in
@@ -19,9 +21,9 @@ import sys
 import time
 
 from .identity import Paths, PeerStore
-from .protocol import encode
+from .protocol import OPT_IN, encode
 
-GRANT_NAMES = {'sms': '短信', 'calls': '电话', 'desktop': '远程桌面'}
+GRANT_NAMES = {'sms': '短信', 'calls': '电话', 'desktop': '远程桌面', 'android': 'Android 画面与控制'}
 
 
 class Control:
@@ -75,11 +77,16 @@ def pair(paths, ask=input):
         kind = event.get('event')
         if kind == 'confirm':
             code = event['code']
+            grants = [g for g in event['grants'] if g not in OPT_IN]
             print(f'\n电脑：{event["name"]}（{event["platform"]}，{event["computerId"][:16]}）\n'
                   f'配对码：{code[:3]} {code[3:]}\n'
-                  f'允许：{"、".join(GRANT_NAMES.get(g, g) for g in event["grants"])}', flush=True)
+                  f'允许：{"、".join(GRANT_NAMES.get(g, g) for g in grants)}', flush=True)
             answer = ask('与电脑上显示的一致吗？[y/N] ').strip().lower() in ('y', 'yes', '是')
-            control.send({'op': 'confirm', 'request': event['request'], 'accept': answer, 'grants': event['grants']})
+            # Not ticked by default (docs/124 D4): each asked for on its own.
+            for extra in (g for g in event['grants'] if g in OPT_IN and answer):
+                if ask(f'也允许{GRANT_NAMES.get(extra, extra)}吗？手机里所有应用的内容都会在电脑上看到 [y/N] ').strip().lower() in ('y', 'yes', '是'):
+                    grants.append(extra)
+            control.send({'op': 'confirm', 'request': event['request'], 'accept': answer, 'grants': grants})
         elif kind == 'paired':
             print(f'已配对：{event["name"]}（{event["computerId"][:16]}）')
             return 0
@@ -117,6 +124,19 @@ def forget(paths, prefix):
     return 0
 
 
+def grant(paths, prefix, name, allow):
+    control = connect(paths)
+    if control is None:
+        return 1
+    reply = control.request('grant', peer=prefix, grant=name, allow=allow)
+    if not reply.get('ok'):
+        print(reply['error']['message'], file=sys.stderr)
+        return 1
+    peer = reply['peer']
+    print(f'{peer["name"]}（{peer["id"][:16]}）现在允许：{"、".join(GRANT_NAMES.get(g, g) for g in peer["grants"]) or "无"}')
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='rungic-link', description=__doc__.split('\n')[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -131,6 +151,10 @@ def main(argv=None):
     commands.add_parser('status')
     forgetting = commands.add_parser('forget')
     forgetting.add_argument('id')
+    for verb in ('allow', 'deny'):
+        granting = commands.add_parser(verb)
+        granting.add_argument('id')
+        granting.add_argument('grant')
     args = parser.parse_args(argv)
     paths = Paths.from_env()
     if args.command == 'run':
@@ -148,6 +172,8 @@ def main(argv=None):
             return peers(paths)
         if args.command == 'forget':
             return forget(paths, args.id)
+        if args.command in ('allow', 'deny'):
+            return grant(paths, args.id, args.grant, args.command == 'allow')
         control = connect(paths)
         if control is None:
             return 1

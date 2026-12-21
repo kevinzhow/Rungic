@@ -1,0 +1,27 @@
+From: Alice <alice@raft.local>
+Date: Mon, 21 Dec 2026 12:30:00 +0000
+Subject: Never unlink a class path that is not a jar
+
+With cleanup the server deletes its own class path (Server.SERVER_PATH), meant for the pushed /data/local/tmp/scrcpy-server.jar. Rungic runs the server from its installed APK (CLASSPATH=base.apk, the classes as an extra dex): only a .jar is deleted.
+
+Forwarded: no
+Last-Update: 2026-12-21
+X-Rungic-Status: Inappropriate; Rungic packages the server in its APK
+X-Rungic-Tests: L4:G100 2026-12-21 (the APK is still installed after a session with cleanup)
+X-Rungic-Docs: docs/124-android-screen.md
+---
+diff --git a/src/main/java/com/genymobile/scrcpy/CleanUp.java b/src/main/java/com/genymobile/scrcpy/CleanUp.java
+index 76092fe..b5a7e14 100644
+--- a/src/main/java/com/genymobile/scrcpy/CleanUp.java
++++ b/src/main/java/com/genymobile/scrcpy/CleanUp.java
+@@ -172,6 +172,10 @@ public final class CleanUp {
+     }
+ 
+     public static void unlinkSelf() {
++        if (!Server.SERVER_PATH.endsWith(".jar")) {
++            // Run from an installed APK (the server classes packaged with an app): never delete it
++            return;
++        }
+         try {
+             new File(Server.SERVER_PATH).delete();
+         } catch (Exception e) {

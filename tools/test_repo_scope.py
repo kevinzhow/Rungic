@@ -139,7 +139,8 @@ class SigningTests(unittest.TestCase):
             for home in ('/nonexistent/home-a', str(temp / 'home-b')):
                 env = {'PATH': f'{tools}:{os.environ["PATH"]}', 'HOME': home, 'LOG': str(log),
                        'RUNGIC_ANDROID_BUILD_TOOLS': str(tools), 'RUNGIC_ANDROID_JAR': str(temp / 'android.jar'),
-                       'RUNGIC_APK_OUT': str(temp / 'out'), 'RUNGIC_NATIVE_LIBS': str(temp / 'native'), 'RUNGIC_APK_OCR': 'none'}
+                       'RUNGIC_APK_OUT': str(temp / 'out'), 'RUNGIC_NATIVE_LIBS': str(temp / 'native'), 'RUNGIC_APK_OCR': 'none',
+                       'RUNGIC_APK_SCREEN': 'none'}
                 log.write_text('')
                 build = subprocess.run(['bash', str(ROOT / 'android/build-apk.sh')], capture_output=True, text=True, env=env)
                 self.assertEqual(build.returncode, 0, build.stderr[-2000:])
