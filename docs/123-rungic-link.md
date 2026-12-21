@@ -272,3 +272,49 @@ python3 tools/feature_inventory.py check --strict
 - NSD：装带 `AndroidNsdBridge` 的 APK；网关日志出现 `discovery (_rungic-link._tcp): registering` 后变 `registered`（下一次重发时）；电脑 `dns-sd -B _rungic-link._tcp` 或 `avahi-browse -rt _rungic-link._tcp` 看到实例、端口和 TXT；停网关后实例消失；强行停止应用后消失，应用回来后 30 秒内重新出现。核对 Android 16 是否对 NsdManager 注册要求额外权限。
 - 共享网络：关掉“独立网络”重启 Linux，网关只听 127.0.0.1、不注册。
 - 组网（G100）：`rungic-link-mesh check` 为 `relay`，`target` 为 10.0.2.2；启用服务后从另一台组网机器 `rungic-link-client info <G100 组网地址>`；重启 SwiftWire Agent 后服务日志换到新 PID，仍可连；核对 Agent 那层 pasta 的参数里有没有 `-t auto`。G100 S 上再看一遍判断结果（#rungic:#108）。
+
+## 实现（电脑端第一版）：macOS
+
+2026-12-21，电脑端应用第一版，Mac 菜单栏应用：§1–§7 的电脑一侧。离线测试通过，在 Mac mini 上构建、签名并启动过；**没有和手机联调过**。相册（`rl-media/1`）协议里还没有，界面上是灰的“第二期”。
+
+### 代码位置
+
+`apps/rungic_link_desktop/`（Flutter）：
+
+- `lib/src/protocol/`：纯 Dart，以后 Windows、Linux 共用。`identity.dart`（§1，basic_utils 生成 P-256 自签名证书，id 为 DER 的 SHA-256）、`pairing.dart`（§4）、`connection.dart`（§3 与 §5：TLS 1.3、ALPN、核对手机 id、请求与回复按 id 对应、心跳、流头）、`race.dart`（§2 地址竞速）、`phone_link.dart`（配对记录、重连、跟随端口与局域网地址、`peer.forget`）、`streams.dart`（§6 通话音频、§7 本机回环端口）、`models.dart`、`store.dart`（Application Support 下的 `phones.json`）。帧是 `jsonEncode` 一个 Map、读回来用各模型的 `fromJson`。
+- `lib/src/app/`：短信、电话、远程桌面三块的逻辑（通知、接管通话声音、`remote_desktop.dart` 的屏幕尺寸与缩放）。
+- `lib/src/platform/`：原生通道（菜单栏、通知、钥匙串、麦克风与播放）与局域网发现（bonsoir 找 `_rungic-link._tcp`）。
+- `lib/src/ui/`：charcoal_ui 组件，主色 #28AA4B；菜单栏下的小窗（配对、状态、入口、设置），短信和远程桌面换成大窗。
+- `macos/Runner/RungicLinkNative.swift`（NSStatusItem、UNUserNotificationCenter、SecItem）与 `CallAudioEngine.swift`（AVAudioEngine 语音处理做回声消除，转成 24 kHz 单声道 s16le，每块 960 字节）。只在窗口打开时进 Dock（`LSUIElement`，打开时切到 regular）。
+- 远程桌面用 RemoteSurfaceKit（Myoland/RemoteSurface `sam/remotesurface-kit`，pubspec 固定在 ef31d89）的 `RdpSessionController` 与 `SessionView`。
+
+### 构建与运行（Mac）
+
+1. 在 RemoteSurface 的同一提交（ef31d89）上运行 `native/build-macos.sh`，得到 `native/bridge/build/librdpbridge.dylib`（VideoToolbox H.264，手机上的 Host 只发 H.264）与 `runtime-libraries.txt`。
+2. `RUNGIC_RDP_NATIVE=<RemoteSurface>/native/bridge/build tool/build-macos.sh`；Xcode 阶段 `macos/embed-rdp-engine.sh` 把这些库放进 `Contents/Frameworks`。不设这个变量也能构建，只是远程桌面打不开。
+3. 加 `DEVELOPER_ID='Developer ID Application: … (ZF6B5F34CY)'` 时用它和 hardened runtime 重签（先签内嵌库）；钥匙串要解锁，所以要在图形会话里跑，单纯 SSH 不行。没有公证。
+4. 打开 `build/macos/Build/Products/Release/Rungic Link.app`。第一次会问本地网络和通知权限；身份写进登录钥匙串（服务 `com.rungic.link`，仅本机、不同步）。
+
+### 与协议的取舍、临时做法
+
+- **发现**：局域网用 NSD/Bonjour，只收 `v=1` 且 `id` 为 16 位十六进制的广告，按 id 前缀对上已配对的手机。组网名（`*.wire.net`）只能手填，第一版不读 SwiftWire 的设备列表；手填的地址按 §2 存起来，和局域网地址一起竞速。
+- **证书有效期**：证书库只写 UTCTime，电脑证书有效到 2049-12-31，不是 §1 说的 100 年。
+- **远程桌面的尺寸与缩放**：Host 把请求里的缩放用到手机自己的屏幕上；RemoteSurfaceKit 的 `connect()` 和 `resize()` 都把 `desktopScale` 默认成 100，不传就会把手机上的界面缩得很小。客户端正好按 `desktop.session` 的 `width`、`height`、`scalePercent` 请求；回复里缺任何一个就不连接，告诉用户手机没有报告屏幕尺寸和缩放，不猜。客户端从不调 `resize()`：窗口大小只缩放画面。RDP 证书按 `certSha256` 固定，不一致时引擎拒绝连接。
+- **电话**：网关的 `call.mute` 回 `unavailable`，界面上没有静音按钮。
+- **配对确认**：手机上要有人确认；在“连接电脑”界面做好之前，用手机上的 `rungic-link pair`。
+
+### 离线测试
+
+`apps/rungic_link_desktop/test/`，Linux 上 `flutter test` 可跑：配对数字用网关的固定向量（821944 等）、承诺、身份 id 与 TLS 对端看到的一致、帧与模型；测试里起 TLS 假网关测请求对应、ping/pong、90 秒断开、错的手机、流头、拒绝的流、配对的成功/拒绝/不在配对界面；重连、跟随新端口、局域网先发、冒充的手机被丢弃、移除；远程桌面总是带手机的尺寸和缩放、缺了就不连接；再和真实的 Python 网关（`test/fixtures/gateway.py`，平台桥与 CallDaemon 用契约替身）配对、读设备状态和短信、经 rl-rdp/1 传 300 KB。
+
+```sh
+cd apps/rungic_link_desktop && flutter analyze && flutter test
+# No issues found; 24 tests passed
+```
+
+### 实机验收（未做）
+
+- 局域网：电脑上出现 G100，配对时两端数字一致，手机确认后菜单栏显示电量与“局域网”；关掉 Wi-Fi 后经组网名重连，菜单栏改为 SwiftWire。
+- 短信：收一条真实短信时弹通知，在通知里回复；新短信发出。
+- 电话：来电通知、在电脑上接听、接管声音后双方能听见且没有回声。
+- 远程桌面：G100 上 Host 1.4.3，经 rl-rdp/1 打开，手机屏幕的缩放不变（300%），证书指纹对不上时拒绝。

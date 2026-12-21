@@ -153,7 +153,7 @@ class Inventory:
 
     def textual(self, name):
         return PurePosixPath(name).suffix in {'.py', '.cpp', '.h', '.c', '.qml', '.java', '.kt', '.rs', '.sh', '.patch',
-                                               '.js', '.ts', '.json', ''} and (self.root / name).is_file()
+                                               '.js', '.ts', '.json', '.dart', '.swift', ''} and (self.root / name).is_file()
 
     # ---- matching -------------------------------------------------------------------------------
     def matches(self, pattern):
