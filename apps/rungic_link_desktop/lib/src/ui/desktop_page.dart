@@ -15,6 +15,10 @@ import 'app.dart';
 /// The phone's remote desktop (docs/123 §5.4, §7): `desktop.session` gives the RDP login and the
 /// Host certificate's fingerprint, a loopback port carries the RDP bytes over `rl-rdp/1`, and
 /// RemoteSurfaceKit's session engine and view do the rest. The large window while open.
+///
+/// The switcher at the top picks the screen: the Linux desktop, or Android (early probe,
+/// docs/research/android-screen-share-probe.md: a second Host on the phone passes scrcpy's picture through). Switching
+/// closes the session and opens the other screen's.
 class DesktopPage extends StatefulWidget {
   const DesktopPage({required this.services, super.key});
 
@@ -30,6 +34,7 @@ class _DesktopPageState extends State<DesktopPage> {
   RdpSessionController? _controller;
   RdpBridge? _bridge;
   _Phase _phase = _Phase.starting;
+  String _screen = 'desktop';
   String _problem = '';
   LockScreenTyping? _typing;
   final _lockFocus = FocusNode(debugLabel: 'lock screen PIN');
@@ -58,8 +63,10 @@ class _DesktopPageState extends State<DesktopPage> {
       } on Object catch (e) {
         throw LinkError('unavailable', '远程桌面引擎没有打包进这个应用（$e）');
       }
-      final session = DesktopSession.fromJson(await widget.services.link.request('desktop.session', {'screen': 'desktop'}));
-      final bridge = _bridge ??= await RdpBridge.start(widget.services.link.openStream);
+      final screen = _screen;
+      final session = DesktopSession.fromJson(await widget.services.link.request('desktop.session', {'screen': screen}));
+      final bridge = _bridge ??= await RdpBridge.start(widget.services.link.openStream, screen: screen);
+      if (!mounted || screen != _screen) return;
       if (!mounted) return;
       await connectDesktop(controller, port: bridge.port, session: session);
     } on Object catch (e) {
@@ -120,6 +127,14 @@ class _DesktopPageState extends State<DesktopPage> {
     });
   }
 
+  void _switch(String screen) {
+    if (screen == _screen) return;
+    _close();
+    _typing = null;
+    setState(() => _screen = screen);
+    _open();
+  }
+
   void _close() {
     final controller = _controller;
     _controller = null;
@@ -139,10 +154,22 @@ class _DesktopPageState extends State<DesktopPage> {
         semanticLabel: '断开并返回',
         onPressed: Navigator.of(context).maybePop,
       ),
-      title: const Text('远程桌面 · 我的桌面'),
+      title: CharcoalSegmentedControl<String>(
+        semanticLabel: '选择屏幕',
+        segments: const [
+          CharcoalSegment(value: 'desktop', child: Text('Linux 桌面')),
+          CharcoalSegment(value: 'android', child: Text('Android')),
+        ],
+        value: _screen,
+        onChanged: _switch,
+      ),
     ),
     body: switch (_phase) {
-      _Phase.live => SessionView(controller: _controller!, pointerMode: PointerMode.trackpad),
+      _Phase.live => SessionView(
+        key: ValueKey(_screen),
+        controller: _controller!,
+        pointerMode: _screen == 'android' ? PointerMode.touch : PointerMode.trackpad,
+      ),
       _Phase.starting => const CharcoalLoadingState(semanticLabel: '正在打开远程桌面'),
       _Phase.locked => Focus(
         focusNode: _lockFocus,
