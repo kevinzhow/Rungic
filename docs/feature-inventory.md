@@ -2558,11 +2558,12 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - **E1** 配对用数字比较：电脑上选局域网里发现的手机或填地址（IP、域名、组网名），两端显示同一个 6 位数字，电脑上点“一致”后等手机确认，记下手机的 id、名称、地址和端口。手机拒绝、不在“连接电脑”界面或暂停配对时，电脑上说明原因。电脑的身份（P-256 自签名证书，id 为证书 DER 的 SHA-256）只生成一次，私钥在钥匙串（仅本机，不同步）。（单元测试）
 - **E2** 控制连接每次都核对手机证书的 id，不是配对的那台就在发送任何内容前断开。请求按 id 对上回复，推送夹在中间不影响；回应手机的 ping，30 秒收不到数据先 ping，90 秒收不到任何数据断开。（单元测试）
 - **E3** 已配对的手机所有已知地址并行连接，局域网地址先发起 300 ms，先完成 TLS 且 id 对上的胜出；断开后自动重连；hello 报的端口存进配对记录，局域网上发现手机换了端口或地址就跟过去。电脑上移除手机时通知手机忘掉这台电脑。（单元测试）
-- **E4** 远程桌面经 rl-rdp/1：电脑在 127.0.0.1 开临时端口，RemoteSurfaceKit 连它，字节原样到手机的 RemoteSurface Host，RDP 证书按 desktop.session 的指纹固定、不问用户。通话声音经 rl-audio/1：先发格式行，收到 ok 后双向 24 kHz PCM；手机拒绝时显示它给的原因。（单元测试）
+- **E4** 远程桌面经 rl-rdp/1：电脑在 127.0.0.1 开临时端口，RemoteSurfaceKit 连它，字节原样到手机的 RemoteSurface Host，RDP 证书按 desktop.session 的指纹固定、不问用户；请求的尺寸和缩放总是手机自己的（desktop.session 没给时不连接、不猜），从不改。通话声音经 rl-audio/1：先发格式行，收到 ok 后双向 24 kHz PCM；手机拒绝时显示它给的原因。（单元测试）
 - **E5** 菜单栏图标显示手机是否在线、走的哪条路、电量；新短信和来电弹系统通知（短信可在通知里回复，来电可接听或挂断）；接管通话声音时用 AVAudioEngine 语音处理做回声消除。只在打开窗口时出现在 Dock。（缺口：还没有和真实手机联调；Mac 上只验证了构建与启动。；只能在手机上看：菜单栏、系统通知、麦克风与回声消除只在 Mac 上有，离线测试只覆盖协议层。）
 
 注意：
 - 证书库只会写 UTCTime，电脑证书的有效期到 2049 年底，不是 §1 说的 100 年。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- RemoteSurfaceKit 的 connect() 与 resize() 把 desktopScale 默认成 100，Host 会把它用到手机自己的屏幕上（手机上的界面变得很小）；必须显式传手机的缩放。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - 远程桌面依赖 RemoteSurfaceKit（Myoland/RemoteSurface#26，未合并）的固定提交；原生库 librdpbridge.dylib 要先在 Mac 上用 RemoteSurface 的 native/build-macos.sh 编好，再由 apps/rungic_link_desktop/tool/build-macos.sh 放进应用。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 
 文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)

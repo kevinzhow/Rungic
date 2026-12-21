@@ -1052,13 +1052,15 @@ features:
       - id: E3
         text: 已配对的手机所有已知地址并行连接，局域网地址先发起 300 ms，先完成 TLS 且 id 对上的胜出；断开后自动重连；hello 报的端口存进配对记录，局域网上发现手机换了端口或地址就跟过去。电脑上移除手机时通知手机忘掉这台电脑。
       - id: E4
-        text: 远程桌面经 rl-rdp/1：电脑在 127.0.0.1 开临时端口，RemoteSurfaceKit 连它，字节原样到手机的 RemoteSurface Host，RDP 证书按 desktop.session 的指纹固定、不问用户。通话声音经 rl-audio/1：先发格式行，收到 ok 后双向 24 kHz PCM；手机拒绝时显示它给的原因。
+        text: 远程桌面经 rl-rdp/1：电脑在 127.0.0.1 开临时端口，RemoteSurfaceKit 连它，字节原样到手机的 RemoteSurface Host，RDP 证书按 desktop.session 的指纹固定、不问用户；请求的尺寸和缩放总是手机自己的（desktop.session 没给时不连接、不猜），从不改。通话声音经 rl-audio/1：先发格式行，收到 ok 后双向 24 kHz PCM；手机拒绝时显示它给的原因。
       - id: E5
         text: 菜单栏图标显示手机是否在线、走的哪条路、电量；新短信和来电弹系统通知（短信可在通知里回复，来电可接听或挂断）；接管通话声音时用 AVAudioEngine 语音处理做回声消除。只在打开窗口时出现在 Dock。
         device: 菜单栏、系统通知、麦克风与回声消除只在 Mac 上有，离线测试只覆盖协议层。
         gap: 还没有和真实手机联调；Mac 上只验证了构建与启动。
     pitfalls:
       - text: 证书库只会写 UTCTime，电脑证书的有效期到 2049 年底，不是 §1 说的 100 年。
+        docs: [docs/123-rungic-link.md]
+      - text: RemoteSurfaceKit 的 connect() 与 resize() 把 desktopScale 默认成 100，Host 会把它用到手机自己的屏幕上（手机上的界面变得很小）；必须显式传手机的缩放。
         docs: [docs/123-rungic-link.md]
       - text: 远程桌面依赖 RemoteSurfaceKit（Myoland/RemoteSurface#26，未合并）的固定提交；原生库 librdpbridge.dylib 要先在 Mac 上用 RemoteSurface 的 native/build-macos.sh 编好，再由 apps/rungic_link_desktop/tool/build-macos.sh 放进应用。
         docs: [docs/123-rungic-link.md]
