@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../protocol/models.dart';
 import 'app.dart';
+import 'sim_choice.dart';
 
 String callStateLabel(CallState state) => switch (state) {
   CallState.ringing => '来电响铃',
@@ -26,6 +27,7 @@ class CallsPage extends StatefulWidget {
 
 class _CallsPageState extends State<CallsPage> {
   final _number = TextEditingController();
+  String? _account;
   bool _keypad = false;
 
   @override
@@ -89,6 +91,10 @@ class _CallsPageState extends State<CallsPage> {
       onSubmitted: (_) => _dial(),
     ),
     const CharcoalGap(CharcoalSpace.md),
+    if (widget.services.calls.accounts.length > 1) ...[
+      SimChoice(accounts: widget.services.calls.accounts, value: _account, onChanged: (id) => setState(() => _account = id)),
+      const CharcoalGap(CharcoalSpace.md),
+    ],
     CharcoalButton(
       variant: CharcoalButtonVariant.primary,
       fullWidth: true,
@@ -101,7 +107,7 @@ class _CallsPageState extends State<CallsPage> {
 
   void _dial() {
     final number = _number.text.trim();
-    if (number.isNotEmpty) widget.services.calls.dial(number);
+    if (number.isNotEmpty) widget.services.calls.dial(number, account: _account);
   }
 
   List<Widget> _call(Call call) {

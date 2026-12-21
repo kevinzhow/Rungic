@@ -25,6 +25,9 @@ class CallCenter extends ChangeNotifier {
   final _ringing = <String>{};
 
   List<Call> calls = const [];
+
+  /// The phone's voice SIMs (`call.status`), to choose from when there are several.
+  List<VoiceAccount> accounts = const [];
   CallAudio? audio;
   LinkError? error;
 
@@ -35,7 +38,9 @@ class CallCenter extends ChangeNotifier {
   Future<void> refresh() async {
     if (!granted) return;
     try {
-      _update(_calls(await link.request('call.status')));
+      final status = await link.request('call.status');
+      accounts = [for (final a in status['accounts'] as List? ?? const []) VoiceAccount.fromJson(a as Map<String, Object?>)];
+      _update(_calls(status));
       error = null;
     } on LinkError catch (e) {
       error = e;
@@ -44,8 +49,9 @@ class CallCenter extends ChangeNotifier {
   }
 
   /// Dialled here, so talked here: the sound comes to this computer once the call exists.
-  Future<void> dial(String number) => _run(() async {
-    final reply = await link.request('call.dial', {'number': number});
+  /// [account]: one of [accounts], or the phone's default SIM.
+  Future<void> dial(String number, {String? account}) => _run(() async {
+    final reply = await link.request('call.dial', {'number': number, 'account': ?account});
     if (reply['call'] case final Map<String, Object?> call) await takeOver(Call.fromJson(call).id);
     await refresh();
   });
@@ -139,14 +145,24 @@ class CallCenter extends ChangeNotifier {
         unawaited(refresh());
       case LinkStatus.unpaired:            // the phone was removed: its calls go with it
         error = null;
+        accounts = const [];
         _update(const []);
       case LinkStatus.connecting || LinkStatus.offline:
         break;
     }
   }
 
+  bool _disposed = false;
+
+  /// A reply can land after the page or the app let go of this.
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
   @override
   void dispose() {
+    _disposed = true;
     _events.cancel();
     _actions.cancel();
     link.removeListener(_linkChanged);

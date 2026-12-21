@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../protocol/models.dart';
 import 'app.dart';
+import 'sim_choice.dart';
 
 /// SMS (the design's 短信窗口): conversations on the left, the open one on the right with the
 /// composer under it. The large window while this page is open.
@@ -20,6 +21,7 @@ class _SmsPageState extends State<SmsPage> {
   final _text = TextEditingController();
   String? _address;
   bool _sending = false;
+  String? _account;
   String? _sendProblem;
 
   @override
@@ -61,7 +63,8 @@ class _SmsPageState extends State<SmsPage> {
     final text = _text.text.trim();
     if (to == null || text.isEmpty || _sending) return;
     setState(() => _sending = true);
-    final problem = await widget.services.sms.send(to, text);
+    final sim = widget.services.calls.accounts.where((a) => a.id == _account).firstOrNull;
+    final problem = await widget.services.sms.send(to, text, subscription: sim?.subscription);
     if (!mounted) return;
     setState(() {
       _sending = false;
@@ -166,6 +169,18 @@ class _SmsPageState extends State<SmsPage> {
           CharcoalPadding(
             padding: const CharcoalInset.symmetric(horizontal: CharcoalSpace.md),
             child: CharcoalBanner(message: problem, tone: CharcoalTone.negative),
+          ),
+        if (widget.services.calls.accounts.length > 1)
+          CharcoalPadding(
+            padding: const CharcoalInset.only(left: CharcoalSpace.md, right: CharcoalSpace.md, top: CharcoalSpace.sm),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SimChoice(
+                accounts: widget.services.calls.accounts,
+                value: _account,
+                onChanged: (id) => setState(() => _account = id),
+              ),
+            ),
           ),
         CharcoalPadding(
           padding: const CharcoalInset.all(CharcoalSpace.md),

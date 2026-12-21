@@ -120,8 +120,17 @@ class SmsCenter extends ChangeNotifier {
     }
   }
 
+  bool _disposed = false;
+
+  /// A reply can land after the page or the app let go of this.
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
   @override
   void dispose() {
+    _disposed = true;
     _events.cancel();
     _actions.cancel();
     link.removeListener(_linkChanged);

@@ -46,7 +46,9 @@ class Phone {
           case 'call.status':
             peer.send({'id': frame['id'], 'ok': true, 'calls': [
               {'id': 'c1', 'number': '10086', 'direction': 'out', 'state': 'active', 'since': 1700000000000},
-            ]});
+            ], 'accounts': [{'id': '1', 'label': '中国电信'}, {'id': '3', 'label': '中国移动'}]});
+          case 'call.dial' || 'sms.send':
+            peer.send({'id': frame['id'], 'ok': true});
         }
       });
     });
@@ -212,5 +214,27 @@ void main() {
     expect(sms.threads, isEmpty);
     expect(sms.conversations, isEmpty);
     expect(calls.calls, isEmpty);
+  });
+
+  // covers: desktop.rungic-link-mac/E5
+  test('the SIM chosen on the computer goes with a call and a message', () async {
+    // G100, 2026-12-21: two SIMs, the default for SMS and calls is 中国电信; 10086 is 中国移动's.
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final running = await Phone.start();
+    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.manual)], port: running.port)]);
+    final native = NativeBridge();
+    final sms = SmsCenter(phoneLink, native);
+    final calls = CallCenter(phoneLink, native);
+    addTearDown(sms.dispose);
+    addTearDown(calls.dispose);
+    await phoneLink.start();
+    await until(() => calls.accounts.isNotEmpty);
+    expect([for (final a in calls.accounts) (a.id, a.label)], [('1', '中国电信'), ('3', '中国移动')]);
+
+    await calls.dial('10086', account: '3');
+    expect(await sms.send('10086', 'CXYE', subscription: calls.accounts.last.subscription), isNull);
+    expect(running.received.firstWhere((f) => f['op'] == 'call.dial'), allOf(containsPair('number', '10086'), containsPair('account', '3')));
+    expect(running.received.firstWhere((f) => f['op'] == 'sms.send'),
+           allOf(containsPair('to', '10086'), containsPair('text', 'CXYE'), containsPair('subscription', 3)));
   });
 }

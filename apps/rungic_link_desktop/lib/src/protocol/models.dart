@@ -199,3 +199,19 @@ class DesktopSession {
   final int? height;
   final int? scalePercent;
 }
+
+/// One of the phone's voice SIMs as `call.status` lists them (§5.3 `accounts`).
+class VoiceAccount {
+  const VoiceAccount({required this.id, required this.label});
+
+  factory VoiceAccount.fromJson(Map<String, Object?> json) =>
+      VoiceAccount(id: '${json['id']}', label: json['label'] as String? ?? '${json['id']}');
+
+  final String id;
+  final String label;
+
+  /// The same SIM for `sms.send`. The gateway has no SIM list of its own yet (`device.status` has
+  /// no `sims`, docs/123 实现); Android names a SIM's phone account by its subscription id
+  /// (G100, 2026-12-21: 1 中国电信, 3 中国移动 in both `dumpsys isub` and `dumpsys telecom`).
+  int? get subscription => int.tryParse(id);
+}

@@ -54,7 +54,7 @@ class _HomePageState extends State<HomePage> {
       LinkStatus.online => [
         routeLabel(link.endpoint?.route),
         if (link.endpoint case final e?) e.host,
-        if (device?.battery case final b?) '电量 $b%${device?.charging == true ? '（充电中）' : ''}',
+        if (device?.battery case final b?) '电量 $b%${device?.charging == true ? '（接着电源）' : ''}',
         if (device?.network case final n?) switch (n) { 'wifi' => 'Wi-Fi', 'cellular' => '蜂窝网络', _ => '无网络' },
       ].join(' · '),
       LinkStatus.connecting => '正在连接…',
