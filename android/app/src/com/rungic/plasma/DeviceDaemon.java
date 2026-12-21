@@ -183,6 +183,7 @@ public final class DeviceDaemon {
             // Publish ownership only after binding; a second instance cannot replace a live PID.
             try(FileWriter pid=new FileWriter("pid")) { pid.write(Integer.toString(android.os.Process.myPid())); }
             daemon.network.start();
+            daemon.screen.recoverOnStartup();
             daemon.screen.watch();
             new Thread(()->{
                 for(;;)try { daemon.accept(server.accept()); }

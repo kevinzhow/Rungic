@@ -2558,7 +2558,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 经由接口：`device-backend`
 
 - **E1** android 是单独的能力，配对时不默认勾选（命令行单独问），之后用 `rungic-link allow/deny <电脑> android` 开关；停掉时这台电脑的连接立刻断开。没有它的电脑在 desktop.screens 里看不到 Android，desktop.session 和 rl-rdp 的 Android 都回 not_granted。（单元测试）
-- **E2** 每条 rl-rdp {"screen":"android"} 前网关请设备后端 screen-start（profile lan：长边 1920、60 fps、8 Mb/s；mesh：1600、30 fps、4 Mb/s，只收这两档，不收命令行）；服务端只接受 root 和 uid 1000 的连接（独立网络时经 rungic-own-network 转发同名抽象 socket），一次一位观看者，观看者走了它就退出并恢复屏幕电源。打开即唤醒手机屏幕。（单元测试）
+- **E2** 每条 rl-rdp {"screen":"android"} 前网关请设备后端 screen-start（profile lan：长边 1920、90 fps、8 Mb/s、锁定 90 Hz 刷新率；mesh：1600、30 fps、4 Mb/s；只收这两档，不收命令行；两档均设 operating-rate:int=240,color-standard:int=4）；服务端只接受 root 和 uid 1000 的连接（独立网络时经 rungic-own-network 转发同名抽象 socket），一次一位观看者，观看者走了它就退出并恢复屏幕电源与刷新率，设备后端同时持久化刷新率基线并在停止或开机无活跃会话时兜底恢复，防止异常重启卡在 90 Hz。打开即唤醒手机屏幕。（单元测试）
 - **E3** desktop.screens 给出 Android 的状态 awake / asleep / locked / unavailable，亮灭屏和锁屏变化经设备后端的 display 主题推送 screens.state。电脑上：休眠时不显示旧画面，显示“Android 已休眠”和“唤醒并查看”；有 PIN 的锁屏照实显示，顶上一条“Android 已锁定”，“输入密码”沿用 Linux 桌面的逐键 PIN 输入（不存、不记日志）。（单元测试；只能在手机上看：画面、注入、亮灭屏与锁屏广播只在手机上有；离线只测网关一侧（替身设备后端）和补丁后的服务端参数。）
 
 注意：

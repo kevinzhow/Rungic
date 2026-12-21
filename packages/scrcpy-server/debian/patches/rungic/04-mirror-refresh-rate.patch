@@ -11,6 +11,7 @@ setsid CleanUp watchdog process on exit, SIGTERM, or SIGKILL.
 Forwarded: no
 Last-Update: 2026-12-21
 X-Rungic-Status: Pending; latency optimization for Moto G100 (90 Hz mirroring)
+X-Rungic-Tests: L1:tools/tests/test_android_screen_opt.py; L4:G100 2026-12-21 (90 Hz lock and restore on exit, SIGTERM, and SIGKILL)
 X-Rungic-Docs: docs/124-android-screen.md
 ---
 --- a/src/main/java/com/genymobile/scrcpy/CleanUp.java
