@@ -1386,3 +1386,49 @@ def test_the_mesh_helper_is_installed_off_by_default(monkeypatch):
     assert 'rungic-plasma-bridges' in package['depends'], 'mesh.py reads the port through rungic-own-network'
     monkeypatch.setattr(mesh.own_network(), 'LINK_USER', 4000000)       # no such user: the default
     assert mesh.configured_port() == protocol.PORT
+
+
+# covers: desktop.rungic-link-android/E2
+def test_the_android_host_opens_control_only_after_scrcpys_first_byte(monkeypatch):
+    """docs/124: through a relay a connect succeeds before scrcpy accepts it, so the control socket is
+    opened only once the video socket has read scrcpy's first byte; a relay with nobody behind it
+    (closed at once) is retried."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader('rungic_android_host_handshake',
+                                                  str(ROOT / 'agent/workspace/rungic-android-host'))
+    host = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(host)
+    name = f'rungic-test-scrcpy-{os.getpid()}-{time.monotonic_ns()}'
+    monkeypatch.setattr(host, 'SOCKET', name)
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind('\0' + name)
+    server.listen(4)
+    events = []
+
+    def scrcpy():
+        dead, _ = server.accept()   # a relay with nobody behind it yet
+        dead.close()
+        video, _ = server.accept()
+        events.append('video')
+        time.sleep(0.2)             # scrcpy writes its byte a while after the relayed connect
+        events.append('byte')
+        video.sendall(b'\0')
+        control, _ = server.accept()
+        events.append('control')
+        video.sendall(b'h264' + struct.pack('>III', 0x80000000, 864, 1920))
+        time.sleep(0.5)
+        video.close()
+        control.close()
+
+    thread = threading.Thread(target=scrcpy, daemon=True)
+    thread.start()
+    try:
+        session = host.Scrcpy(wait=3)
+        assert (session.width, session.height) == (864, 1920)
+        assert events == ['video', 'byte', 'control']
+        session.video.close()
+        session.control.close()
+    finally:
+        thread.join(2)
+        server.close()

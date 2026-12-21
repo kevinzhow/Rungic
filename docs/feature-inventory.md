@@ -2564,6 +2564,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 注意：
 - 过渡做法：Android 屏的 Host 是 rungic-android-host，把已安装的 RemoteSurface Host 可执行文件去掉 PIE 标志后当库加载、用它的 rsh_server_* 接口；RemoteSurface 的 scrcpy 屏后端合并并发布后换掉。 [docs/124-android-screen.md](../docs/124-android-screen.md)
 - rungic-own-network 的转发表在它启动时固定：新加的 scrcpy_72756e67 要等它下次启动（重启 Linux，或重启它）才有。 [docs/124-android-screen.md](../docs/124-android-screen.md) [docs/116-own-network.md](../docs/116-own-network.md)
+- 经转发连 scrcpy 时 connect 在服务端 accept 之前就成功，两条连接的先后不保证；要先在视频 socket 上读到服务端的第一个字节（send_dummy_byte=true）再连控制 socket，否则控制连接可能被当成视频连接，服务端几秒后「Video socket send timeout」退出（2026-12-21 G100 上实际发生）。 [docs/124-android-screen.md](../docs/124-android-screen.md)
 
 文档：[docs/124-android-screen.md](../docs/124-android-screen.md)、[docs/research/android-screen-share-probe.md](../docs/research/android-screen-share-probe.md)
 

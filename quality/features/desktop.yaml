@@ -1060,6 +1060,8 @@ features:
         docs: [docs/124-android-screen.md]
       - text: rungic-own-network 的转发表在它启动时固定：新加的 scrcpy_72756e67 要等它下次启动（重启 Linux，或重启它）才有。
         docs: [docs/124-android-screen.md, docs/116-own-network.md]
+      - text: 经转发连 scrcpy 时 connect 在服务端 accept 之前就成功，两条连接的先后不保证；要先在视频 socket 上读到服务端的第一个字节（send_dummy_byte=true）再连控制 socket，否则控制连接可能被当成视频连接，服务端几秒后「Video socket send timeout」退出（2026-12-21 G100 上实际发生）。
+        docs: [docs/124-android-screen.md]
     code:
       - android/app/src/com/rungic/plasma/AndroidScreen.java
       - packages/scrcpy-server/

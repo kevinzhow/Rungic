@@ -120,13 +120,18 @@ class Scrcpy:
     order), then the codec id and the session packet with the picture's size. The server listens on
     the abstract socket SOCKET (Android's device backend starts it, `screen-start`; with Linux's own
     network rungic-own-network relays the name). A relay with nobody behind it closes at once: retried
-    until `wait` seconds have passed."""
+    until `wait` seconds have passed. A relayed connect succeeds before scrcpy has accepted it, and the
+    relay joins each connection to Android on its own thread: the control socket could reach scrcpy
+    first and be taken for the video one. So the control socket is opened only after the video one
+    has read scrcpy's first byte (send_dummy_byte, written as it accepts the video socket)."""
 
     def __init__(self, wait=5.0):
         deadline = time.monotonic() + wait
         while True:
             try:
                 self.video, self.control = self.connect(), None
+                if exactly(self.video, 1) != b'\0':
+                    raise OSError('scrcpy did not send its first byte')
                 self.control = self.connect()
                 if exactly(self.video, 4) != b'h264':
                     raise OSError('scrcpy did not offer H.264')

@@ -48,7 +48,7 @@ final class AndroidScreen {
         if(!version.matches("[0-9.]+"))throw new IllegalStateException("Bad screen server version");
         return version+" scid="+String.format("%08x",SCID)+" log_level=info tunnel_forward=true peer_uids=0:1000"
                 +" audio=false control=true video_codec=h264 max_size="+size+" max_fps="+fps+" video_bit_rate="+rate
-                +" send_dummy_byte=false send_device_meta=false cleanup=true power_on=true stay_awake=false";
+                +" send_dummy_byte=true send_device_meta=false cleanup=true power_on=true stay_awake=false";
     }
 
     /** A server listening for the next viewer: the one already waiting, else a new one (an older one

@@ -40,7 +40,7 @@ scrcpy 服务端（Shell 身份，APK 里的另一个 dex）◄─────�
   - `display-wake`：点亮屏幕；不需验证的锁屏收起，有 PIN 的弹出输入界面；前台应用不变，不注入输入。
   - `watch` 新主题 `display`：亮屏、灭屏、解锁的广播和 `KeyguardManager` 的锁定回调（Android 13+）。
 - **服务端的参数**：`tunnel_forward=true peer_uids=0:1000 audio=false control=true video_codec=h264 cleanup=true
-  power_on=true stay_awake=false`。`cleanup` 让它在退出（含被杀）时恢复屏幕电源等设置；`power_on` 让观看者连上时点亮屏幕
+  power_on=true stay_awake=false send_dummy_byte=true`。`cleanup` 让它在退出（含被杀）时恢复屏幕电源等设置；`power_on` 让观看者连上时点亮屏幕
   （「打开即唤醒」，方案 D6）；不改「充电时保持亮屏」。
 - **独立网络**（docs/116）：Linux 与安卓的网络命名空间不同，抽象 socket 不相通；`rungic-own-network` 的 `RELAYED`
   加上 `scrcpy_72756e67`，与设备后端、剪贴板同法。转发表在它启动时固定。这一项是过渡：Rungic 任务 #112 改走
@@ -48,7 +48,9 @@ scrcpy 服务端（Shell 身份，APK 里的另一个 dex）◄─────�
 - **Android 屏的 Host**（过渡，`agent/workspace/rungic-android-host` + `rungic-android-host.service`，用户服务，
   网关在第一次 `desktop.session {screen:"android"}` 时启动）：把已安装的 RemoteSurface Host 1.4.3 可执行文件复制一份、
   去掉 PIE 标志后当库加载，用它的 `rsh_server_*` 在 127.0.0.1:3391 提供 RDP；每位观看者连上时连服务端的 socket
-  （5 秒内重试），H.264 原样交给 `rsh_server_submit`（关键帧前补 SPS/PPS），RDP 输入翻成 scrcpy 控制消息：
+  （5 秒内重试；先连视频 socket、读到服务端接受它时写的那个字节，再连控制 socket：经转发时 connect 在服务端
+  accept 之前就成功，两条连接又各自由转发线程接到安卓侧，不等这个字节，控制连接可能先到、被当成视频连接，
+  服务端写视频写到没人读的控制连接上，几秒后「Video socket send timeout」退出），H.264 原样交给 `rsh_server_submit`（关键帧前补 SPS/PPS），RDP 输入翻成 scrcpy 控制消息：
   左键 = 手指，右键 = 返回，中键 = 主屏幕，滚轮 = 滚动，扫描码 → KeyEvent，Unicode → 文字注入；F1 主屏幕、F2 返回、
   F3 最近任务、Esc 返回。账号、密码和证书与 rungic-remote 的 Host 相同。RemoteSurface 的「scrcpy 屏」后端发布后换掉它。
 
