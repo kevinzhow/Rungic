@@ -61,7 +61,7 @@
   - 源 `/etc/apt/sources.list.d/rungic-dev.sources`；
   - pin 文件 `/etc/apt/preferences.d/rungic-dev`：只列开发元包和被覆盖的包，优先级 1002，高于发布的 1001。apt 和 Discover 因此把开发版本当作候选，不会提示“更新”；其余包仍由发布的 pin 管。
 - **安装**：沿用发布的 `apt_install`：在 transient unit 里按精确版本安装。
-  - 重启规则与发布部署相同：变化的系统服务、桌面用户的相关服务，需要时重启会话。
+  - 重启规则与发布部署相同：变化的系统服务、桌面用户的相关服务，需要时重启会话。会话重启后，正在运行的 `rungic-remote.service`（RemoteSurface Host）也重启，接到新的 KWin 上（docs/61）。
   - 不做 rootfs 快照：撤销是包级的。快照回滚在 2026-09-27 损坏过一次镜像。
   - 发布快照未 commit 时也能部署开发覆盖。但之后如果执行 `rollback --snapshot`，开发覆盖会一起丢掉。
 - **验证**：

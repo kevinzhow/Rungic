@@ -361,6 +361,8 @@ def restarts(info, before, after, restart, record):
     if hit:
         ok, text = rungic_release.restart_session()
         record.step('restart', ok=ok, output=text[-500:])
+        if ok:
+            record.step('session-followers', output=rungic_release.restart_session_followers())
     else:
         # The release's list, and the working tree's over it: an overlay is built from the working
         # tree, whose packages may have restarts the release does not know yet (polkit-kde-agent-1).

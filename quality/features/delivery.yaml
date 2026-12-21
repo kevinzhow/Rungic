@@ -275,7 +275,7 @@ features:
       - id: E4
         text: 发布记录的 Android 侧源文件在构建发布之后被改动时，部署在建快照之前就中止。
       - id: E5
-        text: 部署后改动自动生效：变化的系统服务（service_restart）、正在运行的桌面用户服务（user_restart，plasmashell 最后）按规则重启，需要时重启整个会话。没在运行的单元不启动。
+        text: 部署后改动自动生效：变化的系统服务（service_restart）、正在运行的桌面用户服务（user_restart，plasmashell 最后）按规则重启，需要时重启整个会话，会话重启后正在运行的 RemoteSurface Host（rungic-remote）随之重启，远程桌面不必手动恢复。没在运行的单元不启动。
         evidence:
           - {doc: docs/97-local-development-deploy.md, date: 2026-09-30, note: "按 user_restart 重启了 rungic-voice-agent、语音浮层和 plasmashell"}
       - id: E6
