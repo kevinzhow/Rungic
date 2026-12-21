@@ -113,6 +113,7 @@ class _CallsPageState extends State<CallsPage> {
   List<Widget> _call(Call call) {
     final calls = widget.services.calls;
     final here = calls.audio?.callId == call.id;
+    final waiting = calls.waitingForAudio(call.id);
     return [
       CharcoalCard(
         child: Column(
@@ -136,12 +137,14 @@ class _CallsPageState extends State<CallsPage> {
               const CharcoalGap(CharcoalSpace.sm),
               CharcoalSwitchField(
                 label: '声音在这台电脑上',
-                hint: !here
+                hint: waiting
+                    ? '接通后声音转到这台电脑上'
+                    : !here
                     ? '声音在手机上'
                     : widget.services.native.callAudio.microphone
                         ? '回声消除已打开'
                         : '这台电脑没有可用的麦克风：你听得到对方，对方听不到你',
-                value: here,
+                value: here || waiting,
                 onChanged: (on) => on ? calls.takeOver(call.id) : calls.release(),
               ),
               const CharcoalGap(CharcoalSpace.sm),

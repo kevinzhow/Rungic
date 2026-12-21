@@ -31,6 +31,13 @@ class CallCenter extends ChangeNotifier {
   CallAudio? audio;
   LinkError? error;
 
+  /// Calls whose sound comes here once they connect: the phone takes the sound off a call only
+  /// while it is the one active call (CallDaemon: `requires-single-active-call`).
+  final _wanted = <String>{};
+
+  /// Whether [callId]'s sound comes here once it connects.
+  bool waitingForAudio(String callId) => _wanted.contains(callId);
+
   bool get granted => link.grants.contains('calls');
 
   List<Call> get live => calls.where((c) => c.live).toList();
@@ -48,7 +55,7 @@ class CallCenter extends ChangeNotifier {
     }
   }
 
-  /// Dialled here, so talked here: the sound comes to this computer once the call exists.
+  /// Dialled here, so talked here: the sound comes to this computer once the call connects.
   /// [account]: one of [accounts], or the phone's default SIM.
   Future<void> dial(String number, {String? account}) => _run(() async {
     final reply = await link.request('call.dial', {'number': number, 'account': ?account});
@@ -66,10 +73,16 @@ class CallCenter extends ChangeNotifier {
 
   Future<void> key(Call call, String digit) => _run(() => link.request('call.dtmf', {'call': call.id, 'digit': digit}));
 
-  /// §6: the call's sound on this computer; [release] gives it back to the phone.
+  /// §6: the call's sound on this computer, now if the call is connected, else once it connects;
+  /// [release] gives it back to the phone.
   Future<void> takeOver(String callId) async {
     if (audio?.callId == callId) return;
     await release();
+    if (calls.where((c) => c.id == callId).firstOrNull?.state != CallState.active) {
+      _wanted.add(callId);
+      notifyListeners();
+      return;
+    }
     try {
       final started = audio = await CallAudio.start(link.openStream, native.callAudio, callId);
       unawaited(started.done.whenComplete(() {
@@ -87,6 +100,7 @@ class CallCenter extends ChangeNotifier {
   }
 
   Future<void> release() async {
+    _wanted.clear();
     final current = audio;
     audio = null;
     await current?.stop();
@@ -118,6 +132,10 @@ class CallCenter extends ChangeNotifier {
       }
     }
     if (audio case final current? when !next.any((c) => c.id == current.callId && c.live)) unawaited(release());
+    _wanted.removeWhere((id) => !next.any((c) => c.id == id && c.live));
+    for (final call in next) {
+      if (call.state == CallState.active && _wanted.remove(call.id)) unawaited(takeOver(call.id));
+    }
     notifyListeners();
   }
 

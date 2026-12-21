@@ -2,6 +2,7 @@
 // reports, reconnecting, following the LAN, forgetting.
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,8 +11,11 @@ import 'package:rungic_link_desktop/src/app/sms_center.dart';
 import 'package:rungic_link_desktop/src/platform/native.dart';
 import 'package:rungic_link_desktop/src/protocol/connection.dart';
 import 'package:rungic_link_desktop/src/protocol/identity.dart';
+import 'package:rungic_link_desktop/src/protocol/models.dart';
 import 'package:rungic_link_desktop/src/protocol/phone_link.dart';
 import 'package:rungic_link_desktop/src/protocol/store.dart';
+import 'package:rungic_link_desktop/src/protocol/streams.dart';
+import 'package:rungic_link_desktop/src/protocol/wire.dart';
 
 import 'support/fake_gateway.dart';
 
@@ -23,9 +27,16 @@ final computer = LinkIdentity.generate();
 class Phone {
   Phone._(this.server);
 
-  static Future<Phone> start({LinkIdentity? identity, int? reportedPort}) async {
+  static Future<Phone> start({LinkIdentity? identity, int? reportedPort, Map<String, Object?>? dialed}) async {
     late Phone running;
     final server = await FakeGateway.start(identity ?? phone, trusted: [computer], onConnection: (peer) async {
+      if (peer.alpn == Alpn.audio) {
+        final header = (await peer.next())!;
+        running.audio.add(header);
+        peer.raw = (_) {};
+        peer.socket.add(encodeFrame({'ok': true, ...audioFormat}));
+        return;
+      }
       running.connections++;
       peer.send({'event': 'hello', 'v': 1, 'name': 'G100', 'port': reportedPort ?? running.port,
                  'grants': ['sms', 'calls', 'desktop'], 'device': {'battery': 76, 'network': 'wifi'}});
@@ -44,9 +55,10 @@ class Phone {
               {'id': 7, 'address': '10086', 'text': '您的验证码是 4821', 'date': 1700000000000, 'box': 'inbox', 'read': false},
             ]});
           case 'call.status':
-            peer.send({'id': frame['id'], 'ok': true, 'calls': [
-              {'id': 'c1', 'number': '10086', 'direction': 'out', 'state': 'active', 'since': 1700000000000},
-            ], 'accounts': [{'id': '1', 'label': '中国电信'}, {'id': '3', 'label': '中国移动'}]});
+            peer.send({'id': frame['id'], 'ok': true, 'calls': running.calls,
+                       'accounts': [{'id': '1', 'label': '中国电信'}, {'id': '3', 'label': '中国移动'}]});
+          case 'call.dial' when dialed != null:
+            peer.send({'id': frame['id'], 'ok': true, 'call': dialed});
           case 'call.dial' || 'sms.send':
             peer.send({'id': frame['id'], 'ok': true});
         }
@@ -60,6 +72,12 @@ class Phone {
   final FakeGateway server;
   final received = <Map<String, Object?>>[];
   int connections = 0;
+  List<Map<String, Object?>> calls = [
+    {'id': 'c1', 'number': '10086', 'direction': 'out', 'state': 'active', 'since': 1700000000000},
+  ];
+
+  /// The headers of the call-audio streams the computer opened (§6).
+  final audio = <Map<String, Object?>>[];
 
   int get port => server.port;
 
@@ -237,4 +255,76 @@ void main() {
     expect(running.received.firstWhere((f) => f['op'] == 'sms.send'),
            allOf(containsPair('to', '10086'), containsPair('text', 'CXYE'), containsPair('subscription', 3)));
   });
+
+  // covers: desktop.rungic-link-mac/E4
+  test('a call dialled here takes its sound once it connects, not while it dials', () async {
+    // Mac mini, 2026-12-21: dialling showed "busy: requires-single-active-call". The phone hands a
+    // call's sound over only while it is the one active call; the computer asked while it dialled.
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final dialing = {'id': 'c2', 'number': '10086', 'direction': 'out', 'state': 'dialing', 'since': 1700000000000};
+    final running = await Phone.start(dialed: dialing);
+    running.calls = [];
+    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.manual)], port: running.port)]);
+    final calls = CallCenter(phoneLink, _SilentNative());
+    addTearDown(calls.dispose);
+    await phoneLink.start();
+    await until(() => phoneLink.status == LinkStatus.online);
+
+    running.calls = [dialing];
+    await calls.dial('10086');
+    expect(calls.error, isNull);
+    expect(calls.waitingForAudio('c2'), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(running.audio, isEmpty);
+
+    running.calls = [{...dialing, 'state': 'active'}];
+    running.push({'event': 'call.state', 'calls': running.calls});
+    await until(() => running.audio.isNotEmpty);
+    expect(running.audio.single['call'], 'c2');
+    expect(calls.waitingForAudio('c2'), isFalse);
+  });
+
+  // covers: desktop.rungic-link-mac/E4
+  test('switching the sound off before the call connects keeps it on the phone', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final dialing = {'id': 'c2', 'number': '10086', 'direction': 'out', 'state': 'dialing', 'since': 1700000000000};
+    final running = await Phone.start(dialed: dialing);
+    running.calls = [dialing];
+    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.manual)], port: running.port)]);
+    final calls = CallCenter(phoneLink, _SilentNative());
+    addTearDown(calls.dispose);
+    await phoneLink.start();
+    await until(() => calls.calls.isNotEmpty);
+
+    await calls.dial('10086');
+    await calls.release();
+    expect(calls.waitingForAudio('c2'), isFalse);
+    running.calls = [{...dialing, 'state': 'active'}];
+    running.push({'event': 'call.state', 'calls': running.calls});
+    await until(() => calls.calls.single.state == CallState.active);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(running.audio, isEmpty);
+  });
+}
+
+/// The native bridge with a call-audio device that plays nothing and records silence.
+class _SilentNative extends NativeBridge {
+  @override
+  final CallAudioDevice callAudio = _SilentDevice();
+}
+
+class _SilentDevice implements CallAudioDevice {
+  final _microphone = StreamController<Uint8List>();
+
+  @override
+  bool get microphone => true;
+
+  @override
+  Stream<Uint8List> start() => _microphone.stream;
+
+  @override
+  void play(Uint8List pcm) {}
+
+  @override
+  Future<void> stop() async {}
 }
