@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import socket
 import ssl
 import struct
@@ -31,6 +32,7 @@ from dataclasses import dataclass, field
 
 from . import pairing
 from .backends import CallBackend, DesktopBackend, DeviceBackend, SmsBackend, number as sms_number
+from .discovery import Advertiser
 from .events import CallPoller, DevicePoller, SmsPoller
 from .identity import PeerStore, Paths, cert_id, ensure_identity, private_dir
 from .protocol import (ALPN_AUDIO, ALPN_CTL, ALPN_PAIR, ALPN_RDP, ALPNS, AUDIO_FORMAT, MAX_LINE, PORT,
@@ -83,7 +85,7 @@ class Writer:
 class Gateway:
     def __init__(self, paths=None, backends=None, *, name=None, host=None, port=PORT, rdp=RDP_TARGET,
                  sources=None, pair_timeout=pairing.TIMEOUT_S, ping_after=30.0, dead_after=90.0,
-                 handshake_timeout=15.0, control=True):
+                 handshake_timeout=15.0, control=True, advertiser=None):
         self.paths = paths or Paths.from_env()
         self.backends = backends or Backends()
         self.identity = ensure_identity(self.paths.identity)
@@ -101,6 +103,7 @@ class Gateway:
         self.sources = sources if sources is not None else [
             SmsPoller(self.backends.sms), CallPoller(self.backends.calls), DevicePoller(self.backends.device)]
         self.source_tasks = []
+        self.advertiser = advertiser or Advertiser()          # NSD through the app (§2, discovery.py)
         self._context = self._trust = None
         self.server = self.control_server = None
 
@@ -125,8 +128,10 @@ class Gateway:
         if self.with_control:
             await self.start_control()
         log.info('listening on %s:%d as %s (%s)', self.host, self.port, self.name, self.identity.id[:16])
+        self.advertiser.start(self.name, self.port, self.phone_id, self.host)
 
     async def close(self):
+        await self.advertiser.stop()
         for task in self.source_tasks:
             task.cancel()
         for server in (self.server, self.control_server):
@@ -654,14 +659,25 @@ def settings(paths):
         return {}
 
 
+def config_port(config):
+    """config.json's `port`: an integer from 1024 to 65535, 47390 when it is not set (ValueError when
+    it is something else). The forwarders read the same setting as root and keep this rule:
+    rungic-own-network's link_port (pasta, from the local network) and mesh.py's (SwiftWire)."""
+    port = config.get('port', PORT)
+    if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
+        raise ValueError('config.json: port must be an integer from 1024 to 65535')
+    return port
+
+
 def from_settings(paths, name=None, host=None, port=None, **kwargs):
     """A Gateway configured by ~/.config/rungic-link/config.json (name, listen, port: default 47390),
-    command-line values first. It listens on container addresses only (default_listen): a mesh
-    (SwiftWire) reaches it through forwarding into the container, never by binding its address."""
+    command-line values first (`--port 0`: any free port, for tests). It listens on container
+    addresses only (default_listen): a mesh (SwiftWire) reaches it through forwarding into the
+    container, never by binding its address."""
     config = settings(paths)
-    port = port if port is not None else config.get('port', PORT)
+    port = port if port is not None else config_port(config)
     if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
-        raise ValueError(f'{paths.settings}: port must be an integer from 0 to 65535')
+        raise ValueError('port must be an integer from 0 to 65535')
     return Gateway(paths, name=name or config.get('name'), host=host or config.get('listen'), port=port, **kwargs)
 
 
@@ -669,8 +685,12 @@ async def serve_forever(paths=None, name=None, host=None, port=None):
     paths = paths or Paths.from_env()
     gateway = from_settings(paths, name, host, port)
     await gateway.start()
+    stopping = asyncio.Event()
+    # systemd stops the service with SIGTERM, whose default action ends Python at once: the close below
+    # would never run and Android would keep advertising a gateway that is gone (seen on the G100).
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stopping.set)
     try:
-        await asyncio.Event().wait()
+        await stopping.wait()
     finally:
         await gateway.close()
 

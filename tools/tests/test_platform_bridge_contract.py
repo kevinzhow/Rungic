@@ -38,7 +38,11 @@ def test_the_contract_is_its_own_example():
     assert len(names) == len(set(names))
     for q in contract['queries']:
         assert contracts.validate(q['reply'], q['reply']) == []
-        assert q['request'] == {'op': q['name']}, 'read-only queries carry no other fields'
+        assert all(contracts.validate(q['reply'], example) == [] for example in q.get('examples', ()))
+        if q['read_only']:
+            assert q['request'] == {'op': q['name']}, 'read-only queries carry no other fields'
+        else:   # nsd-register, nsd-unregister: the provider check never sends them
+            assert q['request']['op'] == q['name'] and q['match'] == ['op']
 
 
 # covers: delivery.system-tests/E2

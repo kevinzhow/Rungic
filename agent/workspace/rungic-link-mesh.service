@@ -1,0 +1,13 @@
+[Unit]
+Description=Rungic Link: SwiftWire mesh inbound for the phone gateway (docs/123 §3)
+# Off by default (not in the package's units): `systemctl enable --now rungic-link-mesh.service`.
+# Root: it reads other users' /proc entries and enters swiftwire-agent's network namespace; the relay
+# it starts there drops to nobody once it listens.
+
+[Service]
+ExecStart=/usr/libexec/rungic-link-mesh run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

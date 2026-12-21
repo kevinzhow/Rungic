@@ -1,6 +1,6 @@
 {
   "interface": "platform-bridge",
-  "comment": "This contract defines read-only platform queries and the reply fields that Linux consumers require. See `quality/interfaces.yaml`.\n\nReplies must include every key from the example. Each value must have the example's type. An example value of null permits any value, including null. For `display-get`, `refreshPolicy` 0 means automatic. Other values specify a fixed rate in Hz.\n\nThe transport uses a Unix stream socket. Each direction sends one JSON object per line. Each connection carries one request. Errors use {\"error\": string}. The socket is `$RUNGIC_PLATFORM_SOCKET`. Its default container path is `/mnt/android-wayland/platform.sock`.\n\nThis contract contains only read-only queries. The phone's provider check sends queries with `read_only` set to true.\n\n`tools/tests/test_platform_bridge_contract.py` checks consumers against the substitute in `tools/contracts.py`. Acceptance scenario `contract.platform-bridge` checks the Rungic app on the phone.",
+  "comment": "This contract defines read-only platform queries and the reply fields that Linux consumers require. See `quality/interfaces.yaml`.\n\nReplies must include every key from the example. Each value must have the example's type. An example value of null permits any value, including null. For `display-get`, `refreshPolicy` 0 means automatic. Other values specify a fixed rate in Hz.\n\nThe transport uses a Unix stream socket. Each direction sends one JSON object per line. Each connection carries one request. Errors use {\"error\": string}. The socket is `$RUNGIC_PLATFORM_SOCKET`. Its default container path is `/mnt/android-wayland/platform.sock`.\n\nThe phone's provider check sends only the queries with `read_only` set to true. `nsd-register` and `nsd-unregister` change state (a DNS-SD registration on the local network), so the provider check never sends them. Rungic Link's gateway (`agent/workspace/rungic_link/discovery.py`, docs/123 §2) registers `_rungic-link._tcp` with them through `rungic_platform_transport`; `AndroidNsdBridge` accepts only that type, holds one registration per type while the app runs, answers an unchanged repeat from what it holds (state `registering`, `registered` or `failed` with NsdManager's `code`) and replaces anything else. Its consumer checks are in `tools/tests/test_rungic_link.py`.\n\n`tools/tests/test_platform_bridge_contract.py` checks consumers against the substitute in `tools/contracts.py`. Acceptance scenario `contract.platform-bridge` checks the Rungic app on the phone.",
   "queries": [
     {
       "name": "status",
@@ -165,6 +165,30 @@
         ]
       },
       "read_only": true
+    },
+    {
+      "name": "nsd-register",
+      "request": {
+        "op": "nsd-register",
+        "type": "_rungic-link._tcp",
+        "name": "G100",
+        "port": 47390,
+        "txt": {"v": "1", "id": "0123456789abcdef", "name": "G100"}
+      },
+      "match": ["op"],
+      "reply": {"ok": true, "type": "_rungic-link._tcp", "state": "registering", "name": "G100", "port": 47390},
+      "examples": [
+        {"ok": true, "type": "_rungic-link._tcp", "state": "registered", "name": "G100 (2)", "port": 47390},
+        {"ok": true, "type": "_rungic-link._tcp", "state": "failed", "name": "G100", "port": 47390, "code": 0}
+      ],
+      "read_only": false
+    },
+    {
+      "name": "nsd-unregister",
+      "request": {"op": "nsd-unregister", "type": "_rungic-link._tcp"},
+      "match": ["op"],
+      "reply": {"ok": true, "type": "_rungic-link._tcp", "state": "unregistered"},
+      "read_only": false
     }
   ]
 }

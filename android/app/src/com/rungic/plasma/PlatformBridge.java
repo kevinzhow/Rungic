@@ -42,9 +42,11 @@ final class PlatformBridge implements Closeable {
     private final MediaLink capture;
     private final OcrBridge ocr;
     private final AndroidDeviceBridge device=new AndroidDeviceBridge();
+    /** Rungic Link's discovery (docs/123 §2): DNS-SD registrations that Linux asks for. */
+    private final AndroidNsdBridge nsd;
     private final java.util.concurrent.ExecutorService deviceClients=new java.util.concurrent.ThreadPoolExecutor(0,8,30,TimeUnit.SECONDS,
         new java.util.concurrent.SynchronousQueue<Runnable>(),new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
-    PlatformBridge(Activity activity,MediaLink capture) { this.activity=activity;this.capture=capture;path=new File(activity.getFilesDir(),"tmp/platform.sock");ocr=new OcrBridge(activity); }
+    PlatformBridge(Activity activity,MediaLink capture) { this.activity=activity;this.capture=capture;path=new File(activity.getFilesDir(),"tmp/platform.sock");ocr=new OcrBridge(activity);nsd=new AndroidNsdBridge(activity); }
     void start() throws IOException {
         if(running)return;
         path.delete();
@@ -77,6 +79,12 @@ final class PlatformBridge implements Closeable {
                     }
                     if(request.optString("op").startsWith("clipboard-")) {
                         JSONObject result=AndroidClipboardBridge.request(request,3000);
+                        client.getOutputStream().write((result.toString()+"\n").getBytes(StandardCharsets.UTF_8));
+                        continue;
+                    }
+                    if(AndroidNsdBridge.handles(request.optString("op"))) {
+                        // Quick and thread-safe (NsdManager answers later, on its own thread).
+                        JSONObject result=nsd.request(request);
                         client.getOutputStream().write((result.toString()+"\n").getBytes(StandardCharsets.UTF_8));
                         continue;
                     }
@@ -284,6 +292,6 @@ final class PlatformBridge implements Closeable {
         // A queued "boost off" still needs the root session.
         boostWorker.shutdown();
         try { boostWorker.awaitTermination(3,TimeUnit.SECONDS); } catch(InterruptedException ignored) {}
-        clipboard.close();device.close();deviceClients.shutdownNow();if(server!=null)server.close();if(bound!=null)bound.close();path.delete();
+        nsd.close();clipboard.close();device.close();deviceClients.shutdownNow();if(server!=null)server.close();if(bound!=null)bound.close();path.delete();
     }
 }

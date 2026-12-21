@@ -12,6 +12,7 @@ Each raises protocol.LinkError with §5's codes. Blocking calls: the gateway run
 import hashlib
 import importlib
 import json
+import logging
 import re
 import ssl
 import subprocess
@@ -25,6 +26,7 @@ from .identity import now_ms
 from .protocol import AUDIO_FORMAT, LinkError
 
 REPO = Path(__file__).resolve().parents[3]
+log = logging.getLogger('rungic-link')
 
 
 def load_module(name, candidates):
@@ -373,6 +375,7 @@ class CallBackend:
 
 # ---- remote desktop -------------------------------------------------------------------------------
 SCREENS = [{'id': 'desktop', 'name': '我的桌面'}]
+GEOMETRY = ('width', 'height', 'scalePercent')
 
 
 def certificate_sha256(path):
@@ -412,4 +415,24 @@ class DesktopBackend:
             out = {'username': data['username'], 'password': data['password'], 'certSha256': certificate_sha256(cert)}
         except (OSError, ValueError, KeyError) as e:
             raise LinkError('unavailable', f'rungic-remote configuration: {e.__class__.__name__}') from None
+        out.update(self.geometry())
         return out
+
+    def geometry(self):
+        """The phone desktop's width, height and scalePercent as `rungic-remote geometry` reads them
+        now: a viewer asking for another size or scale resizes the phone's own output (Host 1.4.3).
+        Unknown: left out, and why is logged; the session still goes ahead."""
+        try:
+            done = self.run([self.command, 'geometry'], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning('desktop.session without the phone geometry: rungic-remote %s', e.__class__.__name__)
+            return {}
+        try:
+            found = json.loads(done.stdout) if done.returncode == 0 else None
+        except ValueError:
+            found = None
+        if not isinstance(found, dict) or any(type(found.get(k)) is not int or found[k] <= 0 for k in GEOMETRY):
+            why = (done.stderr or '').strip() or (done.stdout or '').strip() or f'exit {done.returncode}'
+            log.warning('desktop.session without the phone geometry: %s', why[-300:])
+            return {}
+        return {k: found[k] for k in GEOMETRY}

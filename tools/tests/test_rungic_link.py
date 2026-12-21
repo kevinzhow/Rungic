@@ -9,9 +9,12 @@ import base64
 import hashlib
 import json
 import os
+import signal
 import socket
 import ssl
 import stat
+import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -24,7 +27,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'agent/workspace'))
 import contracts  # noqa: E402
-from rungic_link import backends, cli, events, pairing, protocol  # noqa: E402
+from rungic_link import backends, cli, discovery, events, mesh, pairing, protocol  # noqa: E402
+from rungic_link import gateway as gateway_module  # noqa: E402
 from rungic_link.client import Client, LinkFailure  # noqa: E402
 from rungic_link.gateway import Backends, Gateway, default_listen, from_settings  # noqa: E402
 from rungic_link.identity import Paths, PeerStore, cert_id, ensure_identity  # noqa: E402
@@ -255,19 +259,50 @@ def test_the_desktop_session_starts_the_host_once_and_reads_its_credentials(tmp_
     ran = []
 
     class Done:
-        def __init__(self, code):
-            self.returncode, self.stdout, self.stderr = code, '{"password": "secret-pw"}', ''
+        def __init__(self, code, stdout='{"password": "secret-pw"}', stderr=''):
+            self.returncode, self.stdout, self.stderr = code, stdout, stderr
 
     def run(argv, **kwargs):
         ran.append(argv)
+        if argv == ['rungic-remote', 'geometry']:
+            return geometry
         return Done(3 if argv[0] == 'systemctl' else 0)
+    geometry = Done(0, '{"width": 1080, "height": 2400, "scalePercent": 300}\n')
     desktop = backends.DesktopBackend(config=config, run=run)
     session = desktop.session()
-    assert session == {'username': 'rungic', 'password': 'secret-pw', 'certSha256': hashlib.sha256(der).hexdigest()}
-    assert ran[-1] == ['rungic-remote', 'on']
+    # The phone's own geometry, read after `on`: a viewer asking for any other size or scale makes
+    # the Host resize the phone's real output (Host 1.4.3, G100 2026-12-21).
+    assert session == {'username': 'rungic', 'password': 'secret-pw', 'certSha256': hashlib.sha256(der).hexdigest(),
+                       'width': 1080, 'height': 2400, 'scalePercent': 300}
+    assert ran[-2:] == [['rungic-remote', 'on'], ['rungic-remote', 'geometry']]
     with pytest.raises(protocol.LinkError) as caught:
         desktop.session('ws-1')
     assert caught.value.code == 'not_found'
+
+
+# covers: desktop.rungic-link/E6
+@pytest.mark.parametrize('code, stdout, stderr, why', [
+    (1, '', '{"error": "kscreen-doctor has no output WL-0"}', 'kscreen-doctor has no output WL-0'),
+    (0, '{"width": 1080, "height": "2400", "scalePercent": 300}', '', 'height'),
+    (0, 'not json', '', 'not json'),
+], ids=['geometry-fails', 'not-a-number', 'not-json'])
+def test_a_session_without_known_geometry_leaves_it_out_and_says_why(tmp_path, caplog, code, stdout, stderr, why):
+    config = tmp_path / 'rungic-remote'
+    config.mkdir()
+    (config / 'server-cert.pem').write_text(ssl.DER_cert_to_PEM_cert(ensure_identity(tmp_path / 'rdp').der))
+    (config / 'host.json').write_text(json.dumps({'username': 'rungic', 'password': 'secret-pw',
+                                                  'certificate': str(config / 'server-cert.pem')}))
+
+    class Done:
+        def __init__(self, code, stdout='', stderr=''):
+            self.returncode, self.stdout, self.stderr = code, stdout, stderr
+
+    def run(argv, **kwargs):
+        return Done(code, stdout, stderr) if argv == ['rungic-remote', 'geometry'] else Done(0)
+    caplog.set_level('INFO', logger='rungic-link')
+    session = backends.DesktopBackend(config=config, run=run).session()
+    assert set(session) == {'username', 'password', 'certSha256'}, 'never a guessed size'
+    assert why in caplog.text and 'secret-pw' not in caplog.text
 
 
 # covers: desktop.rungic-link/E2
@@ -732,3 +767,322 @@ def test_the_command_line_pairs_lists_and_forgets(home, monkeypatch, capsys):
             connection.receive()
         assert cli.main(['forget', client.id[:8]]) == 1
     assert PeerStore(paths.peers).all() == []
+
+
+# ---- slice 2: the port the forwarders read, discovery, the mesh helper ----------------------------
+def own_network():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader('own_network_for_link', str(ROOT / 'shared/platform/own-network.py'))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+# covers: desktop.rungic-link/E8
+def test_the_forwarders_read_the_gateways_port_by_its_own_rule(tmp_path):
+    """rungic-own-network (pasta) and rungic-link-mesh forward what the gateway listens on: the same
+    setting under the same rule; where the gateway refuses a setting, they forward the default."""
+    module = own_network()
+    config = tmp_path / 'config.json'
+    assert module.LINK_PORT == protocol.PORT
+    for value in (None, 1024, 47390, 50000, 65535, 22, 0, 65536, '50000', True):
+        setting = {} if value is None else {'port': value}
+        config.write_text(json.dumps(setting))
+        try:
+            expected = gateway_module.config_port(setting)
+        except ValueError:
+            expected = protocol.PORT
+        assert module.link_port(str(config)) == expected, value
+
+
+# covers: desktop.rungic-link/E8
+def test_registration_carries_the_txt_of_section_2():
+    phone_id = hashlib.sha256(b'phone').hexdigest()
+    data = discovery.registration('G100', 47390, phone_id)
+    assert data == {'op': 'nsd-register', 'type': '_rungic-link._tcp', 'name': 'G100', 'port': 47390,
+                    'txt': {'v': '1', 'id': phone_id[:16], 'name': 'G100'}}
+    long = '凯文的手机' * 10                                      # 150 UTF-8 bytes
+    data = discovery.registration(long, 47390, phone_id)
+    assert len(data['name'].encode()) <= 63 and long.startswith(data['name'])
+    assert len(f'name={data["txt"]["name"]}'.encode()) <= 255
+    for host, reachable in (('0.0.0.0', True), ('::', True), ('10.0.2.15', True), ('127.0.0.1', False),
+                            ('::1', False), ('localhost', False)):
+        assert discovery.lan_reachable(host) is reachable, host
+
+
+# covers: desktop.rungic-link/E8
+# covers[consumer]: iface:platform-bridge
+def test_the_advertiser_registers_through_the_bridge_and_withdraws(monkeypatch):
+    phone_id = hashlib.sha256(b'phone').hexdigest()
+    with contracts.StandIn('platform-bridge') as bridge:
+        monkeypatch.setenv('RUNGIC_PLATFORM_SOCKET', bridge.path)
+
+        async def scenario():
+            advertiser = discovery.Advertiser(refresh=0.05)
+            advertiser.start('G100', 47390, phone_id, '0.0.0.0')
+            for _ in range(100):
+                await asyncio.sleep(0.02)
+                if len(bridge.requests) >= 2:
+                    break
+            state = advertiser.state
+            await advertiser.stop()
+            return state
+        assert asyncio.run(scenario()) == 'registering'
+    ops = [r['op'] for r in bridge.requests]
+    assert ops[:2] == ['nsd-register', 'nsd-register'], 'registered again while it runs'
+    assert ops[-1] == 'nsd-unregister' and set(ops) == {'nsd-register', 'nsd-unregister'}
+    assert bridge.requests[0] == discovery.registration('G100', 47390, phone_id)
+    assert bridge.problems == []
+
+
+# covers: desktop.rungic-link/E8
+def test_without_a_bridge_or_on_loopback_nothing_is_advertised(monkeypatch, tmp_path, caplog):
+    monkeypatch.setenv('RUNGIC_PLATFORM_SOCKET', str(tmp_path / 'absent.sock'))
+
+    async def absent():
+        advertiser = discovery.Advertiser(refresh=0.02)
+        advertiser.start('G100', 47390, 'ab' * 32, '0.0.0.0')
+        await asyncio.sleep(0.1)
+        state = advertiser.state
+        await advertiser.stop()                  # harmless: the unregistration finds no bridge either
+        return state
+    with caplog.at_level('INFO', logger='rungic-link'):
+        assert asyncio.run(absent()) == 'absent'
+    assert sum('no platform bridge' in r.getMessage() for r in caplog.records) == 1, 'logged once, not every refresh'
+    asked = []
+
+    async def loopback():
+        advertiser = discovery.Advertiser(request=asked.append)
+        advertiser.start('G100', 47390, 'ab' * 32, '127.0.0.1')
+        await asyncio.sleep(0.05)
+        await advertiser.stop()
+    asyncio.run(loopback())
+    assert asked == [], 'sharing Android\'s network the gateway is on loopback: no registration, no withdrawal'
+
+
+# covers: desktop.rungic-link/E8
+def test_the_gateway_advertises_while_it_listens(home):
+    root, paths = home
+    calls = []
+
+    class Recorder:
+        def start(self, *args):
+            calls.append(('start', *args))
+
+        async def stop(self):
+            calls.append(('stop',))
+    gateway = make_gateway(paths, advertiser=Recorder())
+    with Running(gateway) as running:
+        assert calls == [('start', 'G100', running.gateway.port, gateway.phone_id, '127.0.0.1')]
+    assert calls[-1] == ('stop',)
+
+
+
+# covers: desktop.rungic-link/E8
+def test_a_service_stopped_by_sigterm_withdraws_its_registration(home):
+    """systemd stops rungic-link.service with SIGTERM. Python's default for it ends the process with no
+    cleanup, and on the G100 (2026-12-21) Android went on advertising the stopped gateway."""
+    root, _ = home
+    (root / 'run').mkdir()
+    # Listening on loopback (a test), counted as reachable so that it registers as on the phone.
+    program = ('import sys; sys.path.insert(0, sys.argv[1]); from rungic_link import cli, discovery; '
+               'discovery.lan_reachable = lambda host: True; '
+               'sys.exit(cli.main(["run", "--listen", "127.0.0.1", "--port", "0"]))')
+    with contracts.StandIn('platform-bridge') as bridge:
+        env = {**os.environ, 'RUNGIC_PLATFORM_SOCKET': bridge.path, 'XDG_CONFIG_HOME': str(root / 'config'),
+               'XDG_STATE_HOME': str(root / 'state'), 'XDG_RUNTIME_DIR': str(root / 'run')}
+        process = subprocess.Popen([sys.executable, '-c', program, str(ROOT / 'agent/workspace')], env=env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            deadline = time.time() + 20
+            while not bridge.requests and time.time() < deadline and process.poll() is None:
+                time.sleep(0.05)
+            assert [r['op'] for r in bridge.requests] == ['nsd-register'], 'registered once it listens'
+            process.send_signal(signal.SIGTERM)
+            output = process.communicate(timeout=10)[0]
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    assert process.returncode == 0, output
+    assert [r['op'] for r in bridge.requests] == ['nsd-register', 'nsd-unregister'], output
+    assert 'withdrawn' in output and bridge.problems == []
+
+# ---- the mesh helper (rungic_link/mesh.py) -------------------------------------------------------
+DEV = 'Inter-|   Receive\n face |bytes    packets\n'
+ROUTE = 'Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n'
+
+
+def route_line(interface, gateway, flags='0003'):
+    gateway = struct.pack('<I', 0) if gateway is None else socket.inet_aton(gateway)
+    return f'{interface}\t00000000\t{struct.unpack("<I", gateway)[0]:08X}\t{flags}\t0\t0\t0\t00000000\t0\t0\t0\n'
+
+
+def fake_proc(root, own='net:[100]', listening=(), processes=()):
+    """A /proc: `self` in namespace `own` with TCP sockets listening on `listening`; `processes`:
+    (pid, comm, argv0, netns, interfaces, default route (interface, gateway) or None)."""
+    proc = root / 'proc'
+    (proc / 'self/ns').mkdir(parents=True)
+    (proc / 'self/ns/net').symlink_to(own)
+    (proc / 'self/net').mkdir()
+    lines = ''.join(f'   {i}: 00000000:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000\n'
+                    for i, port in enumerate(listening))
+    (proc / 'self/net/tcp').write_text('  sl  local_address rem_address   st\n' + lines)
+    (proc / 'self/net/tcp6').write_text('  sl  local_address rem_address   st\n')
+    for pid, comm, argv0, ns, names, default in processes:
+        folder = proc / str(pid)
+        (folder / 'ns').mkdir(parents=True)
+        (folder / 'ns/net').symlink_to(ns)
+        (folder / 'comm').write_text(comm + '\n')
+        (folder / 'cmdline').write_text(argv0 + '\0--config\0x\0')
+        (folder / 'net').mkdir()
+        (folder / 'net/dev').write_text(DEV + ''.join(f'{n:>6}: 0 0 0\n' for n in names))
+        (folder / 'net/route').write_text(ROUTE + (route_line(*default) if default else ''))
+    (proc / 'uptime').write_text('1 1\n')
+    return proc
+
+
+# covers: desktop.rungic-link/E9
+def test_the_mesh_helper_tells_the_three_cases_apart(tmp_path):
+    def plan(name, **kwargs):
+        return mesh.look(fake_proc(tmp_path / name, **kwargs))
+    assert plan('none').kind == 'absent'
+    assert plan('other', processes=[(7, 'sshd', '/usr/sbin/sshd', 'net:[100]', ['lo', 'eth0'], None)]).kind == 'absent'
+    # The G100 of 2026-12-20: the agent in a pasta namespace of its own, with sw0.
+    found = plan('relay', processes=[(40, 'swiftwire-agent', '/usr/bin/swiftwire-agent', 'net:[200]',
+                                      ['lo', 'eth0', 'sw0'], ('eth0', '10.0.2.2'))])
+    assert (found.kind, found.pid, found.netns, found.target) == ('relay', 40, 'net:[200]', '10.0.2.2')
+    # The gateway address is the namespace's own (pasta's gateway), not the constant...
+    found = plan('shared', processes=[(41, 'swiftwire-agent', 'swiftwire-agent', 'net:[201]',
+                                       ['lo', 'wlan0', 'sw0'], ('wlan0', '192.168.5.1'))])
+    assert found.target == '192.168.5.1'
+    # ... never a route through the mesh, and the constant when there is no other default route.
+    found = plan('nodefault', processes=[(42, 'swiftwire-agen', '/opt/sw/swiftwire-agent', 'net:[202]',
+                                          ['lo', 'sw0'], ('sw0', '10.77.0.1'))])
+    assert (found.kind, found.target) == ('relay', mesh.PASTA_GATEWAY)
+    found = plan('direct', processes=[(43, 'swiftwire-agent', 'swiftwire-agent', 'net:[100]', ['lo', 'eth0', 'sw0'], None)])
+    assert found.kind == 'direct' and found.target is None
+    found = plan('early', processes=[(44, 'swiftwire-agent', 'swiftwire-agent', 'net:[203]', ['lo', 'eth0'], None)])
+    assert found.kind == 'waiting'
+    # Two agents: the one with the mesh interface.
+    found = plan('two', processes=[(45, 'swiftwire-agent', 'swiftwire-agent', 'net:[204]', ['lo'], None),
+                                   (46, 'swiftwire-agent', 'swiftwire-agent', 'net:[205]', ['lo', 'sw0'], ('eth0', '10.0.2.2'))])
+    assert (found.kind, found.pid) == ('relay', 46)
+    assert mesh.listening(47390, fake_proc(tmp_path / 'l', listening=[22, 47390]))
+    assert not mesh.listening(47390, fake_proc(tmp_path / 'n', listening=[22]))
+
+
+class FakeChild:
+    def __init__(self, plan, port):
+        self.plan, self.port, self.code, self.terminated = plan, port, None, False
+
+    def poll(self):
+        return self.code
+
+    def terminate(self):
+        self.terminated, self.code = True, -15
+
+    def wait(self, timeout=None):
+        return self.code
+
+
+# covers: desktop.rungic-link/E9
+def test_the_mesh_helper_follows_the_agent_and_the_gateway(tmp_path, caplog):
+    children = []
+
+    def spawn(plan, port):
+        children.append(FakeChild(plan, port))
+        return children[-1]
+    agent = (40, 'swiftwire-agent', 'swiftwire-agent', 'net:[200]', ['lo', 'eth0', 'sw0'], ('eth0', '10.0.2.2'))
+    states = {
+        'down': fake_proc(tmp_path / 'down', processes=[agent]),
+        'up': fake_proc(tmp_path / 'up', listening=[47390], processes=[agent]),
+        'restarted': fake_proc(tmp_path / 'restarted', listening=[47390],
+                               processes=[(90, *agent[1:3], 'net:[300]', *agent[4:])]),
+        'gone': fake_proc(tmp_path / 'gone', listening=[47390]),
+    }
+    port, now = [47390], [0.0]
+    supervisor = mesh.Supervisor(states['down'], port=lambda: port[0], spawn=spawn, clock=lambda: now[0])
+    with caplog.at_level('INFO', logger='rungic-link-mesh'):
+        assert supervisor.tick().kind == 'waiting' and children == []      # the gateway does not listen yet
+        supervisor.proc = states['up']
+        assert supervisor.tick().kind == 'relay' and len(children) == 1
+        assert (children[0].plan.pid, children[0].plan.target, children[0].port) == (40, '10.0.2.2', 47390)
+        supervisor.tick()
+        assert len(children) == 1, 'nothing changed: the same relay'
+        children[0].code = 1                                                 # the relay ended by itself
+        supervisor.tick()
+        assert len(children) == 1 and not children[0].terminated, 'not restarted at once'
+        now[0] += mesh.RETRY_S
+        supervisor.tick()
+        assert len(children) == 2
+        supervisor.proc = states['restarted']                                # the agent restarted
+        supervisor.tick()
+        assert children[1].terminated and len(children) == 3 and children[2].plan.netns == 'net:[300]'
+        port[0] = 47391                                                      # the port changed
+        supervisor.proc = fake_proc(tmp_path / 'port', listening=[47391], processes=[(90, *agent[1:3], 'net:[300]', *agent[4:])])
+        supervisor.tick()
+        assert children[2].terminated and children[3].port == 47391
+        supervisor.proc = states['gone']                                     # no agent: SwiftWire is the VPN app
+        assert supervisor.tick().kind == 'absent'
+        assert children[3].terminated and len(children) == 4
+        supervisor.tick()
+    shown = [r.getMessage() for r in caplog.records]
+    assert sum(m.startswith('absent:') for m in shown) == 1, 'each state is logged once'
+
+
+# covers: desktop.rungic-link/E9
+def test_the_mesh_relay_passes_bytes_unchanged(tmp_path):
+    async def scenario():
+        async def echo(reader, writer):
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+            writer.close()
+        target = await asyncio.start_server(echo, '127.0.0.1', 0)
+        target_port = target.sockets[0].getsockname()[1]
+        server = await mesh.relay_server(0, '127.0.0.1', target_port, host='127.0.0.1')
+        port = server.sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection('127.0.0.1', port)
+        payload = os.urandom(300000) + b'\x16\x03\x01'                      # bytes, not lines: TLS passes as is
+        writer.write(payload)
+        await writer.drain()
+        received = await asyncio.wait_for(reader.readexactly(len(payload)), 5)
+        writer.close()
+        target.close()
+        # No gateway behind it: the connection is closed, the relay goes on.
+        reader, writer = await asyncio.open_connection('127.0.0.1', port)
+        closed = await asyncio.wait_for(reader.read(), 10)
+        writer.close()
+        server.close()
+        return received == payload, closed
+    same, closed = asyncio.run(scenario())
+    assert same and closed == b''
+
+
+# covers: desktop.rungic-link/E9
+def test_the_relay_enters_only_the_namespace_that_was_looked_at(tmp_path):
+    proc = tmp_path / 'proc'
+    (proc / '40/ns').mkdir(parents=True)
+    (proc / '40/ns/net').write_text('')                    # a file standing for the namespace
+    plan = mesh.Plan('relay', 40, 'net:[1]', '10.0.2.2')     # not that file's inode: the PID was reused
+    with pytest.raises(OSError):
+        mesh.spawn_relay(plan, 47390, proc)
+    with pytest.raises(OSError):
+        mesh.spawn_relay(mesh.Plan('relay', 41, 'net:[1]', '10.0.2.2'), 47390, proc)
+
+
+# covers: desktop.rungic-link/E9
+def test_the_mesh_helper_is_installed_off_by_default(monkeypatch):
+    workspace = ROOT / 'agent/workspace'
+    cmake = (workspace / 'CMakeLists.txt').read_text()
+    assert 'install(PROGRAMS rungic-link-mesh DESTINATION libexec)' in cmake
+    assert 'install(FILES rungic-link-mesh.service DESTINATION lib/systemd/system)' in cmake
+    unit = (workspace / 'rungic-link-mesh.service').read_text()
+    assert 'ExecStart=/usr/libexec/rungic-link-mesh run' in unit and 'WantedBy=multi-user.target' in unit
+    package = json.loads((ROOT / 'packaging/rungic-agent-screen/package.json').read_text())
+    assert 'rungic-link-mesh.service' not in json.dumps(package.get('units', {}))
+    assert 'rungic-plasma-bridges' in package['depends'], 'mesh.py reads the port through rungic-own-network'
+    monkeypatch.setattr(mesh.own_network(), 'LINK_USER', 4000000)       # no such user: the default
+    assert mesh.configured_port() == protocol.PORT

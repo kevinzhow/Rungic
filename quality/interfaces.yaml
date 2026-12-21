@@ -5,10 +5,11 @@
 # A PC backend would provide these interfaces instead of Android.
 - id: platform-bridge
   title: 平台桥
-  summary: Rungic 应用通过 files/tmp/platform.sock 提供 Unix socket 接口，每行传输一个 JSON 对象。接口涵盖状态、显示、亮度、方向、振动、设置面板、桌面模式、助理屏、电视、导播台和文字提交。
+  summary: Rungic 应用通过 files/tmp/platform.sock 提供 Unix socket 接口，每行传输一个 JSON 对象。接口涵盖状态、显示、亮度、方向、振动、设置面板、桌面模式、助理屏、电视、导播台、文字提交，以及 Rungic Link 在局域网上的 NSD 注册与注销。
   provider:
     - android/app/src/com/rungic/plasma/PlatformBridge.java
     - android/app/src/com/rungic/plasma/MainActivity.java
+    - android/app/src/com/rungic/plasma/AndroidNsdBridge.java
 - id: kwin-android-host
   title: KWin 安卓宿主
   summary: KWin 的 android-host 后端连接 Rungic 应用内的宿主。接口提供输出、帧时钟、零拷贝呈现、显式同步、空闲抑制和投屏输出。
