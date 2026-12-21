@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import pairing
-from .backends import CallBackend, DesktopBackend, DeviceBackend, SmsBackend, number as sms_number
+from .backends import UNLOCK_KEYS, CallBackend, DesktopBackend, DeviceBackend, SmsBackend, number as sms_number
 from .discovery import Advertiser
 from .events import CallPoller, DevicePoller, SmsPoller
 from .identity import PeerStore, Paths, cert_id, ensure_identity, private_dir
@@ -301,7 +301,12 @@ class Gateway:
             await write(error_line('unavailable', f'the RDP host does not answer on {self.rdp[0]}:{self.rdp[1]}'))
             return
         await write({'ok': True})
-        await relay(reader, write.writer, host_reader, host_writer)
+        screen_on = await asyncio.to_thread(self.backends.desktop.keep_screen_on)
+        try:
+            await relay(reader, write.writer, host_reader, host_writer)
+        finally:
+            if screen_on is not None:
+                await asyncio.to_thread(release, screen_on)
 
     # ---- the local control socket ------------------------------------------------------------
     async def start_control(self):
@@ -372,6 +377,14 @@ class Gateway:
                     self.confirmer = None
                 confirmer.close()
             write.close()
+
+
+def release(holder):
+    """Let go of what DesktopBackend.keep_screen_on gave; a failure only goes to the log."""
+    try:
+        holder.release()
+    except Exception as e:
+        log.warning('rl-rdp: the screen-on lease was not released: %s', e.__class__.__name__)
 
 
 async def relay(a_reader, a_writer, b_reader, b_writer, chunk=65536):
@@ -451,6 +464,7 @@ class CtlSession:
             'call.status': self.call_status, 'call.dial': self.call_dial, 'call.answer': self.call_answer,
             'call.hangup': self.call_hangup, 'call.dtmf': self.call_dtmf, 'call.mute': self.call_mute,
             'desktop.screens': self.desktop_screens, 'desktop.session': self.desktop_session,
+            'desktop.unlock': self.desktop_unlock,
             'peer.forget': self.peer_forget,
         }
 
@@ -552,7 +566,7 @@ class CtlSession:
             if op == 'peer.forget':        # answered first, then the connections are cut
                 self.gateway.forget(self.peer_id, by='computer')
         except LinkError as e:
-            await self.write(error(request_id, e.code, e.message))
+            await self.write(error(request_id, e.code, e.message, e.reason))
         except (ConnectionError, OSError):
             raise
         except Exception as e:
@@ -647,6 +661,14 @@ class CtlSession:
         result = await asyncio.to_thread(self.gateway.backends.desktop.session, screen)
         self.gateway.action(peer, 'desktop.session', screen=screen)
         return result
+
+    async def desktop_unlock(self, frame, peer):
+        """One key of the phone's lock-screen PIN typed on the computer (§5.4): passed on, never kept
+        or logged (neither here nor in actions.log)."""
+        key = frame.get('key')
+        if key not in UNLOCK_KEYS:
+            raise LinkError('invalid', 'key must be a digit, "backspace" or "enter"')
+        return await asyncio.to_thread(self.gateway.backends.desktop.unlock_key, key)
 
     async def peer_forget(self, frame, peer):
         return {}                          # respond() forgets once the answer is out

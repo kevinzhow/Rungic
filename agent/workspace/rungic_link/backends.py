@@ -383,12 +383,26 @@ def certificate_sha256(path):
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(Path(path).read_text())).hexdigest()
 
 
-class DesktopBackend:
-    """rungic-remote's Host. Its password goes only into the rl-ctl response, never into a log."""
+SHOW_WAIT_S = 6           # how long desktop.session waits for Rungic to come to the front
+LOCKED = '手机已锁屏，直接在键盘上输 PIN'
+BACKGROUND = '手机桌面不在前台，先在手机上打开 Rungic 再试'
+UNLOCK_KEYS = frozenset([*'0123456789', 'backspace', 'enter'])
 
-    def __init__(self, command='rungic-remote', config=None, run=subprocess.run):
-        self.command, self.run = command, run
+
+class DesktopBackend:
+    """rungic-remote's Host. Its password goes only into the rl-ctl response, never into a log.
+
+    The phone desktop has a picture only while the Rungic app is in front: its KWin draws into that
+    app's window, and Android stops the frames while another app, the lock screen or a dark screen
+    covers it (docs/research/97 §5; G100, 2026-12-21: a viewer then gets one frozen frame). So a
+    session first brings the desktop to the screen (show), and is refused with why when it cannot."""
+
+    def __init__(self, command='rungic-remote', config=None, run=subprocess.run, module=None,
+                 inhibit=None, sleep=time.sleep, clock=time.monotonic):
+        self.command, self.run, self.module = command, run, module
         self.config = Path(config) if config else Path.home() / '.config/rungic-remote'
+        self.inhibit = inhibit or screen_inhibition
+        self.sleep, self.clock = sleep, clock
 
     def screens(self):
         return {'screens': SCREENS}
@@ -401,6 +415,7 @@ class DesktopBackend:
     def session(self, screen='desktop'):
         if screen not in {s['id'] for s in SCREENS}:
             raise LinkError('not_found', f'no screen {screen!r}')
+        self.show()
         try:
             if not self.active():
                 # `on` prints the password the first time: its output is dropped, never logged.
@@ -415,8 +430,79 @@ class DesktopBackend:
             out = {'username': data['username'], 'password': data['password'], 'certSha256': certificate_sha256(cert)}
         except (OSError, ValueError, KeyError) as e:
             raise LinkError('unavailable', f'rungic-remote configuration: {e.__class__.__name__}') from None
+        self.release_touch()
         out.update(self.geometry())
         return out
+
+    def platform(self, data, timeout):
+        module = self.module or transport()
+        if module is None:
+            raise OSError('rungic_platform_transport is not installed')
+        return module.request(data, timeout)
+
+    def show(self):
+        """Wake the phone, put away a lock screen that asks for nothing and bring Rungic to the front
+        (the device backend's `desktop-show`, as root: no tap), then wait for Rungic to say it is in
+        front. A lock screen with a PIN, pattern or password stays, showing its entry: the session is
+        refused at once with LOCKED (reason `locked`: the computer offers to type the PIN, unlock_key),
+        and with BACKGROUND when Rungic does not come to the front; never a frozen frame. A device
+        backend without `desktop-show` (older APK): only the wait."""
+        try:
+            shown = self.platform({'op': 'desktop-show'}, 10)
+        except (OSError, ValueError) as e:
+            shown = {'error': e.__class__.__name__}
+        if 'error' in shown:
+            log.warning('desktop.session: the phone was not brought to the front: %s', str(shown['error'])[-200:])
+        if shown.get('secure') and shown.get('locked'):
+            raise LinkError('unavailable', LOCKED, reason='locked')       # its PIN entry is up: no wait
+        deadline = self.clock() + SHOW_WAIT_S
+        while True:
+            try:
+                if self.platform({'op': 'status'}, 2).get('foreground') is True:
+                    return
+            except (OSError, ValueError):
+                pass                          # Rungic frozen or restarting: ask again until the deadline
+            if self.clock() >= deadline:
+                break
+            self.sleep(0.25)
+        raise LinkError('unavailable', BACKGROUND, reason='background')
+
+    def unlock_key(self, key):
+        """One key of the lock screen's PIN, typed on the computer, to the phone's lock screen (the
+        device backend's `keyguard-key`, as root; it presses nothing while the phone is unlocked).
+        Never kept and never logged, not even on failure: only the error's class goes to the log."""
+        try:
+            reply = self.platform({'op': 'keyguard-key', 'key': key}, 10)
+        except (OSError, ValueError) as e:
+            log.warning('desktop.unlock: the phone did not take the key: %s', e.__class__.__name__)
+            raise LinkError('unavailable', '手机没有收到按键') from None
+        if 'error' in reply or not isinstance(reply.get('locked'), bool):
+            log.warning('desktop.unlock: the phone did not take the key')
+            raise LinkError('unavailable', '手机没有收到按键')
+        return {'locked': reply['locked']}
+
+    def release_touch(self):
+        """End any touch point the phone's KWin still holds (`rungic-remote release-touch`): one left
+        down keeps every click of the viewer from reaching a window (G100, 2026-12-21). Nothing is
+        tapped. Failing that, the session goes ahead and the log says why."""
+        try:
+            done = self.run([self.command, 'release-touch'], capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning('desktop.session: touch points not released: rungic-remote %s', e.__class__.__name__)
+            return
+        if done.returncode != 0:
+            why = (done.stderr or '').strip() or (done.stdout or '').strip() or f'exit {done.returncode}'
+            log.warning('desktop.session: touch points not released: %s', why[-300:])
+
+    def keep_screen_on(self):
+        """Hold the phone's screen on while a viewer is connected (rl-rdp): the viewer's input goes to
+        KWin, which Android does not count, so Android's screen-off timeout (60 s on the G100) would
+        darken the phone and freeze the picture mid-session. Returns what to release afterwards."""
+        try:
+            return self.inhibit()
+        except Exception as e:                # D-Bus absent or refusing: the session goes ahead
+            log.warning('rl-rdp: the phone screen may turn off during the session: %s', e.__class__.__name__)
+            return None
 
     def geometry(self):
         """The phone desktop's width, height and scalePercent as `rungic-remote geometry` reads them
@@ -436,3 +522,26 @@ class DesktopBackend:
             log.warning('desktop.session without the phone geometry: %s', why[-300:])
             return {}
         return {k: found[k] for k in GEOMETRY}
+
+
+class ScreenInhibition:
+    """An org.freedesktop.ScreenSaver inhibition on the user's session bus: desktop/power-policy.py
+    turns it into Android's FLAG_KEEP_SCREEN_ON while Rungic is in front. Its own connection: the
+    lease ends with it, so a gateway that dies leaves no screen on."""
+
+    def __init__(self):
+        import dbus                           # python3-dbus, on the phone; only needed here
+        self.bus = dbus.SessionBus(private=True)
+        self.saver = dbus.Interface(self.bus.get_object('org.freedesktop.ScreenSaver', '/org/freedesktop/ScreenSaver'),
+                                    'org.freedesktop.ScreenSaver')
+        self.cookie = self.saver.Inhibit('Rungic Link', '电脑正在看手机桌面')
+
+    def release(self):
+        try:
+            self.saver.UnInhibit(self.cookie)
+        finally:
+            self.bus.close()
+
+
+def screen_inhibition():
+    return ScreenInhibition()

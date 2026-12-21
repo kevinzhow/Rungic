@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: MIT
 package com.rungic.plasma;
 
+import android.app.KeyguardManager;
 import android.content.Context;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.InputEvent;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
 import org.json.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +22,7 @@ import java.util.concurrent.*;
 public final class DeviceDaemon {
     static final String SOCKET="com.rungic.device.v1";
     private final int appUid;
+    private final Context context;
     private final AndroidNetworkBridge network;
     private final AndroidBluetoothBridge bluetooth;
     private final AndroidTelephonyBridge telephony;
@@ -26,6 +34,7 @@ public final class DeviceDaemon {
     }
     private DeviceDaemon(Context context,int appUid,String apkPath) {
         this.appUid=appUid;
+        this.context=context;
         network=new AndroidNetworkBridge(context,apkPath);
         bluetooth=new AndroidBluetoothBridge(context,network);
         telephony=new AndroidTelephonyBridge(context,network);
@@ -45,6 +54,8 @@ public final class DeviceDaemon {
             case "desktop-boost":
                 network.rootShell("/data/adb/rungic-plasma/rungic-plasma boost "+(request.getBoolean("enabled")?"on":"off"),10000);
                 return new JSONObject().put("ok",true);
+            case "desktop-show": return desktopShow();
+            case "keyguard-key": return keyguardKey(request.getString("key"));
             case "device-status":
                 return new JSONObject().put("protocol",1).put("uid",android.os.Process.myUid())
                         .put("pid",android.os.Process.myPid()).put("epoch",HostEvents.EPOCH)
@@ -57,6 +68,67 @@ public final class DeviceDaemon {
                 return HostEvents.await(request,Math.max(1,Math.min(60000,request.optLong("timeout",30000))));
             default: throw new IllegalArgumentException("Unsupported device operation");
         }
+    }
+    /** A paired computer opens the phone's desktop (Rungic Link, docs/123 §5.4). It has a picture only
+     * while MainActivity is in front: KWin draws into that window, and Android stops its frames behind
+     * another app, the lock screen or a dark screen (docs/research/97 §5). So: wake the screen, put away
+     * a lock screen that asks for nothing (swipe or none) and bring the activity forward. A lock screen
+     * with a PIN, pattern or password stays (secure, locked), showing its entry: the person at the
+     * computer may type the PIN there (keyguard-key). A power-manager wake, a keyguard request and an
+     * activity start, no input event: nothing on the screen is tapped. */
+    private JSONObject desktopShow() throws Exception {
+        PowerManager power=context.getSystemService(PowerManager.class);
+        KeyguardManager keyguard=context.getSystemService(KeyguardManager.class);
+        boolean woke=!power.isInteractive();
+        if(woke)network.rootShell("/system/bin/cmd power wakeup",5000);
+        boolean secure=keyguard.isDeviceSecure();
+        // Insecure: this dismisses it. Secure: it brings up the PIN entry, for keyguard-key.
+        if(keyguard.isKeyguardLocked())network.rootShell("/system/bin/cmd window dismiss-keyguard",5000);
+        // FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_REORDER_TO_FRONT: the running desktop, not a new one.
+        network.rootShell("/system/bin/am start -n com.rungic.plasma/.MainActivity -f 0x10020000",10000);
+        return new JSONObject().put("ok",true).put("woke",woke).put("secure",secure)
+                .put("locked",keyguard.isKeyguardLocked());
+    }
+    /** One key of the lock screen's PIN typed on a paired computer (Rungic Link desktop.unlock): a
+     * digit, "backspace" or "enter", injected as a key press only while the lock screen is up, so it
+     * cannot type into anything else. The key is never kept or logged. After "enter" waits briefly for
+     * the lock screen to go, then brings the desktop forward. */
+    private JSONObject keyguardKey(String key) throws Exception {
+        KeyguardManager keyguard=context.getSystemService(KeyguardManager.class);
+        int code;
+        if(key.length()==1 && key.charAt(0)>='0' && key.charAt(0)<='9')code=KeyEvent.KEYCODE_0+(key.charAt(0)-'0');
+        else if(key.equals("backspace"))code=KeyEvent.KEYCODE_DEL;
+        else if(key.equals("enter"))code=KeyEvent.KEYCODE_ENTER;
+        else throw new IllegalArgumentException("Invalid key");
+        if(!keyguard.isKeyguardLocked())return new JSONObject().put("locked",false);
+        PowerManager power=context.getSystemService(PowerManager.class);
+        if(!power.isInteractive()) {         // the entry went away with the screen: bring it back first
+            network.rootShell("/system/bin/cmd power wakeup",5000);
+            network.rootShell("/system/bin/cmd window dismiss-keyguard",5000);
+        }
+        long now=SystemClock.uptimeMillis();
+        inject(new KeyEvent(now,now,KeyEvent.ACTION_DOWN,code,0,0,KeyCharacterMap.VIRTUAL_KEYBOARD,0,0,InputDevice.SOURCE_KEYBOARD));
+        inject(new KeyEvent(now,SystemClock.uptimeMillis(),KeyEvent.ACTION_UP,code,0,0,KeyCharacterMap.VIRTUAL_KEYBOARD,0,0,InputDevice.SOURCE_KEYBOARD));
+        boolean locked=keyguard.isKeyguardLocked();
+        for(int i=0;code==KeyEvent.KEYCODE_ENTER && locked && i<15;i++) {
+            Thread.sleep(100);
+            locked=keyguard.isKeyguardLocked();
+        }
+        if(code==KeyEvent.KEYCODE_ENTER && !locked)
+            network.rootShell("/system/bin/am start -n com.rungic.plasma/.MainActivity -f 0x10020000",10000);
+        return new JSONObject().put("locked",locked);
+    }
+    /** InputManagerGlobal (Android 14+) or InputManager: injectInputEvent is hidden; uid 0 may inject. */
+    private static void inject(KeyEvent event) throws Exception {
+        Object manager;
+        try {
+            Class<?> global=Class.forName("android.hardware.input.InputManagerGlobal");
+            manager=global.getMethod("getInstance").invoke(null);
+        } catch(ClassNotFoundException e) {
+            manager=Class.forName("android.hardware.input.InputManager").getMethod("getInstance").invoke(null);
+        }
+        java.lang.reflect.Method method=manager.getClass().getMethod("injectInputEvent",InputEvent.class,int.class);
+        if(!(Boolean)method.invoke(manager,event,2))throw new IllegalStateException("Key not injected"); // WAIT_FOR_FINISH
     }
     private void write(LocalSocket socket,JSONObject reply) throws IOException {
         socket.getOutputStream().write((reply.toString()+"\n").getBytes(StandardCharsets.UTF_8));

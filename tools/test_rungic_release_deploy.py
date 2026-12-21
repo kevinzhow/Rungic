@@ -280,6 +280,7 @@ class DeployTests(Workspace):
 
     def restart_session(self):
         self.calls.append('restart-session')
+        self.scripts_at_restart = len(self.phone.scripts)
         return True, 'restarted'
 
     def steps(self, log, name):
@@ -338,7 +339,18 @@ class DeployTests(Workspace):
         self.assertEqual(log['result'], 'ok')
         self.assertIn('restart-session', self.calls)
         self.assertEqual(self.steps(log, 'changes')[0]['restart_for'], ['kwin-wayland'])
-        self.assertFalse(self.phone.find('rungic-plasma-user-exec'))   # the session restart covers them
+        # The session restart covers the packages' user units; only the units outside the session
+        # that hold its KWin follow it: a running RemoteSurface Host restarts, a stopped one stays.
+        commands = self.phone.find('rungic-plasma-user-exec')
+        self.assertEqual(len(commands), 1)
+        self.assertGreaterEqual(self.phone.scripts.index(commands[0]), self.scripts_at_restart)   # after it
+        self.assertEqual(self.steps(log, 'session-followers')[0]['output'], '')
+        script = shlex.split(commands[0].split('rungic-plasma-user-exec', 1)[1])[2]
+        output, calls = self.run_script(script, active=('rungic-remote.service',))
+        self.assertEqual(output.strip(), 'rungic-remote.service restarted')
+        self.assertNotIn('plasma-plasmashell.service', script)
+        output, calls = self.run_script(script, active=())
+        self.assertFalse([c for c in calls if c.startswith('restart ')])
 
     # covers: delivery.release-deploy/E1 delivery.release-deploy/E6
     def test_pins_after_the_install_and_the_record_of_each_step(self):

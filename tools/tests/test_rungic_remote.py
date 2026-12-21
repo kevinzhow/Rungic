@@ -286,3 +286,48 @@ def test_geometry_that_cannot_be_read_fails_with_why_and_is_never_guessed(tmp_pa
     done = geometry(tmp_path, {'status': [status]}, kscreen, monitor)
     assert done.returncode != 0 and done.stdout == ''
     assert json.loads(done.stderr)['error']
+
+
+# ---- release-touch: a touch point left in the phone's KWin before a viewer's clicks ---------------
+# rungic-workspace-input as a stand-in: logs its environment and the lines it reads, answers each.
+FAKE_INPUT = f'''#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+log = Path(os.environ['INPUT_LOG'])
+log.write_text(json.dumps({{k: os.environ.get(k) for k in ('WAYLAND_DISPLAY', 'QT_QPA_PLATFORM')}}) + '\\n')
+for line in sys.stdin:
+    with log.open('a') as f:
+        f.write(line)
+    print(os.environ.get('INPUT_ANSWER', 'ok'), flush=True)
+'''
+
+
+def release_touch(tmp_path, answer='ok'):
+    helper = tmp_path / 'rungic-workspace-input'
+    helper.write_text(FAKE_INPUT)
+    helper.chmod(0o755)
+    (tmp_path / 'run').mkdir(exist_ok=True)
+    env = {**os.environ, 'HOME': str(tmp_path / 'home'), 'XDG_RUNTIME_DIR': str(tmp_path / 'run'),
+           'RUNGIC_WORKSPACE_INPUT': str(helper), 'INPUT_LOG': str(tmp_path / 'input.log'), 'INPUT_ANSWER': answer,
+           'WAYLAND_DISPLAY': 'wayland-ws-1'}
+    done = subprocess.run([str(SCRIPT), 'release-touch'], env=env, capture_output=True, text=True, timeout=15)
+    first, *sent = (tmp_path / 'input.log').read_text().splitlines()
+    return done, json.loads(first), sent
+
+
+# covers: desktop.rungic-link/E6
+def test_release_touch_cancels_touches_in_the_phone_desktop_and_presses_nothing(tmp_path):
+    done, env, sent = release_touch(tmp_path)
+    assert done.returncode == 0 and json.loads(done.stdout) == {'released': True}
+    # The phone desktop's KWin, whatever the caller's display; one touch-cancel and nothing else:
+    # no pointer move, no button, no key (the helper's own system test: tools/system/tests/touch_cancel.py).
+    assert env == {'WAYLAND_DISPLAY': str(tmp_path / 'run/wayland-0'), 'QT_QPA_PLATFORM': 'wayland'}
+    assert sent == ['touch-cancel']
+
+
+# covers: desktop.rungic-link/E6
+def test_release_touch_fails_with_the_helper_s_answer(tmp_path):
+    # An installed helper from before touch-cancel answers so.
+    done, _, sent = release_touch(tmp_path, answer='error unknown command: touch-cancel')
+    assert done.returncode != 0 and done.stdout == '' and sent == ['touch-cancel']
+    assert 'unknown command: touch-cancel' in json.loads(done.stderr)['error']

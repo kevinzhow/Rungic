@@ -893,6 +893,19 @@ def restart_session():
     return result.returncode == 0, (result.stdout + result.stderr).strip()
 
 
+# Desktop-user units kept outside the graphical session that still hold a Wayland connection to the
+# phone's KWin, so a session restart leaves them on the old one. The RemoteSurface Host
+# (rungic-remote.service, outside the session so that the phone's UI restarting does not cut a viewer
+# off an agent workspace) then failed every phone-desktop viewer with "Wayland connection was lost"
+# until it was restarted by hand (G100, 2026-12-21). Restarted after a session restart, when running.
+SESSION_FOLLOWERS = ('rungic-remote.service',)
+
+
+def restart_session_followers():
+    """After restart_session: SESSION_FOLLOWERS that run, restarted onto the new KWin."""
+    return restart_running_user_units(list(SESSION_FOLLOWERS))
+
+
 def restart_user_services(spec, before, after):
     """Restart the running desktop-user units of changed packages (plasmashell last: it loads the
     others' QML plugins and applets) and quit running instances of listed programs. Units that are
@@ -903,6 +916,12 @@ def restart_user_services(spec, before, after):
             items += [n for n in names if n not in items]
     if not items:
         return None
+    return restart_running_user_units(items)
+
+
+def restart_running_user_units(items):
+    """Units (*.service) of the desktop user restarted when running, plasmashell last, and programs
+    (absolute paths) whose running instance quits. -> the output, for the record."""
     units = sorted((n for n in items if n.endswith('.service')), key=lambda n: n == 'plasma-plasmashell.service')
     programs = [n for n in items if n.startswith('/')]
     script = ('for u in ' + ' '.join(shlex.quote(u) for u in units) + '; do systemctl --user is-active -q "$u" || continue; '
@@ -1162,6 +1181,8 @@ def deploy_release(version=None, restart='auto', acceptance='smoke', record_labe
             # The LXC configuration (mounts, init) applies only when the container starts.
             ok, text = restart_container() if whole else restart_session()
             step('restart', ok=ok, container=whole, output=text[-500:])
+            if ok and not whole:            # a container start brings every user unit up anew
+                step('session-followers', output=restart_session_followers())
             installed_at = time.time()
         elif restart != 'never':
             # A lighter restart than the session's: the desktop user's services of changed packages,

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:charcoal_icons/charcoal_icons.dart';
 import 'package:charcoal_ui/charcoal_ui.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:remote_surface_kit/remote_surface_kit.dart';
 
 import '../app/remote_desktop.dart';
@@ -23,13 +24,15 @@ class DesktopPage extends StatefulWidget {
   State<DesktopPage> createState() => _DesktopPageState();
 }
 
-enum _Phase { starting, live, failed }
+enum _Phase { starting, live, locked, failed }
 
 class _DesktopPageState extends State<DesktopPage> {
   RdpSessionController? _controller;
   RdpBridge? _bridge;
   _Phase _phase = _Phase.starting;
   String _problem = '';
+  LockScreenTyping? _typing;
+  final _lockFocus = FocusNode(debugLabel: 'lock screen PIN');
 
   @override
   void initState() {
@@ -42,6 +45,7 @@ class _DesktopPageState extends State<DesktopPage> {
   void dispose() {
     widget.services.native.setLargeWindow(false);
     _close();
+    _lockFocus.dispose();
     super.dispose();
   }
 
@@ -60,11 +64,44 @@ class _DesktopPageState extends State<DesktopPage> {
       await connectDesktop(controller, port: bridge.port, session: session);
     } on Object catch (e) {
       if (!mounted) return;
+      if (e is LinkError && e.reason == 'locked') {
+        // The phone shows its PIN entry: the PIN is typed here and goes to it key by key (§5.4).
+        setState(() {
+          _phase = _Phase.locked;
+          _typing = LockScreenTyping(widget.services.link.request);
+        });
+        _lockFocus.requestFocus();
+        return;
+      }
       setState(() {
         _phase = _Phase.failed;
         _problem = e is LinkError && e.message.isNotEmpty ? e.message : '$e';
       });
     }
+  }
+
+  KeyEventResult _lockKey(FocusNode node, KeyEvent event) {
+    final typing = _typing;
+    final key = LockScreenTyping.keyFor(event);
+    if (typing == null || key == null) return KeyEventResult.ignored;
+    final unlocked = typing.type(key);
+    setState(() {});
+    unawaited(unlocked.then((open) {
+      if (open && mounted && _typing == typing) {
+        _typing = null;
+        _open();
+      } else if (mounted) {
+        setState(() {});
+      }
+    }, onError: (Object e) {
+      if (!mounted || _typing != typing) return;
+      setState(() {
+        _typing = null;
+        _phase = _Phase.failed;
+        _problem = e is LinkError && e.message.isNotEmpty ? e.message : '$e';
+      });
+    }));
+    return KeyEventResult.handled;
   }
 
   void _sessionChanged() {
@@ -107,6 +144,16 @@ class _DesktopPageState extends State<DesktopPage> {
     body: switch (_phase) {
       _Phase.live => SessionView(controller: _controller!, pointerMode: PointerMode.trackpad),
       _Phase.starting => const CharcoalLoadingState(semanticLabel: '正在打开远程桌面'),
+      _Phase.locked => Focus(
+        focusNode: _lockFocus,
+        autofocus: true,
+        onKeyEvent: _lockKey,
+        child: CharcoalEmptyState(
+          icon: CharcoalIcons.lock,
+          message: '手机已锁屏，直接在键盘上输 PIN\n${'●' * (_typing?.digits ?? 0)}\n回车解锁，退格删除',
+          actions: [CharcoalButton(onPressed: _open, child: const Text('已在手机上解锁'))],
+        ),
+      ),
       _Phase.failed => CharcoalEmptyState(
         icon: CharcoalIcons.warnTriangle,
         message: '没有打开远程桌面：$_problem',

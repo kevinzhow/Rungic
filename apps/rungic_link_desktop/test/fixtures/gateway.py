@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'agent/workspace'))
 import contracts  # noqa: E402
 from rungic_link import pairing  # noqa: E402
+from rungic_link.backends import DesktopBackend  # noqa: E402
 from rungic_link.gateway import Backends, Gateway  # noqa: E402
 from rungic_link.identity import Paths  # noqa: E402
 
@@ -52,7 +53,9 @@ def main():
             contracts.StandIn(['platform-bridge', 'telephony'], {'status': STATUS, 'sms-list': SMS}) as bridge:
         os.environ['RUNGIC_PLATFORM_SOCKET'] = bridge.path
         root = Path(folder)
-        gateway = Gateway(Paths(root / 'config', root / 'state', root / 'run'), Backends(), name='G100',
+        # No screen-on lease on the test machine's own session bus while the RDP bytes go through.
+        backends = Backends(desktop=DesktopBackend(inhibit=lambda: None))
+        gateway = Gateway(Paths(root / 'config', root / 'state', root / 'run'), backends, name='G100',
                           host='127.0.0.1', port=int(sys.argv[1]) if len(sys.argv) > 1 else 0, rdp=echo_server(),
                           sources=[], control=False)
         gateway.confirmer = Printing(grants=['sms', 'desktop'])

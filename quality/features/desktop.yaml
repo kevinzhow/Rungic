@@ -1002,7 +1002,7 @@ features:
       - id: E5
         text: 在电脑上看通话、拨号、接听、挂断和按键，紧急号码被拒绝；新短信、通话状态和设备状态推送到已允许的电脑，每条只推一次。
       - id: E6
-        text: 电脑开远程桌面时拿到 RDP 账号、密码、证书指纹和手机屏幕此刻的尺寸与缩放（读不到时不给、不猜），rl-rdp 原样转发到本机 3390；rl-audio 把一路通话的 24 kHz PCM 与 CallDaemon 双向转接。
+        text: 电脑开远程桌面时拿到 RDP 账号、密码、证书指纹和手机屏幕此刻的尺寸与缩放（读不到时不给、不猜），rl-rdp 原样转发到本机 3390；rl-audio 把一路通话的 24 kHz PCM 与 CallDaemon 双向转接。开之前手机亮屏、收起不需验证的锁屏并把 Rungic 调到前台，锁屏要 PIN 时电脑提示直接在键盘上输 PIN，逐键转给手机锁屏（不存、不记日志），解开后直接进桌面；其他原因到不了前台时说明原因而不给冻住的画面；再结束 KWin 里残留的触摸点，不点到任何东西，电脑的点击不会被残留的触摸挡住；连接期间手机屏幕保持常亮。
       - id: E7
         text: 从局域网和 SwiftWire 组网连到手机网关，真实来电时电脑在 1 秒左右收到 call.state，接管通话声音后对方听得清。
         device: 入站经安卓侧 pasta 的端口转发（E8）和 rungic-link-mesh（E9）；来电、通话音频与短信推送的时延依赖真实蜂窝网络和 CallDaemon，替身测不到。
@@ -1033,8 +1033,11 @@ features:
       - agent/workspace/rungic-link-mesh
       - agent/workspace/rungic-link-mesh.service
       - agent/workspace/rungic_link/
+      - agent/workspace/input.cpp
       - android/app/src/com/rungic/plasma/AndroidNsdBridge.java
+      - android/app/src/com/rungic/plasma/DeviceDaemon.java
       - tools/tests/test_rungic_link.py
+      - tools/system/tests/touch_cancel.py
     docs: [docs/123-rungic-link.md]
 
   - id: desktop.rungic-link-mac
@@ -1052,7 +1055,7 @@ features:
       - id: E3
         text: 已配对的手机所有已知地址并行连接，局域网地址先发起 300 ms，先完成 TLS 且 id 对上的胜出；断开后自动重连；hello 报的端口存进配对记录，局域网上发现手机换了端口或地址就跟过去。电脑上移除手机时通知手机忘掉这台电脑。
       - id: E4
-        text: 远程桌面经 rl-rdp/1：电脑在 127.0.0.1 开临时端口，RemoteSurfaceKit 连它，字节原样到手机的 RemoteSurface Host，RDP 证书按 desktop.session 的指纹固定、不问用户；请求的尺寸和缩放总是手机自己的（desktop.session 没给时不连接、不猜），从不改。通话声音经 rl-audio/1：先发格式行，收到 ok 后双向 24 kHz PCM；手机拒绝时显示它给的原因。
+        text: 远程桌面经 rl-rdp/1：电脑在 127.0.0.1 开临时端口，RemoteSurfaceKit 连它，字节原样到手机的 RemoteSurface Host，RDP 证书按 desktop.session 的指纹固定、不问用户；请求的尺寸和缩放总是手机自己的（desktop.session 没给时不连接、不猜），从不改。手机锁屏要 PIN 时不连接，显示“手机已锁屏，直接在键盘上输 PIN”和已输位数的圆点，数字、退格、回车逐键经 desktop.unlock 转给手机，解开后直接打开远程桌面；PIN 不存、不进日志。通话声音经 rl-audio/1：先发格式行，收到 ok 后双向 24 kHz PCM；手机拒绝时显示它给的原因。
       - id: E5
         text: 菜单栏图标显示手机是否在线、走的哪条路、电量；新短信和来电弹系统通知（短信可在通知里回复，来电可接听或挂断）；接管通话声音时用 AVAudioEngine 语音处理做回声消除。只在打开窗口时出现在 Dock。
         device: 菜单栏、系统通知、麦克风与回声消除只在 Mac 上有，离线测试只覆盖协议层。

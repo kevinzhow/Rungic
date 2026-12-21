@@ -68,6 +68,33 @@ class OverlayTests(unittest.TestCase):
         return {'version': version, 'commit': 'x', 'dirty': True, 'built': 'now', 'file': f'rungic-design_{version}_arm64.deb'}
 
     # covers: delivery.dev-overlay/E2
+    # covers: delivery.release-deploy/E5
+    def test_a_session_restart_brings_the_remote_surface_host_onto_the_new_kwin(self):
+        # After a deploy restarted Plasma, the Host still held the old KWin: every phone-desktop viewer
+        # failed with "Wayland connection was lost" until rungic-remote.service was restarted (G100).
+        order = []
+        record = Mock()
+        record.step.side_effect = lambda name, **fields: order.append((name, fields))
+        with tempfile.TemporaryDirectory() as temp:
+            spec = Path(temp) / 'spec.json'
+            spec.write_text('{}')
+            with patch.object(rungic_release, 'SPEC', spec), \
+                    patch.object(rungic_release, 'needs_restart', return_value=(['kwin-wayland'], ['kwin-wayland'])), \
+                    patch.object(rungic_release, 'restart_session', return_value=(True, 'Plasma Mobile ready')), \
+                    patch.object(rungic_release, 'restart_running_user_units',
+                                 side_effect=lambda units: order.append(('units', units)) or 'restarted') as units:
+                rungic_dev.restarts({}, {'kwin-wayland': '1'}, {'kwin-wayland': '2'}, 'auto', record)
+            self.assertEqual([o[0] for o in order], ['changes', 'restart', 'units', 'session-followers'])
+            units.assert_called_once_with(['rungic-remote.service'])
+            # A failed session restart leaves them alone.
+            order.clear()
+            with patch.object(rungic_release, 'SPEC', spec), \
+                    patch.object(rungic_release, 'needs_restart', return_value=(['kwin-wayland'], ['kwin-wayland'])), \
+                    patch.object(rungic_release, 'restart_session', return_value=(False, 'timeout')), \
+                    patch.object(rungic_release, 'restart_running_user_units') as units:
+                rungic_dev.restarts({}, {'kwin-wayland': '1'}, {'kwin-wayland': '2'}, 'auto', record)
+            units.assert_not_called()
+
     def test_overlay_on_release(self):
         info = rungic_dev.overlay_info(RELEASE, {'rungic-design': self.override('0.510+dev1.a')}, '20260930t221500')
         self.assertEqual(info['version'], '20260930.9+dev20260930t221500')
