@@ -169,3 +169,47 @@ def test_the_phone_s_ui_going_away_does_not_stop_the_host(tmp_path, host):
     unit = UNIT.read_text()
     for key in ('PartOf=', 'BindsTo=', 'Requires=', 'Requisite=', 'StopWhenUnneeded=', 'After='):
         assert key not in unit, key
+
+
+
+# ---- what rungic-remote asks the running Host -------------------------------------------------------
+# RemoteSurface Host 1.4.3's control commands (Main.swift): a reply is its stdout; an error is the
+# message on stderr and exit 1, as for a command it does not know. FAKE_REPLIES: per command, the
+# replies to successive calls (the last one repeated): a JSON object, {"fail": message} or {"raw": text}.
+ASKED_HOST = f'''#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+replies = json.loads(Path(os.environ['FAKE_REPLIES']).read_text()).get(sys.argv[1], [{{'fail': 'Unknown command; use --help'}}])
+calls = Path(os.environ['FAKE_REPLIES'] + '.' + sys.argv[1])
+n = int(calls.read_text()) if calls.exists() else 0
+calls.write_text(str(n + 1))
+reply = replies[min(n, len(replies) - 1)]
+if 'fail' in reply:
+    sys.stderr.write('RemoteSurface Host: ' + reply['fail'] + '\\n')
+    sys.exit(1)
+print(reply['raw'] if 'raw' in reply else json.dumps(reply))
+'''
+
+
+def asked_host(tmp_path, replies):
+    binary = tmp_path / 'asked-host'
+    binary.write_text(ASKED_HOST)
+    binary.chmod(0o755)
+    (tmp_path / 'run').mkdir(exist_ok=True)
+    (tmp_path / 'replies.json').write_text(json.dumps(replies))
+    return {**os.environ, 'HOME': str(tmp_path / 'home'), 'XDG_RUNTIME_DIR': str(tmp_path / 'run'),
+            'RUNGIC_REMOTE_HOST': str(binary), 'FAKE_REPLIES': str(tmp_path / 'replies.json')}
+
+
+# covers: desktop-mode.remote-viewing/E1
+@pytest.mark.parametrize('command, replies', [
+    (['screens'], {}),                                          # Host 1.4.3: no screens/select-screen
+    (['select', 'ws-2'], {}),
+    (['screens'], {'screens': [{'raw': 'Usage: remote-surface-host ...'}]}),     # not JSON, exit 0
+], ids=['screens-unknown', 'select-unknown', 'not-json'])
+def test_a_host_error_fails_the_command_with_the_host_s_message(tmp_path, command, replies):
+    # On the G100 (2026-12-21) `screens` printed the Host's "Unknown command" and exited 0.
+    done = subprocess.run([str(SCRIPT), *command], env=asked_host(tmp_path, replies),
+                          capture_output=True, text=True, timeout=15)
+    assert done.returncode != 0 and done.stdout == ''
+    assert ('Unknown command' if not replies else 'Usage: remote-surface-host') in done.stderr
