@@ -145,7 +145,10 @@ void main() {
       expect(Call.fromJson({'id': 4, 'number': '', 'state': 'active'}).direction, isNull);
 
       final session = DesktopSession.fromJson({'username': 'rungic', 'password': 'pw', 'certSha256': 'ab' * 32});
-      expect((session.username, session.width), ('rungic', null));
+      expect((session.username, session.width, session.scalePercent), ('rungic', null, null));
+      final sized = DesktopSession.fromJson(
+          {'username': 'rungic', 'password': 'pw', 'certSha256': 'ab' * 32, 'width': 1080, 'height': 2400, 'scalePercent': 300});
+      expect((sized.width, sized.height, sized.scalePercent), (1080, 2400, 300));
     });
   });
 }

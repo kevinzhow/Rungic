@@ -5,6 +5,7 @@ import 'package:charcoal_ui/charcoal_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:remote_surface_kit/remote_surface_kit.dart';
 
+import '../app/remote_desktop.dart';
 import '../protocol/models.dart';
 import '../protocol/streams.dart';
 import '../protocol/wire.dart';
@@ -56,21 +57,12 @@ class _DesktopPageState extends State<DesktopPage> {
       final session = DesktopSession.fromJson(await widget.services.link.request('desktop.session', {'screen': 'desktop'}));
       final bridge = _bridge ??= await RdpBridge.start(widget.services.link.openStream);
       if (!mounted) return;
-      final media = MediaQuery.of(context);
-      await controller.connect(
-        host: '127.0.0.1',
-        port: bridge.port,
-        username: session.username,
-        password: session.password,
-        width: (media.size.width * media.devicePixelRatio).round(),
-        height: (media.size.height * media.devicePixelRatio).round(),
-        certificatePin: canonicalFingerprint(session.certSha256),
-      );
+      await connectDesktop(controller, port: bridge.port, session: session);
     } on Object catch (e) {
       if (!mounted) return;
       setState(() {
         _phase = _Phase.failed;
-        _problem = '$e';
+        _problem = e is LinkError && e.message.isNotEmpty ? e.message : '$e';
       });
     }
   }

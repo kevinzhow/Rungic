@@ -176,6 +176,7 @@ class DesktopSession {
     required this.certSha256,
     this.width,
     this.height,
+    this.scalePercent,
   });
 
   factory DesktopSession.fromJson(Map<String, Object?> json) => DesktopSession(
@@ -184,6 +185,7 @@ class DesktopSession {
     certSha256: json['certSha256'] as String,
     width: json['width'] as int?,
     height: json['height'] as int?,
+    scalePercent: json['scalePercent'] as int?,
   );
 
   final String username;
@@ -191,6 +193,9 @@ class DesktopSession {
 
   /// The RDP server certificate's SHA-256, lower-case hex; pinned without asking the user.
   final String certSha256;
+
+  /// The phone's own screen in pixels and its display scale in percent, once the gateway sends them.
   final int? width;
   final int? height;
+  final int? scalePercent;
 }
