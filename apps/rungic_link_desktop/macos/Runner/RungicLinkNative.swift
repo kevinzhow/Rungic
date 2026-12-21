@@ -1,0 +1,249 @@
+import AVFoundation
+import Cocoa
+import FlutterMacOS
+import Security
+import UserNotifications
+
+/// The macOS half of Rungic Link (docs/123): the menu-bar item, the system notifications for new
+/// SMS and incoming calls, the keychain item holding this computer's identity, and call audio.
+/// Everything else (the protocol, the screens) is Flutter, shared with the later Windows and
+/// Linux builds. One method channel, plus an event channel for the microphone.
+final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, FlutterStreamHandler {
+  private let channel: FlutterMethodChannel
+  private let microphone: FlutterEventChannel
+  private weak var window: NSWindow?
+  private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+  private let audio = CallAudioEngine()
+  private var microphoneSink: FlutterEventSink?
+  private var large = false
+
+  init(messenger: FlutterBinaryMessenger, window: NSWindow) {
+    channel = FlutterMethodChannel(name: "rungic_link/native", binaryMessenger: messenger)
+    microphone = FlutterEventChannel(name: "rungic_link/microphone", binaryMessenger: messenger)
+    self.window = window
+    super.init()
+    channel.setMethodCallHandler { [weak self] call, result in self?.handle(call, result) }
+    microphone.setStreamHandler(self)
+    setUpStatusItem()
+    setUpNotifications()
+  }
+
+  private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    let args = call.arguments as? [String: Any] ?? [:]
+    switch call.method {
+    case "status":
+      setStatus(title: args["title"] as? String ?? "", tooltip: args["tooltip"] as? String ?? "",
+                online: args["online"] as? Bool ?? false)
+      result(nil)
+    case "showWindow":
+      showWindow()
+      result(nil)
+    case "hideWindow":
+      hideWindow()
+      result(nil)
+    case "windowMode":
+      setLarge(args["large"] as? Bool ?? false)
+      result(nil)
+    case "keychainRead":
+      result(Keychain.read(args["key"] as? String ?? ""))
+    case "keychainWrite":
+      let status = Keychain.write(args["key"] as? String ?? "", args["value"] as? String ?? "")
+      result(status == errSecSuccess ? nil : FlutterError(code: "keychain", message: SecCopyErrorMessageString(status, nil) as String?, details: Int(status)))
+    case "notify":
+      notify(id: args["id"] as? String ?? UUID().uuidString, kind: args["kind"] as? String ?? "",
+             title: args["title"] as? String ?? "", body: args["body"] as? String ?? "",
+             info: args["info"] as? [String: String] ?? [:])
+      result(nil)
+    case "unnotify":
+      let ids = [args["id"] as? String ?? ""]
+      UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+      UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+      result(nil)
+    case "audioStart":
+      AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+        DispatchQueue.main.async {
+          guard let self else { return }
+          guard granted else {
+            result(FlutterError(code: "microphone", message: "没有麦克风权限（系统设置 › 隐私与安全性 › 麦克风）", details: nil))
+            return
+          }
+          do {
+            try self.audio.start { [weak self] chunk in
+              DispatchQueue.main.async { self?.microphoneSink?(FlutterStandardTypedData(bytes: chunk)) }
+            }
+            result(nil)
+          } catch {
+            result(FlutterError(code: "audio", message: error.localizedDescription, details: nil))
+          }
+        }
+      }
+    case "audioPlay":
+      if let pcm = args["pcm"] as? FlutterStandardTypedData { audio.play(pcm.data) }
+      result(nil)
+    case "audioStop":
+      audio.stop()
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  // MARK: menu bar
+
+  private func setUpStatusItem() {
+    guard let button = statusItem.button else { return }
+    button.image = NSImage(systemSymbolName: "iphone.slash", accessibilityDescription: "Rungic Link")
+    button.imagePosition = .imageLeading
+    button.toolTip = "Rungic Link"
+    button.target = self
+    button.action = #selector(statusItemClicked(_:))
+    button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+  }
+
+  private func setStatus(title: String, tooltip: String, online: Bool) {
+    guard let button = statusItem.button else { return }
+    button.image = NSImage(systemSymbolName: online ? "iphone" : "iphone.slash", accessibilityDescription: tooltip)
+    button.title = title.isEmpty ? "" : " \(title)"
+    button.toolTip = tooltip
+  }
+
+  @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+    if NSApp.currentEvent?.type == .rightMouseUp {
+      let menu = NSMenu()
+      menu.addItem(withTitle: "打开 Rungic Link", action: #selector(openFromMenu), keyEquivalent: "").target = self
+      menu.addItem(.separator())
+      menu.addItem(withTitle: "退出 Rungic Link", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+      statusItem.menu = menu
+      sender.performClick(nil)
+      statusItem.menu = nil
+      return
+    }
+    if let window, window.isVisible, NSApp.isActive { hideWindow() } else { showWindow() }
+  }
+
+  @objc private func openFromMenu() { showWindow() }
+
+  /// The window appears in the Dock only while it is open (the app is an accessory otherwise).
+  func showWindow() {
+    guard let window else { return }
+    NSApp.setActivationPolicy(.regular)
+    if !large { placeUnderStatusItem(window) }
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  func hideWindow() {
+    window?.orderOut(nil)
+    NSApp.setActivationPolicy(.accessory)
+  }
+
+  /// The panel hangs under the menu-bar item; a page with more to show (SMS, the remote desktop)
+  /// asks for a large window instead.
+  private func setLarge(_ value: Bool) {
+    guard let window, value != large else { return }
+    large = value
+    if value {
+      window.styleMask.insert(.resizable)
+      window.setContentSize(NSSize(width: 1120, height: 740))
+      window.center()
+    } else {
+      window.setContentSize(NSSize(width: 400, height: 640))
+      placeUnderStatusItem(window)
+    }
+  }
+
+  private func placeUnderStatusItem(_ window: NSWindow) {
+    guard let button = statusItem.button, let buttonWindow = button.window else { return }
+    let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+    let visible = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? anchor
+    var origin = NSPoint(x: anchor.midX - window.frame.width / 2, y: anchor.minY - window.frame.height - 6)
+    origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - window.frame.width - 8)
+    window.setFrameOrigin(origin)
+  }
+
+  // MARK: notifications
+
+  private func setUpNotifications() {
+    let center = UNUserNotificationCenter.current()
+    center.delegate = self
+    let reply = UNTextInputNotificationAction(identifier: "reply", title: "回复", options: [],
+                                              textInputButtonTitle: "发送", textInputPlaceholder: "短信")
+    let answer = UNNotificationAction(identifier: "answer", title: "接听", options: [.foreground])
+    let hangup = UNNotificationAction(identifier: "hangup", title: "挂断", options: [.destructive])
+    center.setNotificationCategories([
+      UNNotificationCategory(identifier: "sms", actions: [reply], intentIdentifiers: []),
+      UNNotificationCategory(identifier: "call", actions: [answer, hangup], intentIdentifiers: []),
+    ])
+    center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+  }
+
+  private func notify(id: String, kind: String, title: String, body: String, info: [String: String]) {
+    let content = UNMutableNotificationContent()
+    content.title = title
+    content.body = body
+    content.categoryIdentifier = kind
+    content.userInfo = info
+    content.sound = kind == "call" ? .defaultCritical : .default
+    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+  }
+
+  func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                              withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+    completionHandler([.banner, .sound])
+  }
+
+  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                              withCompletionHandler completionHandler: @escaping () -> Void) {
+    var args: [String: Any] = [
+      "id": response.notification.request.identifier,
+      "action": response.actionIdentifier,
+      "info": response.notification.request.content.userInfo,
+    ]
+    if let input = response as? UNTextInputNotificationResponse { args["text"] = input.userText }
+    channel.invokeMethod("notificationAction", arguments: args)
+    if response.actionIdentifier == UNNotificationDefaultActionIdentifier || response.actionIdentifier == "answer" {
+      showWindow()
+    }
+    completionHandler()
+  }
+
+  // MARK: microphone events
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    microphoneSink = events
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    microphoneSink = nil
+    return nil
+  }
+}
+
+/// This computer's identity as one generic-password item in the login keychain: local to this
+/// Mac and never synchronised (docs/123 §1).
+enum Keychain {
+  private static let service = "com.rungic.link"
+
+  private static func query(_ key: String) -> [String: Any] {
+    [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
+  }
+
+  static func read(_ key: String) -> String? {
+    var query = query(key)
+    query[kSecReturnData as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    var item: CFTypeRef?
+    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+    return String(data: data, encoding: .utf8)
+  }
+
+  static func write(_ key: String, _ value: String) -> OSStatus {
+    SecItemDelete(query(key) as CFDictionary)
+    var item = query(key)
+    item[kSecValueData as String] = Data(value.utf8)
+    item[kSecAttrSynchronizable as String] = false
+    item[kSecAttrLabel as String] = "Rungic Link identity"
+    return SecItemAdd(item as CFDictionary, nil)
+  }
+}
