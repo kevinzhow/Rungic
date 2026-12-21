@@ -72,7 +72,7 @@
 
 - 请求：`{"id":<整数>,"op":"<名称>",...参数}`；`id` 由电脑分配，连接内唯一。
 - 成功：`{"id":<同上>,"ok":true,...结果}`。
-- 失败：`{"id":<同上>,"ok":false,"error":{"code":"<代码>","message":"<给人看的说明>"}}`。
+- 失败：`{"id":<同上>,"ok":false,"error":{"code":"<代码>","message":"<给人看的说明>"}}`；需要电脑端区别处理时另带 `"reason"`（见 §5.4 的 `locked`、`background`）。
 - 推送：`{"event":"<名称>",...}`，没有 `id`。
 - 心跳：任一方 30 秒无数据时发 `{"op":"ping"}`，对方回 `{"op":"pong"}`（无 `id`）；90 秒无任何数据视为断开。
 
@@ -108,7 +108,8 @@
 - `desktop.screens` → `screens: [{"id":"desktop","name":"我的桌面"}, ...]`。第一期只有 `desktop`；助理屏 `ws-N` 等 RemoteSurface 的按屏切换协议合并后再加入。
 - `desktop.session {screen?="desktop"}` → `{"username","password","certSha256","width","height","scalePercent"}`。网关按需执行 `rungic-remote on`（只绑 `127.0.0.1`），密码只经这条加密连接交给电脑。`certSha256` 是 RDP 服务证书指纹，电脑端交给 RemoteSurfaceKit 固定，不再询问用户。
 - `width`、`height`（像素）和 `scalePercent`（桌面缩放，300 即 3 倍）是手机屏幕此刻的尺寸与缩放，网关读得到时才给。电脑端**必须**正好按这个尺寸和缩放（RDP 的桌面尺寸与 desktop scale factor）请求画面，不得改变手机输出的尺寸或缩放：RemoteSurface Host 会把请求的尺寸和缩放直接用到手机的真实屏幕上。回复里没有这三个字段时（网关日志写明原因），任何请求都可能改动手机屏幕，电脑端不要自己猜一个尺寸。
-- 手机桌面只有在 Rungic 应用位于前台时才有画面（KWin 画进这个应用的窗口；被别的应用、锁屏或黑屏盖住时安卓不再给它出帧，docs/research/97 §5）。所以 `desktop.session` 先把桌面请到屏幕上：设备后端（root）点亮屏幕、收起不需要验证的锁屏（滑动或无）、把 Rungic 调到前台，最多等 6 秒，等到 Rungic 报告在前台。锁屏要 PIN、图案或密码时不替用户解锁，回 `unavailable`，`message` 为“手机已锁屏，先在手机上解锁再试”；其他原因没到前台时为“手机桌面不在前台，先在手机上打开 Rungic 再试”。电脑端把它作为打不开的原因显示，不连接，也就不会给出一张冻住的画面。
+- 手机桌面只有在 Rungic 应用位于前台时才有画面（KWin 画进这个应用的窗口；被别的应用、锁屏或黑屏盖住时安卓不再给它出帧，docs/research/97 §5）。所以 `desktop.session` 先把桌面请到屏幕上：设备后端（root）点亮屏幕、收起不需要验证的锁屏（滑动或无）、把 Rungic 调到前台，最多等 6 秒，等到 Rungic 报告在前台。锁屏要 PIN、图案或密码时，设备后端仍点亮屏幕并调出锁屏的输入界面，网关立刻回 `unavailable`，`reason` 为 `locked`，`message` 为“手机已锁屏，直接在键盘上输 PIN”；其他原因没到前台时 `reason` 为 `background`，`message` 为“手机桌面不在前台，先在手机上打开 Rungic 再试”。电脑端不连接，也就不会给出一张冻住的画面。
+- 电脑端收到 `reason` 为 `locked` 时显示上面那句话和已输入的位数（只显示圆点），把电脑键盘上的数字、退格和回车逐个用 `desktop.unlock`（`{"key": "0"…"9" | "backspace" | "enter"}`）转给手机锁屏；回 `{"locked": false}` 后直接重新打开远程桌面。设备后端只在锁屏还在时注入按键，回车后等解锁最多 1.5 秒，解锁后把 Rungic 调到前台。PIN 只转发：电脑端、网关、设备后端都不存、不写日志（网关的调试日志和 actions.log 都不记这条请求的内容）。图案锁无法用键盘输入，只能在手机上解。
 - 交出账号前，网关还会结束手机 KWin 里残留的触摸点（`rungic-remote release-touch`）：残留一个按下没抬起的触摸点时，KWin 不再移动指针焦点，电脑上的点击全部落空（G100，2026-12-21）。做法不点到任何东西，见“实现（第一片）”的“与契约有出入或契约未写明的地方”。
 
 ## 6. 通话音频（`rl-audio/1`）
@@ -143,7 +144,7 @@ RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
 - 真实去电、来电接通与通话音频只在 G100 上验证过音频接口本身（[63](63-call-proxy.md)）；`answer` 接通蜂窝来电未验收。
 - 手机端“连接电脑”确认界面放在安卓应用还是 Plasma，由实现任务决定；要求手机在两个环境下都能看到并确认。
 - 远程桌面看到一半，手机上的人切到别的应用、锁屏或按电源键时，画面仍会停在最后一帧，电脑端没有提示（§5.4 只在开始时检查）。要提示需要网关在 rl-rdp 期间盯着 `foreground` 并通知电脑，协议里还没有这条事件。
-- 锁屏有 PIN 等验证时远程桌面打不开。让 Rungic 在锁屏之上显示（`setShowWhenLocked`）技术上可行，但等于锁着的手机屏幕上谁都能用 Linux 桌面，要不要做由 Kevin 决定。
+- 锁屏有 PIN 等验证时，远程桌面要先在电脑键盘上输 PIN（§5.4）。让 Rungic 在锁屏之上显示（`setShowWhenLocked`）可以不解锁就看，但等于锁着的手机屏幕上谁都能用 Linux 桌面，要不要做由 Kevin 决定。
 - 相册（`rl-media/1`）、通话记录、通知镜像在后续版本定义。
 
 ## 实现（第一片）
@@ -180,7 +181,7 @@ RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
 - **短信**：平台桥 `list` 每次最多 100 条、没有 `before`，且草稿和发件箱也占名额。`sms.threads` 由最近 100 条分组（号码按 `SmsState.sameNumber` 归并），`count`、`unread` 只在这 100 条内，另给 `truncated`；`sms.list` 的 `before` 翻页也只在该号码最近 100 条内，超出时 `truncated`。草稿、发件箱、失败（`box` 不是 inbox/sent）不列出。翻得更远需要平台桥加 `before`。
 - **通话**：InCallBridge 只给 `id`、`state`、`number`。`direction` 由网关第一次看到的状态推断（响铃为 `in`，拨号中或从电脑拨出为 `out`；网关启动时已接通的通话没有 `direction`），`since` 是网关看到该状态的时间；从列表消失的通话在 `call.state` 里报一次 `ended`。CallDaemon 受理拨号时通话还没进列表，`call.dial` 最多等 10 秒找到新通话后回 `{"call":{...}}`，找不到回 `{"call":null}`。`call.mute` 回 `unavailable`（InCallBridge 的 `mute` 只有 root 能调，CallDaemon 不转发）。
 - **远程桌面**：`desktop.session` 在 `rungic-remote on` 之后执行 `rungic-remote geometry`，当场读手机桌面的尺寸和缩放，不写死：`width`、`height` 取 Host `status` 的 `monitors[]` 里 `index` 等于 `host.json` `monitor` 的那项；`scalePercent` 取同名 KScreen 输出（`kscreen-doctor -j`，在手机桌面的会话里运行，即 `desktop.json` 的 `wayland`、`dbus`）的 `scale` × 100（四舍五入）。读不到时会话照常给出，只是不带这三个字段，网关日志写明原因。原因：RemoteSurface Host 1.4.3 的 Plasma 后端把观看端请求的尺寸和缩放用到手机的真实输出 WL-0 上，不理会 `desktop.json` 的 `resizable: false`；不请求缩放的客户端让手机整场会话变成 1 倍缩放，正好请求 1080×2400、300% 时手机不变（G100，2026-12-21）。`rungic-remote` 未运行时才执行 `rungic-remote on`（运行中的不重启，免得踢掉正在看的人）；它的 `host.json` 若已改成别的地址，rl-rdp 连不上 `127.0.0.1:3390` 会回 `unavailable`。`certSha256` 为小写十六进制。
-- **远程桌面前的准备**（§5.4）：设备后端的 `desktop-show`（`DeviceDaemon`，root）依次 `cmd power wakeup`（屏幕没亮时）、`cmd window dismiss-keyguard`（仅当 `KeyguardManager.isDeviceSecure()` 为假且锁屏在显示）、`am start -n com.rungic.plasma/.MainActivity -f 0x10020000`，回 `{"ok","woke","secure","locked"}`；网关随后每 0.25 秒问一次平台桥 `status` 的 `foreground`，6 秒为限。都不是输入事件。旧 APK 没有 `desktop-show` 时只等待。`rungic-remote release-touch` 在手机桌面的 KWin 上执行 `rungic-workspace-input` 的 `touch-cancel`：在所有输出之外（-32768, -32768）按下一个触摸点（id 0x7fff）再取消，做两遍。取消会结束座位上所有触摸点，持有触摸点的客户端收到 `wl_touch.cancel`；按下的那一点之下没有窗口，没有客户端收到它，所以什么也没被点到。只发取消不够：KWin 6.6.6 自己的活动触摸点列表为空时会丢掉取消，而座位上残留的点仍在（`TouchInputRedirection::cancel`）。做两遍是因为卡住的三指手势会让 `GlobalShortcutFilter` 吞掉第一次取消。`tools/system/tests/touch_cancel.py` 在无头 KWin 上验证：手指按住时另一窗口的点击落空，`touch-cancel` 后同一点击生效，两个窗口都没有收到新的触摸、按下或点击。没有复现出手机上触摸点是怎么残留的。
+- **远程桌面前的准备**（§5.4）：设备后端的 `desktop-show`（`DeviceDaemon`，root）依次 `cmd power wakeup`（屏幕没亮时）、`cmd window dismiss-keyguard`（锁屏在显示时；不需要验证的锁屏就此收起，需要验证的弹出输入界面）、`am start -n com.rungic.plasma/.MainActivity -f 0x10020000`，回 `{"ok","woke","secure","locked"}`；网关随后每 0.25 秒问一次平台桥 `status` 的 `foreground`，6 秒为限。都不是输入事件。旧 APK 没有 `desktop-show` 时只等待。`keyguard-key`（root）把一个键作为 `KeyEvent`（数字为 `KEYCODE_0`…`9`，退格 `KEYCODE_DEL`，回车 `KEYCODE_ENTER`）经 `InputManager.injectInputEvent` 注入，屏幕黑了先点亮并再次调出输入界面，锁屏已解开时不注入；回 `{"locked"}`。错误帧多了可选的 `reason` 字段（`protocol.error`），让电脑端不靠解析中文提示来区分锁屏和不在前台。`rungic-remote release-touch` 在手机桌面的 KWin 上执行 `rungic-workspace-input` 的 `touch-cancel`：在所有输出之外（-32768, -32768）按下一个触摸点（id 0x7fff）再取消，做两遍。取消会结束座位上所有触摸点，持有触摸点的客户端收到 `wl_touch.cancel`；按下的那一点之下没有窗口，没有客户端收到它，所以什么也没被点到。只发取消不够：KWin 6.6.6 自己的活动触摸点列表为空时会丢掉取消，而座位上残留的点仍在（`TouchInputRedirection::cancel`）。做两遍是因为卡住的三指手势会让 `GlobalShortcutFilter` 吞掉第一次取消。`tools/system/tests/touch_cancel.py` 在无头 KWin 上验证：手指按住时另一窗口的点击落空，`touch-cancel` 后同一点击生效，两个窗口都没有收到新的触摸、按下或点击。没有复现出手机上触摸点是怎么残留的。
 - **配对**：`pair.reveal` 成功回 `{"id":3,"ok":true}`（§4 未写）。手机先点“不一致”或超时时电脑还没发 `pair.confirm`，网关回 `{"id":null,"ok":false,"error":{"code":"rejected"}}` 后关闭。锁定按来源地址计（3 次失败：`bad_commit`、手机拒绝、超时、显示数字后断开），锁定期间 `pair.begin` 回 `busy`；只有配对模式下才计时 120 秒（从 `pair.begin` 起）。`platform` 取 `macos`/`windows`/`linux`/`android`/`ios`/`other`；电脑证书须能被 OpenSSL 当作信任锚载入，否则 `invalid`。`peers.json` 每项另存证书本身（base64 DER），供重建 TLS 信任锚。
 - **控制连接**：网关 30 秒没收到数据就发一次 `ping`，90 秒没收到任何数据断开。没有 `id` 的 `{"op":"peer.forget"}` 直接移除；带 `id` 时先回成功再断开。超过 1 MiB 的行回 `invalid` 后断开，其余坏行回 `invalid`（`id` 为 null）并继续。
 - **actions.log**：除 §8 要求的 `sms.send`（号码）和 `call.dial`（号码），还记配对、移除和 `desktop.session`（不含密码）。

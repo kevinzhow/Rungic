@@ -329,19 +329,74 @@ def test_a_session_brings_the_phone_desktop_to_the_front_then_releases_touches_b
 
 
 # covers: desktop.rungic-link/E6
-@pytest.mark.parametrize('shown, message', [
-    ({'ok': True, 'woke': True, 'secure': True, 'locked': True}, backends.LOCKED),
-    ({'ok': True, 'woke': False, 'secure': False, 'locked': False}, backends.BACKGROUND),
-    ({'error': 'Unsupported device operation'}, backends.BACKGROUND),      # an APK from before desktop-show
-], ids=['secure-lock-screen', 'stays-behind', 'old-device-backend'])
-def test_a_desktop_that_cannot_come_to_the_front_is_refused_with_why_not_a_frozen_frame(tmp_path, shown, message):
+@pytest.mark.parametrize('shown', [
+    {'ok': True, 'woke': False, 'secure': False, 'locked': False},
+    {'error': 'Unsupported device operation'},                             # an APK from before desktop-show
+], ids=['stays-behind', 'old-device-backend'])
+def test_a_desktop_that_does_not_come_to_the_front_is_refused_with_why_not_a_frozen_frame(tmp_path, shown):
     asked = []
     desktop, _ = desktop_backend(tmp_path, asked, shown=shown, foreground=(False,))
     with pytest.raises(protocol.LinkError) as caught:
         desktop.session()
-    assert caught.value.code == 'unavailable' and caught.value.message == message
+    assert (caught.value.code, caught.value.message, caught.value.reason) == ('unavailable', backends.BACKGROUND, 'background')
     # Asked until the deadline; the Host neither started nor given a touch-cancel.
     assert asked[0] == 'desktop-show' and set(asked[1:]) == {'status'} and len(asked) > 10
+
+
+# covers: desktop.rungic-link/E6
+def test_a_secure_lock_screen_is_reported_at_once_for_the_computer_to_type_the_pin(tmp_path):
+    asked = []
+    desktop, _ = desktop_backend(tmp_path, asked, shown={'ok': True, 'woke': True, 'secure': True, 'locked': True},
+                                 foreground=(False,))
+    with pytest.raises(protocol.LinkError) as caught:
+        desktop.session()
+    assert (caught.value.code, caught.value.message, caught.value.reason) == ('unavailable', backends.LOCKED, 'locked')
+    assert asked == ['desktop-show']
+    assert protocol.error(7, 'unavailable', backends.LOCKED, 'locked') == \
+        {'id': 7, 'ok': False, 'error': {'code': 'unavailable', 'message': backends.LOCKED, 'reason': 'locked'}}
+
+
+class Keyguard:
+    """The device backend's keyguard-key: records the keys (to check them), answers locked until
+    the PIN's enter."""
+    def __init__(self, pin='2468'):
+        self.pin, self.typed, self.requests = pin, '', []
+
+    def request(self, data, timeout, **kwargs):
+        self.requests.append(dict(data))
+        key = data['key']
+        if key == 'enter':
+            locked = self.typed != self.pin
+            self.typed = ''
+            return {'locked': locked}
+        self.typed = self.typed[:-1] if key == 'backspace' else self.typed + key
+        return {'locked': True}
+
+
+# covers: desktop.rungic-link/E6
+def test_pin_keys_typed_on_the_computer_reach_the_lock_screen_and_are_never_logged(home, caplog):
+    root, paths = home
+    keyguard = Keyguard()
+    gateway = make_gateway(paths, Backends(desktop=backends.DesktopBackend(module=keyguard)),
+                           confirmer=pairing.AutoConfirmer())
+    caplog.set_level('DEBUG')
+    with Running(gateway) as running:
+        client = Client(root / 'computer')
+        client.pair(running.where, 'laptop')
+        connection, _ = client.control(running.where)
+        keys = ['2', '4', '9', 'backspace', '6', '8', 'enter']
+        replies = [client.request(connection, n, 'desktop.unlock', key=k) for n, k in enumerate(keys, 1)]
+        with pytest.raises(LinkFailure) as caught:
+            client.request(connection, 99, 'desktop.unlock', key='a')
+        connection.close()
+    assert [r.get('locked') for r in replies] == [True] * 6 + [False]
+    assert [r['key'] for r in keyguard.requests] == keys
+    assert {r['op'] for r in keyguard.requests} == {'keyguard-key'}
+    assert caught.value.code == 'invalid'
+    # Neither the gateway's log nor actions.log mentions the keys or the PIN.
+    actions = paths.actions.read_text() if paths.actions.exists() else ''
+    assert 'unlock' not in caplog.text and 'unlock' not in actions and 'key' not in actions
+    assert '2468' not in caplog.text + actions and '249' not in caplog.text + actions
 
 
 # covers: desktop.rungic-link/E6

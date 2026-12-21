@@ -38,16 +38,20 @@ Map<String, Object?> decodeFrame(String line) {
 /// names: `closed` (the connection ended), `timeout`, `wrong_phone` (another certificate than
 /// the paired one).
 class LinkError implements Exception {
-  const LinkError(this.code, [this.message = '']);
+  const LinkError(this.code, [this.message = '', this.reason]);
 
   factory LinkError.fromJson(Object? json) => switch (json) {
-    {'code': final String code, 'message': final String message} => LinkError(code, message),
+    {'code': final String code, 'message': final String message} =>
+      LinkError(code, message, switch (json) { {'reason': final String reason} => reason, _ => null }),
     {'code': final String code} => LinkError(code),
     _ => const LinkError('invalid', 'an error without a code'),
   };
 
   final String code;
   final String message;
+
+  /// What to act on beyond [code]: `desktop.session` says `locked` (type the PIN, §5.4) or `background`.
+  final String? reason;
 
   @override
   String toString() => message.isEmpty || message == code ? code : '$code: $message';

@@ -29,10 +29,10 @@ AUDIO_FORMAT = {'format': 's16le', 'rate': 24000, 'channels': 1}
 class LinkError(Exception):
     """A request's failure as §5 reports it: a code from CODES and a message for people."""
 
-    def __init__(self, code, message=''):
+    def __init__(self, code, message='', reason=None):
         assert code in CODES, code
         super().__init__(message or code)
-        self.code, self.message = code, message or code
+        self.code, self.message, self.reason = code, message or code, reason
 
 
 class FramingError(Exception):
@@ -56,8 +56,12 @@ def ok(request_id, **fields):
     return {'id': request_id, 'ok': True, **fields}
 
 
-def error(request_id, code, message=''):
-    return {'id': request_id, 'ok': False, 'error': {'code': code, 'message': message or code}}
+def error(request_id, code, message='', reason=None):
+    """`reason`: what a client acts on beyond the code (desktop.session's `locked`, `background`)."""
+    detail = {'code': code, 'message': message or code}
+    if reason:
+        detail['reason'] = reason
+    return {'id': request_id, 'ok': False, 'error': detail}
 
 
 def error_line(code, message=''):

@@ -384,8 +384,9 @@ def certificate_sha256(path):
 
 
 SHOW_WAIT_S = 6           # how long desktop.session waits for Rungic to come to the front
-LOCKED = '手机已锁屏，先在手机上解锁再试'
+LOCKED = '手机已锁屏，直接在键盘上输 PIN'
 BACKGROUND = '手机桌面不在前台，先在手机上打开 Rungic 再试'
+UNLOCK_KEYS = frozenset([*'0123456789', 'backspace', 'enter'])
 
 
 class DesktopBackend:
@@ -442,15 +443,18 @@ class DesktopBackend:
     def show(self):
         """Wake the phone, put away a lock screen that asks for nothing and bring Rungic to the front
         (the device backend's `desktop-show`, as root: no tap), then wait for Rungic to say it is in
-        front. A lock screen with a PIN, pattern or password stays: the session is refused with
-        LOCKED, as it is with BACKGROUND when Rungic does not come to the front; never a frozen frame.
-        A device backend without `desktop-show` (older APK): only the wait."""
+        front. A lock screen with a PIN, pattern or password stays, showing its entry: the session is
+        refused at once with LOCKED (reason `locked`: the computer offers to type the PIN, unlock_key),
+        and with BACKGROUND when Rungic does not come to the front; never a frozen frame. A device
+        backend without `desktop-show` (older APK): only the wait."""
         try:
             shown = self.platform({'op': 'desktop-show'}, 10)
         except (OSError, ValueError) as e:
             shown = {'error': e.__class__.__name__}
         if 'error' in shown:
             log.warning('desktop.session: the phone was not brought to the front: %s', str(shown['error'])[-200:])
+        if shown.get('secure') and shown.get('locked'):
+            raise LinkError('unavailable', LOCKED, reason='locked')       # its PIN entry is up: no wait
         deadline = self.clock() + SHOW_WAIT_S
         while True:
             try:
@@ -461,7 +465,21 @@ class DesktopBackend:
             if self.clock() >= deadline:
                 break
             self.sleep(0.25)
-        raise LinkError('unavailable', LOCKED if shown.get('secure') and shown.get('locked') else BACKGROUND)
+        raise LinkError('unavailable', BACKGROUND, reason='background')
+
+    def unlock_key(self, key):
+        """One key of the lock screen's PIN, typed on the computer, to the phone's lock screen (the
+        device backend's `keyguard-key`, as root; it presses nothing while the phone is unlocked).
+        Never kept and never logged, not even on failure: only the error's class goes to the log."""
+        try:
+            reply = self.platform({'op': 'keyguard-key', 'key': key}, 10)
+        except (OSError, ValueError) as e:
+            log.warning('desktop.unlock: the phone did not take the key: %s', e.__class__.__name__)
+            raise LinkError('unavailable', '手机没有收到按键') from None
+        if 'error' in reply or not isinstance(reply.get('locked'), bool):
+            log.warning('desktop.unlock: the phone did not take the key')
+            raise LinkError('unavailable', '手机没有收到按键')
+        return {'locked': reply['locked']}
 
     def release_touch(self):
         """End any touch point the phone's KWin still holds (`rungic-remote release-touch`): one left
