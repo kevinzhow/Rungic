@@ -1,0 +1,176 @@
+// Keeping the paired phone connected (docs/123 §2, §5): racing its addresses, the port `hello`
+// reports, reconnecting, following the LAN, forgetting.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rungic_link_desktop/src/protocol/connection.dart';
+import 'package:rungic_link_desktop/src/protocol/identity.dart';
+import 'package:rungic_link_desktop/src/protocol/phone_link.dart';
+import 'package:rungic_link_desktop/src/protocol/store.dart';
+import 'package:rungic_link_desktop/src/protocol/wire.dart';
+
+import 'support/fake_gateway.dart';
+
+final phone = LinkIdentity.generate();
+final computer = LinkIdentity.generate();
+
+/// A gateway that greets with `hello` reporting [reportedPort] (its own port by default) and
+/// records what the computer sends.
+class Phone {
+  Phone._(this.server);
+
+  static Future<Phone> start({LinkIdentity? identity, int? reportedPort}) async {
+    late Phone running;
+    final server = await FakeGateway.start(identity ?? phone, trusted: [computer], onConnection: (peer) async {
+      running.connections++;
+      peer.send({'event': 'hello', 'v': 1, 'name': 'G100', 'port': reportedPort ?? running.port,
+                 'grants': ['sms', 'calls', 'desktop'], 'device': {'battery': 76, 'network': 'wifi'}});
+      await peer.forEach((frame) {
+        running.received.add(frame);
+        if (frame['op'] == 'device.status') peer.send({'id': frame['id'], 'ok': true, 'battery': 75});
+      });
+    });
+    running = Phone._(server);
+    addTearDown(server.close);
+    return running;
+  }
+
+  final FakeGateway server;
+  final received = <Map<String, Object?>>[];
+  int connections = 0;
+
+  int get port => server.port;
+
+  void push(Map<String, Object?> event) {
+    for (final peer in server.peers) {
+      if (!peer.closed.isCompleted) peer.send(event);
+    }
+  }
+
+  void dropAll() {
+    for (final peer in server.peers) {
+      peer.socket.destroy();
+    }
+  }
+}
+
+Future<(PhoneLink, PhoneStore)> link(List<PhoneRecord> records, {ValueListenable<List<PhoneAdvert>>? adverts}) async {
+  final folder = await Directory.systemTemp.createTemp('rungic-link-test-');
+  addTearDown(() => folder.delete(recursive: true));
+  final store = PhoneStore(File('${folder.path}/phones.json'));
+  await store.save(records);
+  final link = PhoneLink(
+    identity: computer,
+    store: store,
+    adverts: adverts,
+    retryDelays: const [Duration(milliseconds: 100)],
+    headStart: const Duration(milliseconds: 300),
+  );
+  addTearDown(link.dispose);
+  return (link, store);
+}
+
+PhoneRecord record({List<PhoneAddress> addresses = const [], int? port}) =>
+    PhoneRecord(id: phone.id, name: 'G100', addresses: addresses, port: port);
+
+Future<void> until(bool Function() condition, {Duration timeout = const Duration(seconds: 10)}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!condition()) {
+    if (DateTime.now().isAfter(deadline)) throw TimeoutException('condition not met');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+}
+
+void main() {
+  // covers: desktop.rungic-link-mac/E3
+  test('connects, reads hello and stores the port it reports', () async {
+    final running = await Phone.start(reportedPort: 47391);
+    final (phoneLink, store) = await link([record(addresses: [const PhoneAddress('127.0.0.1', Route.manual)], port: running.port)]);
+    await phoneLink.start();
+    await until(() => phoneLink.status == LinkStatus.online);
+    expect(phoneLink.hello?.port, 47391);
+    expect(phoneLink.device?.battery, 76);
+    expect((await store.load()).single.port, 47391);
+
+    expect((await phoneLink.request('device.status'))['battery'], 75);
+    running.push({'event': 'device.status', 'device': {'battery': 40, 'network': 'cellular'}});
+    final call = phoneLink.events.firstWhere((e) => e.name == 'call.state');
+    running.push({'event': 'call.state', 'calls': []});
+    await call;
+    expect(phoneLink.device?.battery, 40);
+  });
+
+  // covers: desktop.rungic-link-mac/E3
+  test('reconnects when the connection ends', () async {
+    final running = await Phone.start();
+    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', Route.manual)], port: running.port)]);
+    await phoneLink.start();
+    await until(() => phoneLink.status == LinkStatus.online);
+    running.dropAll();
+    await until(() => phoneLink.status != LinkStatus.online);
+    await until(() => phoneLink.status == LinkStatus.online);
+    expect(running.connections, 2);
+  });
+
+  // covers: desktop.rungic-link-mac/E3
+  test('follows the phone to a new port seen on the LAN', () async {
+    final before = await Phone.start();
+    final adverts = ValueNotifier<List<PhoneAdvert>>([]);
+    final (phoneLink, store) = await link(
+      [record(addresses: [const PhoneAddress('127.0.0.1', Route.mesh)], port: before.port)],
+      adverts: adverts,
+    );
+    await phoneLink.start();
+    await until(() => phoneLink.status == LinkStatus.online);
+
+    // The gateway restarts on another port: the stored one no longer answers.
+    await before.server.close();
+    final after = await Phone.start();
+    await until(() => phoneLink.status == LinkStatus.offline);
+    adverts.value = [PhoneAdvert(name: 'G100', idPrefix: phone.id.substring(0, 16), hosts: ['127.0.0.1'], port: after.port)];
+    await until(() => phoneLink.status == LinkStatus.online);
+    expect(phoneLink.endpoint, Endpoint('127.0.0.1', after.port));
+    expect(phoneLink.endpoint?.route, Route.lan);
+    expect((await store.load()).single.port, after.port);
+  });
+
+  // covers: desktop.rungic-link-mac/E3
+  test('races the addresses: LAN goes first and an impostor never wins', () async {
+    final lan = await Phone.start();
+    final mesh = await Phone.start();
+    final impostor = await Phone.start(identity: LinkIdentity.generate());
+    final adverts = ValueNotifier([
+      PhoneAdvert(name: 'G100', idPrefix: phone.id.substring(0, 16), hosts: ['127.0.0.1'], port: lan.port),
+    ]);
+    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', Route.mesh)], port: mesh.port)], adverts: adverts);
+    await phoneLink.start();
+    await until(() => phoneLink.status == LinkStatus.online);
+    expect(phoneLink.endpoint?.route, Route.lan);
+    expect(phoneLink.endpoint?.port, lan.port);
+
+    // Only the impostor on the LAN: the mesh address wins after the head start.
+    await phoneLink.forget();
+    final (second, _) = await link(
+      [record(addresses: [const PhoneAddress('127.0.0.1', Route.mesh)], port: mesh.port)],
+      adverts: ValueNotifier([PhoneAdvert(name: 'G100', idPrefix: phone.id.substring(0, 16), hosts: ['127.0.0.1'], port: impostor.port)]),
+    );
+    await second.start();
+    await until(() => second.status == LinkStatus.online);
+    expect(second.endpoint, Endpoint('127.0.0.1', mesh.port));
+  });
+
+  // covers: desktop.rungic-link-mac/E3
+  test('forgetting tells the phone and clears the record', () async {
+    final running = await Phone.start();
+    final (phoneLink, store) = await link([record(addresses: [const PhoneAddress('127.0.0.1', Route.manual)], port: running.port)]);
+    await phoneLink.start();
+    await until(() => phoneLink.status == LinkStatus.online);
+    await phoneLink.forget();
+    await until(() => running.received.isNotEmpty);
+    expect(running.received.last, {'op': 'peer.forget'});
+    expect(phoneLink.status, LinkStatus.unpaired);
+    expect(await store.load(), isEmpty);
+  });
+}

@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 168 条功能、762 条体验，其中 713 条有检查。
+共 169 条功能、767 条体验，其中 717 条有检查。
 
 ## Agent 能力
 
@@ -2548,6 +2548,22 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - pasta 的端口转发在启动时固定：网关端口改了，局域网要等 pasta 下次启动（重启 Linux，或在 Linux 里以 root 结束 /run/rungic-own-network/status.json 记的 pasta，所有 Linux 连接会断一下）。转发进 Linux 的端口在网关没开时也在，连上即断。 [docs/123-rungic-link.md](../docs/123-rungic-link.md) [docs/116-own-network.md](../docs/116-own-network.md)
 - 组网转发进来的连接在网关看来都来自 127.0.0.1（pasta 把网关地址映射到容器回环），配对失败的锁定对所有组网来源共用一个计数。若 SwiftWire 那层 pasta 开着 `-t auto`，它会把该命名空间里监听的端口反向转回容器；rungic-link-mesh 只在网关已占住端口时才监听，避免被抢，实机要核对那层 pasta 的参数。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - 安卓 NSD 的平台桥操作（AndroidNsdBridge）已编译（javac + d8），未打进 APK、未在手机上运行；Android 16 的本地网络权限等是否影响 NsdManager 注册未核。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+
+文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)
+
+#### 电脑端 Rungic Link（macOS 第一版）（实验）
+
+`desktop.rungic-link-mac` · Linux 系统功能 — Mac 上的菜单栏应用（Flutter 界面与协议层，Swift 原生层）：和 Rungic 手机配对后，在电脑上看和发短信、接打电话（通话声音可转到电脑，回声消除），并打开手机的远程桌面（RemoteSurfaceKit）。协议层是纯 Dart，以后 Windows、Linux 共用；平台相关的只有菜单栏、通知、通话音频和钥匙串。相册第二期。
+
+- **E1** 配对用数字比较：电脑上选局域网里发现的手机或填地址（IP、域名、组网名），两端显示同一个 6 位数字，电脑上点“一致”后等手机确认，记下手机的 id、名称、地址和端口。手机拒绝、不在“连接电脑”界面或暂停配对时，电脑上说明原因。电脑的身份（P-256 自签名证书，id 为证书 DER 的 SHA-256）只生成一次，私钥在钥匙串（仅本机，不同步）。（单元测试）
+- **E2** 控制连接每次都核对手机证书的 id，不是配对的那台就在发送任何内容前断开。请求按 id 对上回复，推送夹在中间不影响；回应手机的 ping，30 秒收不到数据先 ping，90 秒收不到任何数据断开。（单元测试）
+- **E3** 已配对的手机所有已知地址并行连接，局域网地址先发起 300 ms，先完成 TLS 且 id 对上的胜出；断开后自动重连；hello 报的端口存进配对记录，局域网上发现手机换了端口或地址就跟过去。电脑上移除手机时通知手机忘掉这台电脑。（单元测试）
+- **E4** 远程桌面经 rl-rdp/1：电脑在 127.0.0.1 开临时端口，RemoteSurfaceKit 连它，字节原样到手机的 RemoteSurface Host，RDP 证书按 desktop.session 的指纹固定、不问用户。通话声音经 rl-audio/1：先发格式行，收到 ok 后双向 24 kHz PCM；手机拒绝时显示它给的原因。（单元测试）
+- **E5** 菜单栏图标显示手机是否在线、走的哪条路、电量；新短信和来电弹系统通知（短信可在通知里回复，来电可接听或挂断）；接管通话声音时用 AVAudioEngine 语音处理做回声消除。只在打开窗口时出现在 Dock。（缺口：还没有和真实手机联调；Mac 上只验证了构建与启动。；只能在手机上看：菜单栏、系统通知、麦克风与回声消除只在 Mac 上有，离线测试只覆盖协议层。）
+
+注意：
+- 证书库只会写 UTCTime，电脑证书的有效期到 2049 年底，不是 §1 说的 100 年。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- 远程桌面依赖 RemoteSurfaceKit（Myoland/RemoteSurface#26，未合并）的固定提交；原生库 librdpbridge.dylib 要先在 Mac 上用 RemoteSurface 的 native/build-macos.sh 编好，再由 apps/rungic_link_desktop/tool/build-macos.sh 放进应用。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 
 文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)
 

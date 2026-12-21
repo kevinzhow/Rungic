@@ -1037,6 +1037,35 @@ features:
       - tools/tests/test_rungic_link.py
     docs: [docs/123-rungic-link.md]
 
+  - id: desktop.rungic-link-mac
+    title: 电脑端 Rungic Link（macOS 第一版）
+    scenario: desktop.companion
+    status: experimental
+    platform: linux
+    interfaces: []
+    summary: Mac 上的菜单栏应用（Flutter 界面与协议层，Swift 原生层）：和 Rungic 手机配对后，在电脑上看和发短信、接打电话（通话声音可转到电脑，回声消除），并打开手机的远程桌面（RemoteSurfaceKit）。协议层是纯 Dart，以后 Windows、Linux 共用；平台相关的只有菜单栏、通知、通话音频和钥匙串。相册第二期。
+    experience:
+      - id: E1
+        text: 配对用数字比较：电脑上选局域网里发现的手机或填地址（IP、域名、组网名），两端显示同一个 6 位数字，电脑上点“一致”后等手机确认，记下手机的 id、名称、地址和端口。手机拒绝、不在“连接电脑”界面或暂停配对时，电脑上说明原因。电脑的身份（P-256 自签名证书，id 为证书 DER 的 SHA-256）只生成一次，私钥在钥匙串（仅本机，不同步）。
+      - id: E2
+        text: 控制连接每次都核对手机证书的 id，不是配对的那台就在发送任何内容前断开。请求按 id 对上回复，推送夹在中间不影响；回应手机的 ping，30 秒收不到数据先 ping，90 秒收不到任何数据断开。
+      - id: E3
+        text: 已配对的手机所有已知地址并行连接，局域网地址先发起 300 ms，先完成 TLS 且 id 对上的胜出；断开后自动重连；hello 报的端口存进配对记录，局域网上发现手机换了端口或地址就跟过去。电脑上移除手机时通知手机忘掉这台电脑。
+      - id: E4
+        text: 远程桌面经 rl-rdp/1：电脑在 127.0.0.1 开临时端口，RemoteSurfaceKit 连它，字节原样到手机的 RemoteSurface Host，RDP 证书按 desktop.session 的指纹固定、不问用户。通话声音经 rl-audio/1：先发格式行，收到 ok 后双向 24 kHz PCM；手机拒绝时显示它给的原因。
+      - id: E5
+        text: 菜单栏图标显示手机是否在线、走的哪条路、电量；新短信和来电弹系统通知（短信可在通知里回复，来电可接听或挂断）；接管通话声音时用 AVAudioEngine 语音处理做回声消除。只在打开窗口时出现在 Dock。
+        device: 菜单栏、系统通知、麦克风与回声消除只在 Mac 上有，离线测试只覆盖协议层。
+        gap: 还没有和真实手机联调；Mac 上只验证了构建与启动。
+    pitfalls:
+      - text: 证书库只会写 UTCTime，电脑证书的有效期到 2049 年底，不是 §1 说的 100 年。
+        docs: [docs/123-rungic-link.md]
+      - text: 远程桌面依赖 RemoteSurfaceKit（Myoland/RemoteSurface#26，未合并）的固定提交；原生库 librdpbridge.dylib 要先在 Mac 上用 RemoteSurface 的 native/build-macos.sh 编好，再由 apps/rungic_link_desktop/tool/build-macos.sh 放进应用。
+        docs: [docs/123-rungic-link.md]
+    code:
+      - apps/rungic_link_desktop/
+    docs: [docs/123-rungic-link.md]
+
   # ---------------------------------------------------------------- desktop.manage
   - id: desktop.power
     title: 亮屏、息屏与电池
