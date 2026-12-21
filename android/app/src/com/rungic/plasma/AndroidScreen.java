@@ -30,24 +30,34 @@ final class AndroidScreen {
     private final Context context;
     private final AndroidNetworkBridge root;
     private final String apk;
+    private final File stateDir;
 
     AndroidScreen(Context context,AndroidNetworkBridge root,String apk) {
+        this(context,root,apk,new File("."));
+    }
+
+    AndroidScreen(Context context,AndroidNetworkBridge root,String apk,File stateDir) {
         this.context=context;
         this.root=root;
         this.apk=apk;
+        this.stateDir=stateDir;
     }
 
-    /** Profiles: lan (local network: 864x1920, 60 fps, 8 Mb/s), mesh (SwiftWire: 720x1600, 30 fps, 4 Mb/s). */
+    /** Profiles: lan (local network: 864x1920, 90 fps, 90 Hz display lock, 8 Mb/s),
+     * mesh (SwiftWire: 720x1600, 30 fps, 4 Mb/s). Both set operating-rate=240 (keeps the
+     * Qualcomm encoder off its 30 fps DVFS OPP) and color-standard=4 (BT.601 VUI so Apple
+     * VideoToolbox stays on native NV12). */
     static String arguments(String profile,String version) {
-        String size,fps,rate;
+        String size,fps,rate,mirrorRate;
         switch(profile) {
-            case "lan": size="1920";fps="60";rate="8000000";break;
-            case "mesh": size="1600";fps="30";rate="4000000";break;
+            case "lan": size="1920";fps="90";rate="8000000";mirrorRate=" mirror_refresh_rate=90";break;
+            case "mesh": size="1600";fps="30";rate="4000000";mirrorRate="";break;
             default: throw new IllegalArgumentException("Unknown screen profile");
         }
         if(!version.matches("[0-9.]+"))throw new IllegalStateException("Bad screen server version");
         return version+" scid="+String.format("%08x",SCID)+" log_level=info tunnel_forward=true peer_uids=0:1000"
                 +" audio=false control=true video_codec=h264 max_size="+size+" max_fps="+fps+" video_bit_rate="+rate
+                +" video_codec_options=operating-rate:int=240,color-standard:int=4"+mirrorRate
                 +" send_dummy_byte=true send_device_meta=false cleanup=true power_on=true stay_awake=false";
     }
 
@@ -58,21 +68,34 @@ final class AndroidScreen {
         String args=arguments(profile,serverVersion());
         if(listening())return new JSONObject().put("ok",true).put("started",false).put("socket",SOCKET);
         stopServers();
+        if("lan".equals(profile)) {
+            MirrorRefreshRestore.recordBeforeLock(stateDir,systemSettings());
+        } else {
+            restoreRefreshRateQuietly();
+        }
         String command="CLASSPATH='"+apk.replace("'","")+"' exec app_process / "+SERVER+" "+args;
         ProcessBuilder builder=new ProcessBuilder(RootShell.su(),"2000","-c",command);
         builder.environment().remove("LD_PRELOAD");builder.environment().remove("LD_LIBRARY_PATH");
         // cwd: the device backend's state directory. The server logs device and encoder facts and errors,
         // never what the screen shows; one log per start.
-        builder.redirectErrorStream(true).redirectOutput(new File("screen.log")).redirectInput(new File("/dev/null"));
-        final Process process=builder.start();
+        builder.redirectErrorStream(true).redirectOutput(new File(stateDir,"screen.log")).redirectInput(new File("/dev/null"));
+        final Process process;
+        try {
+            process=builder.start();
+        } catch(Exception e) {
+            restoreRefreshRateQuietly();
+            throw e;
+        }
         Thread reaper=new Thread(() -> {
             try { process.waitFor(); } catch(InterruptedException ignored) {}
+            onServerExit();
         },"screen-server");
         reaper.setDaemon(true);reaper.start();
         long deadline=SystemClock.uptimeMillis()+START_WAIT_MS;
         while(!listening()) {
             if(!process.isAlive() || SystemClock.uptimeMillis()>deadline) {
                 stopServers();
+                restoreRefreshRateQuietly();
                 throw new IllegalStateException("Screen server did not start");
             }
             Thread.sleep(50);
@@ -81,7 +104,37 @@ final class AndroidScreen {
     }
 
     synchronized JSONObject stop() throws Exception {
-        return new JSONObject().put("ok",true).put("stopped",stopServers());
+        int stopped=stopServers();
+        if(servers().isEmpty())restoreRefreshRateQuietly();
+        return new JSONObject().put("ok",true).put("stopped",stopped);
+    }
+
+    synchronized void recoverOnStartup() {
+        if(servers().isEmpty())restoreRefreshRateQuietly();
+    }
+
+    private synchronized void onServerExit() {
+        if(servers().isEmpty())restoreRefreshRateQuietly();
+    }
+
+    private void restoreRefreshRateQuietly() {
+        try {
+            MirrorRefreshRestore.restoreIfPending(stateDir,systemSettings());
+        } catch(Exception ignored) {}
+    }
+
+    private MirrorRefreshRestore.SystemSettings systemSettings() {
+        return new MirrorRefreshRestore.SystemSettings() {
+            @Override public String get(String key) throws Exception {
+                return root.rootShell("/system/bin/settings get system "+key,3000);
+            }
+            @Override public void put(String key,String value) throws Exception {
+                root.rootShell("/system/bin/settings put system "+key+" "+value,3000);
+            }
+            @Override public void delete(String key) throws Exception {
+                root.rootShell("/system/bin/settings delete system "+key,3000);
+            }
+        };
     }
 
     JSONObject state() throws Exception {
