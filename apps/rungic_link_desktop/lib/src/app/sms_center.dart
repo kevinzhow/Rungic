@@ -107,7 +107,17 @@ class SmsCenter extends ChangeNotifier {
   void _linkChanged() {
     if (link.status == _seen) return;
     _seen = link.status;
-    if (link.status == LinkStatus.online) unawaited(refresh());
+    switch (link.status) {
+      case LinkStatus.online:
+        unawaited(refresh());
+      case LinkStatus.unpaired:            // the phone was removed: its messages go with it
+        threads = const [];
+        conversations.clear();
+        error = null;
+        notifyListeners();
+      case LinkStatus.connecting || LinkStatus.offline:
+        break;
+    }
   }
 
   @override

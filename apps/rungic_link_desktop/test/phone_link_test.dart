@@ -5,6 +5,9 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rungic_link_desktop/src/app/call_center.dart';
+import 'package:rungic_link_desktop/src/app/sms_center.dart';
+import 'package:rungic_link_desktop/src/platform/native.dart';
 import 'package:rungic_link_desktop/src/protocol/connection.dart';
 import 'package:rungic_link_desktop/src/protocol/identity.dart';
 import 'package:rungic_link_desktop/src/protocol/phone_link.dart';
@@ -28,7 +31,23 @@ class Phone {
                  'grants': ['sms', 'calls', 'desktop'], 'device': {'battery': 76, 'network': 'wifi'}});
       await peer.forEach((frame) {
         running.received.add(frame);
-        if (frame['op'] == 'device.status') peer.send({'id': frame['id'], 'ok': true, 'battery': 75});
+        switch (frame['op']) {
+          case 'device.status':
+            peer.send({'id': frame['id'], 'ok': true, 'battery': 75});
+          case 'sms.threads':
+            peer.send({'id': frame['id'], 'ok': true, 'threads': [
+              {'address': '10086', 'count': 1, 'unread': 1,
+               'last': {'id': 7, 'address': '10086', 'text': '您的验证码是 4821', 'date': 1700000000000, 'box': 'inbox', 'read': false}},
+            ]});
+          case 'sms.list':
+            peer.send({'id': frame['id'], 'ok': true, 'messages': [
+              {'id': 7, 'address': '10086', 'text': '您的验证码是 4821', 'date': 1700000000000, 'box': 'inbox', 'read': false},
+            ]});
+          case 'call.status':
+            peer.send({'id': frame['id'], 'ok': true, 'calls': [
+              {'id': 'c1', 'number': '10086', 'direction': 'out', 'state': 'active', 'since': 1700000000000},
+            ]});
+        }
       });
     });
     running = Phone._(server);
@@ -171,5 +190,27 @@ void main() {
     expect(running.received.last, {'op': 'peer.forget'});
     expect(phoneLink.status, LinkStatus.unpaired);
     expect(await store.load(), isEmpty);
+  });
+
+  // covers: desktop.rungic-link-mac/E3
+  test('forgetting the phone clears its messages and calls', () async {
+    // Mac mini, 2026-12-21: after removing one phone and pairing another, the panel still showed
+    // the first phone's last SMS until the new one answered.
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final running = await Phone.start();
+    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.manual)], port: running.port)]);
+    final native = NativeBridge();
+    final sms = SmsCenter(phoneLink, native);
+    final calls = CallCenter(phoneLink, native);
+    addTearDown(sms.dispose);
+    addTearDown(calls.dispose);
+    await phoneLink.start();
+    await until(() => sms.threads.isNotEmpty && calls.calls.isNotEmpty);
+    await sms.open('10086');
+
+    await phoneLink.forget();
+    expect(sms.threads, isEmpty);
+    expect(sms.conversations, isEmpty);
+    expect(calls.calls, isEmpty);
   });
 }

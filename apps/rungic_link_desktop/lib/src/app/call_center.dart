@@ -133,7 +133,15 @@ class CallCenter extends ChangeNotifier {
   void _linkChanged() {
     if (link.status == _seen) return;
     _seen = link.status;
-    if (link.status == LinkStatus.online) unawaited(refresh());
+    switch (link.status) {
+      case LinkStatus.online:
+        unawaited(refresh());
+      case LinkStatus.unpaired:            // the phone was removed: its calls go with it
+        error = null;
+        _update(const []);
+      case LinkStatus.connecting || LinkStatus.offline:
+        break;
+    }
   }
 
   @override
