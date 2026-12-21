@@ -1,0 +1,141 @@
+From: Alice <alice@raft.local>
+Date: Mon, 21 Dec 2026 12:30:00 +0000
+Subject: Accept tunnel connections only from given uids
+
+New option peer_uids=UID[:UID...]: with tunnel_forward the server accepts its video, audio and control connections only from processes of these uids and closes the others without counting them. An abstract socket is open to every process of its network namespace, including every Android app; adb's forward connects as shell, Rungic's Linux side as root (its relay) or as Linux uid 1000. Without the option nothing changes.
+
+Forwarded: no
+Last-Update: 2026-12-21
+X-Rungic-Status: Pending; generic, could be offered upstream
+X-Rungic-Tests: L4:G100 2026-12-21: a shell (2000) connection refused and logged, root (0) accepted; tools/tests/test_android_screen.py (server arguments)
+X-Rungic-Docs: docs/124-android-screen.md
+---
+diff --git a/src/main/java/com/genymobile/scrcpy/Options.java b/src/main/java/com/genymobile/scrcpy/Options.java
+index f7572f9..586c386 100644
+--- a/src/main/java/com/genymobile/scrcpy/Options.java
++++ b/src/main/java/com/genymobile/scrcpy/Options.java
+@@ -86,6 +86,7 @@ public class Options {
+     private boolean sendDeviceMeta = true; // send device name and size
+     private boolean sendFrameMeta = true; // send PTS so that the client may record properly
+     private boolean sendDummyByte = true; // write a byte on start to detect connection issues
++    private int[] peerUids; // tunnel_forward: only these uids may connect (null: anyone)
+     private boolean sendStreamMeta = true; // write the stream metadata (codec and session)
+ 
+     public Ln.Level getLogLevel() {
+@@ -316,6 +317,10 @@ public class Options {
+         return sendFrameMeta;
+     }
+ 
++    public int[] getPeerUids() {
++        return peerUids;
++    }
++
+     public boolean getSendDummyByte() {
+         return sendDummyByte;
+     }
+@@ -564,6 +569,13 @@ public class Options {
+                 case "send_frame_meta":
+                     options.sendFrameMeta = Boolean.parseBoolean(value);
+                     break;
++                case "peer_uids":
++                    String[] uids = value.split(":");
++                    options.peerUids = new int[uids.length];
++                    for (int u = 0; u < uids.length; ++u) {
++                        options.peerUids[u] = Integer.parseInt(uids[u]);
++                    }
++                    break;
+                 case "send_dummy_byte":
+                     options.sendDummyByte = Boolean.parseBoolean(value);
+                     break;
+diff --git a/src/main/java/com/genymobile/scrcpy/Server.java b/src/main/java/com/genymobile/scrcpy/Server.java
+index 2843dda..cb401d5 100644
+--- a/src/main/java/com/genymobile/scrcpy/Server.java
++++ b/src/main/java/com/genymobile/scrcpy/Server.java
+@@ -102,7 +102,7 @@ public final class Server {
+ 
+         List<AsyncProcessor> asyncProcessors = new ArrayList<>();
+ 
+-        DesktopConnection connection = DesktopConnection.open(scid, tunnelForward, video, audio, control, sendDummyByte);
++        DesktopConnection connection = DesktopConnection.open(scid, tunnelForward, video, audio, control, sendDummyByte, options.getPeerUids());
+         try {
+             if (options.getSendDeviceMeta()) {
+                 connection.sendDeviceMeta(Device.getDeviceName());
+diff --git a/src/main/java/com/genymobile/scrcpy/device/DesktopConnection.java b/src/main/java/com/genymobile/scrcpy/device/DesktopConnection.java
+index ada8a1e..d5cc0dd 100644
+--- a/src/main/java/com/genymobile/scrcpy/device/DesktopConnection.java
++++ b/src/main/java/com/genymobile/scrcpy/device/DesktopConnection.java
+@@ -2,6 +2,7 @@ package com.genymobile.scrcpy.device;
+ 
+ import com.genymobile.scrcpy.control.ControlChannel;
+ import com.genymobile.scrcpy.util.IO;
++import com.genymobile.scrcpy.util.Ln;
+ import com.genymobile.scrcpy.util.StringUtils;
+ 
+ import android.net.LocalServerSocket;
+@@ -46,6 +47,27 @@ public final class DesktopConnection implements Closeable {
+         return localSocket;
+     }
+ 
++    /**
++     * The next connection from one of peerUids (any peer when null). An abstract socket is open to every process of the
++     * network namespace: other connections are closed and not counted.
++     */
++    private static LocalSocket accept(LocalServerSocket server, int[] peerUids) throws IOException {
++        while (true) {
++            LocalSocket socket = server.accept();
++            if (peerUids == null) {
++                return socket;
++            }
++            int uid = socket.getPeerCredentials().getUid();
++            for (int allowed : peerUids) {
++                if (uid == allowed) {
++                    return socket;
++                }
++            }
++            Ln.w("Connection refused from uid " + uid);
++            socket.close();
++        }
++    }
++
+     private static String getSocketName(int scid) {
+         if (scid == -1) {
+             // If no SCID is set, use "scrcpy" to simplify using scrcpy-server alone
+@@ -57,6 +79,11 @@ public final class DesktopConnection implements Closeable {
+ 
+     public static DesktopConnection open(int scid, boolean tunnelForward, boolean video, boolean audio, boolean control, boolean sendDummyByte)
+             throws IOException {
++        return open(scid, tunnelForward, video, audio, control, sendDummyByte, null);
++    }
++
++    public static DesktopConnection open(int scid, boolean tunnelForward, boolean video, boolean audio, boolean control, boolean sendDummyByte,
++            int[] peerUids) throws IOException {
+         String socketName = getSocketName(scid);
+ 
+         LocalSocket videoSocket = null;
+@@ -66,7 +93,7 @@ public final class DesktopConnection implements Closeable {
+             if (tunnelForward) {
+                 try (LocalServerSocket localServerSocket = new LocalServerSocket(socketName)) {
+                     if (video) {
+-                        videoSocket = localServerSocket.accept();
++                        videoSocket = accept(localServerSocket, peerUids);
+                         if (sendDummyByte) {
+                             // send one byte so the client may read() to detect a connection error
+                             videoSocket.getOutputStream().write(0);
+@@ -74,7 +101,7 @@ public final class DesktopConnection implements Closeable {
+                         }
+                     }
+                     if (audio) {
+-                        audioSocket = localServerSocket.accept();
++                        audioSocket = accept(localServerSocket, peerUids);
+                         if (sendDummyByte) {
+                             // send one byte so the client may read() to detect a connection error
+                             audioSocket.getOutputStream().write(0);
+@@ -82,7 +109,7 @@ public final class DesktopConnection implements Closeable {
+                         }
+                     }
+                     if (control) {
+-                        controlSocket = localServerSocket.accept();
++                        controlSocket = accept(localServerSocket, peerUids);
+                         if (sendDummyByte) {
+                             // send one byte so the client may read() to detect a connection error
+                             controlSocket.getOutputStream().write(0);

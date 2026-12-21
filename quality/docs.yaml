@@ -125,6 +125,7 @@
 - {path: docs/research/g100-ssh-connectivity-20260929.md, kind: history, note: 一次 G100 局域网 SSH 排障（ARP 证据），AGENTS.md 声明不作为固定配置}
 - {path: docs/research/g100-system-update-20260929.md, kind: history, note: 一次 G100 保留数据的增量更新记录}
 - {path: docs/research/g100-ugreen-miracast.md, kind: journal, note: 投屏被 Moto 外屏界面覆盖，改为通用窗口冲突规则}
+- {path: docs/research/android-screen-share-probe.md, kind: research, note: 安卓画面经 scrcpy 到 Mac 的探针：方法、延迟、CPU 与温度实测}
 - {path: docs/research/mac-offline-desktop-link.md, kind: research, note: MacBook 无网络直连手机桌面（opendrop/AWDL）评估，未实施}
 - {path: docs/research/miracast-video-modes.md, kind: journal, note: Miracast 视频模式选择与验收}
 - {path: docs/research/proactive-system-care.md, kind: journal, note: 主动式系统关怀：设计依据与验收}
@@ -146,4 +147,5 @@
 - {path: docs/121-acceptance-checklist.md, kind: reference, note: 发版验收清单：Agent 在 G100 上按截图触摸操作的十项、判定与报告格式}
 - {path: docs/122-converge-and-migrations.md, kind: journal, note: 设计稿：Android 设置每次开机收敛（rungic-converge），一次性迁移用账本（三个范围）}
 - {path: docs/123-rungic-link.md, kind: reference, note: Rungic Link 电脑端与手机网关的协议契约 v1，及手机网关第一片（网关）、第二片（局域网发现与转发、SwiftWire 组网入站）的实现与离线测试；实机验收另记}
+- {path: docs/124-android-screen.md, kind: reference, note: Rungic Link 的 Android 画面：设备后端以 Shell 启动 scrcpy 服务端（APK 里的 dex，补丁队列），android 能力、屏幕状态与推送、过渡期的 Android 屏 Host}
 - {path: docs/research/termux-prefix-build.md, kind: reference, note: 固定 APK 与认证仓库的 Termux 前缀构建及重放；Android 配置待验}

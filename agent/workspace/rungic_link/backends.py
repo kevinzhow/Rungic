@@ -14,6 +14,7 @@ import importlib
 import json
 import logging
 import re
+import socket
 import ssl
 import subprocess
 import sys
@@ -374,7 +375,16 @@ class CallBackend:
 
 
 # ---- remote desktop -------------------------------------------------------------------------------
-SCREENS = [{'id': 'desktop', 'name': '我的桌面'}]
+SCREENS = [{'id': 'desktop', 'name': '我的桌面', 'kind': 'linux'}, {'id': 'android', 'name': 'Android', 'kind': 'android'}]
+# Android's own screen (docs/124): scrcpy's server, started as Android shell by the device backend
+# (`screen-start`, one per viewer), passed through by the Android screen's Host on 127.0.0.1:3391
+# (rungic-android-host.service). Its longest side by profile: lan 1920 (1080x2400 arrives as
+# 864x1920), mesh 1600 (720x1600); AndroidScreen.arguments has the same table.
+ANDROID_HOST = ('127.0.0.1', 3391)
+ANDROID_UNIT = 'rungic-android-host.service'
+PROFILES = {'lan': {'width': 864, 'height': 1920, 'scalePercent': 100},
+            'mesh': {'width': 720, 'height': 1600, 'scalePercent': 100}}
+ANDROID_UNAVAILABLE = 'Android 画面服务没有启动'
 GEOMETRY = ('width', 'height', 'scalePercent')
 
 
@@ -404,17 +414,24 @@ class DesktopBackend:
         self.inhibit = inhibit or screen_inhibition
         self.sleep, self.clock = sleep, clock
 
-    def screens(self):
-        return {'screens': SCREENS}
+    def screens(self, grants=('desktop', 'android')):
+        """§7: the Linux desktop, and Android's own screen with its state for a computer granted
+        `android` (docs/124)."""
+        out = [dict(SCREENS[0])]
+        if 'android' in grants:
+            out.append({**SCREENS[1], 'state': self.android_state()})
+        return {'screens': out}
 
     def active(self):
         done = self.run(['systemctl', '--user', 'is-active', '--quiet', 'rungic-remote.service'],
                         capture_output=True, timeout=10)
         return done.returncode == 0
 
-    def session(self, screen='desktop'):
+    def session(self, screen='desktop', profile='lan'):
         if screen not in {s['id'] for s in SCREENS}:
             raise LinkError('not_found', f'no screen {screen!r}')
+        if screen == 'android':
+            return self.android_session(profile)
         self.show()
         try:
             if not self.active():
@@ -433,6 +450,80 @@ class DesktopBackend:
         self.release_touch()
         out.update(self.geometry())
         return out
+
+    def android_session(self, profile='lan'):
+        """Android's screen: its Host (rungic-android-host.service, started when it does not answer;
+        same login and certificate as rungic-remote's Host), the picture size of `profile` and the
+        screen's state. The scrcpy server itself is started per viewer by the rl-rdp stream
+        (start_android): it would otherwise wait with nobody to serve."""
+        if profile not in PROFILES:
+            raise LinkError('invalid', 'profile must be "lan" or "mesh"')
+        if not self.answers(ANDROID_HOST):
+            try:
+                self.run(['systemctl', '--user', 'start', ANDROID_UNIT], capture_output=True, text=True, timeout=30)
+            except (OSError, subprocess.SubprocessError) as e:
+                raise LinkError('unavailable', f'{ANDROID_UNAVAILABLE}（{e.__class__.__name__}）') from None
+            deadline = self.clock() + 10
+            while not self.answers(ANDROID_HOST):
+                if self.clock() >= deadline:
+                    raise LinkError('unavailable', f'{ANDROID_UNAVAILABLE}（{ANDROID_UNIT}）')
+                self.sleep(0.25)
+        try:
+            data = json.loads((self.config / 'host.json').read_text())
+            cert = data.get('certificate') or str(self.config / 'server-cert.pem')
+            out = {'username': data['username'], 'password': data['password'], 'certSha256': certificate_sha256(cert)}
+        except (OSError, ValueError, KeyError) as e:
+            raise LinkError('unavailable', f'rungic-remote configuration: {e.__class__.__name__}') from None
+        return {**out, **PROFILES[profile], 'state': self.android_state()}
+
+    def start_android(self, profile='lan'):
+        """A scrcpy server waiting for the next viewer (the device backend's `screen-start`, as
+        Android shell). It wakes the screen when the viewer connects (its power_on)."""
+        try:
+            reply = self.platform({'op': 'screen-start', 'profile': profile if profile in PROFILES else 'lan'}, 10)
+        except (OSError, ValueError) as e:
+            reply = {'error': e.__class__.__name__}
+        if 'error' in reply or reply.get('ok') is not True:
+            log.warning('rl-rdp android: no screen server: %s', str(reply.get('error'))[-200:])
+            raise LinkError('unavailable', ANDROID_UNAVAILABLE)
+
+    def android_state(self):
+        """awake, asleep (screen off), locked (a lock screen that asks for a PIN, pattern or password)
+        or unavailable (no device backend with display-state: an older APK)."""
+        try:
+            found = self.platform({'op': 'display-state'}, 5)
+        except (OSError, ValueError):
+            return 'unavailable'
+        return screen_state(found)
+
+    def android_wake(self):
+        """`android.wake`: the screen on; a lock screen with a PIN shows its entry (desktop.unlock
+        types into it). Nothing is tapped, the app in front stays."""
+        try:
+            found = self.platform({'op': 'display-wake'}, 10)
+        except (OSError, ValueError) as e:
+            found = {'error': e.__class__.__name__}
+        if 'error' in found:
+            log.warning('android.wake: %s', str(found['error'])[-200:])
+            raise LinkError('unavailable', '手机没有响应唤醒')
+        return {'state': screen_state(found)}
+
+    def watch_display(self, epoch=None, seen=None, timeout=30):
+        """The device backend's `display` topic: returns when the screen goes on or off or the lock
+        screen comes or goes, or after `timeout` seconds. -> (epoch, versions) for the next call."""
+        reply = self.platform({'op': 'watch', 'topics': ['display'], 'epoch': epoch, 'seen': seen,
+                               'timeout': timeout * 1000}, timeout + 10)
+        if 'error' in reply:
+            raise ValueError(reply['error'])
+        return reply.get('epoch'), reply.get('versions')
+
+    @staticmethod
+    def answers(address):
+        try:
+            socket.create_connection(address, timeout=1).close()
+            return True
+        except OSError:
+            return False
 
     def platform(self, data, timeout):
         module = self.module or transport()
@@ -545,3 +636,12 @@ class ScreenInhibition:
 
 def screen_inhibition():
     return ScreenInhibition()
+
+
+def screen_state(found):
+    """display-state's answer as desktop.screens' `state`."""
+    if not isinstance(found, dict) or 'error' in found or not isinstance(found.get('interactive'), bool):
+        return 'unavailable'
+    if not found['interactive']:
+        return 'asleep'
+    return 'locked' if found.get('locked') and found.get('secure') else 'awake'

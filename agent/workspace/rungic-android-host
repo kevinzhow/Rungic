@@ -1,0 +1,672 @@
+#!/usr/bin/env python3
+"""rungic-android-host: the phone's Android screen as a second RemoteSurface Host on 127.0.0.1:3391.
+
+INTERIM (docs/124 §4): until RemoteSurface's Host has its scrcpy screen backend, this bridge is the
+Android screen's Host. The picture and input come from scrcpy's server (packages/scrcpy-server, run
+as Android shell by the device backend's `screen-start`, which the gateway asks for before each
+viewer), reached on its abstract socket; the RDP side is the installed Host's own RDP server (its C
+ABI, `rsh_server_*`), loaded from the Host executable (a copy with the PIE flag cleared). Nothing is decoded or re-encoded here: scrcpy's H.264 access units go to the viewer
+as they are (keyframes get the stream's SPS/PPS in front), and the viewer's mouse and keys become
+scrcpy control messages (left button = finger, right = Back, middle = Home, wheel = scroll; F1 Home,
+F2 Back, F3 recent apps, Esc Back).
+
+Same login and certificate as rungic-remote's Host (`~/.config/rungic-remote/host.json`), so
+`desktop.session {screen:"android"}` gives the viewer what it already knows how to use.
+  rungic-android-host [--port 3391]
+"""
+import argparse
+import ctypes as C
+import json
+import logging
+import os
+import socket
+import struct
+import threading
+import time
+from pathlib import Path
+
+log = logging.getLogger('rungic-android-host')
+HOST = Path.home() / '.local/share/remote-surface-host/current'
+CONFIG = Path.home() / '.config/rungic-remote/host.json'
+SOCKET = 'scrcpy_72756e67'      # AndroidScreen.SOCKET (docs/124)
+PORT = 3391
+# Bound queued frames inside RDPServer before dropping to a fresh keyframe: RemoteSurface's
+# server caps at 32 frames (~355-533 ms), which lets Wi-Fi bursts build standing latency.
+MAX_QUEUED_FRAMES = 4
+MIN_RESET_INTERVAL_S = 1.0
+
+# RDP input flags (MS-RDPBCGR 2.2.8.1.1.3.1.1)
+PTR_MOVE, PTR_DOWN, PTR_BUTTON1, PTR_BUTTON2, PTR_BUTTON3 = 0x0800, 0x8000, 0x1000, 0x2000, 0x4000
+PTR_WHEEL, PTR_HWHEEL, PTR_WHEEL_NEGATIVE = 0x0200, 0x0400, 0x0100
+KBD_RELEASE, KBD_EXTENDED = 0x8000, 0x0100
+# Android keycodes by RDP scancode ((extended, code))
+KEYS = {(0, c): k for c, k in zip(range(0x10, 0x1A), (45, 51, 33, 46, 48, 53, 49, 37, 43, 44))}       # q..p
+KEYS.update({(0, c): k for c, k in zip(range(0x1E, 0x27), (29, 47, 32, 34, 35, 36, 38, 39, 40))})     # a..l
+KEYS.update({(0, c): k for c, k in zip(range(0x2C, 0x33), (54, 52, 31, 50, 30, 42, 41))})             # z..m
+KEYS.update({(0, c): 8 + i for i, c in enumerate(range(0x02, 0x0B))})                                 # 1..9
+KEYS.update({(0, 0x0B): 7, (0, 0x1C): 66, (1, 0x1C): 66, (0, 0x0E): 67, (0, 0x0F): 61, (0, 0x39): 62,
+             (0, 0x01): 4, (1, 0x48): 19, (1, 0x50): 20, (1, 0x4B): 21, (1, 0x4D): 22, (0, 0x2A): 59,
+             (0, 0x36): 60, (0, 0x1D): 113, (1, 0x1D): 114, (0, 0x38): 57, (1, 0x38): 58, (1, 0x5B): 117,
+             (1, 0x5C): 118, (0, 0x0C): 69, (0, 0x0D): 70, (0, 0x1A): 71, (0, 0x1B): 72, (0, 0x2B): 73,
+             (0, 0x27): 74, (0, 0x28): 75, (0, 0x29): 68, (0, 0x33): 55, (0, 0x34): 56, (0, 0x35): 76,
+             (1, 0x53): 112, (1, 0x47): 122, (1, 0x4F): 123, (1, 0x49): 92, (1, 0x51): 93,
+             (0, 0x3B): 3, (0, 0x3C): 4, (0, 0x3D): 187})          # F1 Home, F2 Back, F3 recent apps
+META = {59: 0x41, 60: 0x81, 113: 0x3000, 114: 0x5000, 57: 0x12, 58: 0x22, 117: 0x30000, 118: 0x50000}
+
+
+class ServerStats(C.Structure):
+    _fields_ = [('generation', C.c_uint64), ('connections', C.c_uint64), ('authentication_failures', C.c_uint64),
+                ('sent_frames', C.c_uint64), ('sent_bytes', C.c_uint64), ('acknowledged_frames', C.c_uint64),
+                ('queue_bytes', C.c_uint64), ('queue_high_water', C.c_uint64), ('input_events', C.c_uint64),
+                ('queued_frames', C.c_uint32), ('width', C.c_uint32), ('height', C.c_uint32),
+                ('unacknowledged_frames', C.c_uint32),
+                ('listening', C.c_int32), ('connected', C.c_int32), ('transport_open', C.c_int32)]
+
+
+class AckSample(C.Structure):
+    _fields_ = [('ms', C.c_double), ('at', C.c_double)]
+
+
+class FrameSample(C.Structure):
+    _fields_ = [('send_ms', C.c_double), ('queue_ms', C.c_double), ('copy_ms', C.c_double),
+                ('video_bytes', C.c_uint64), ('planar_bytes', C.c_uint64), ('alpha_bytes', C.c_uint64),
+                ('copied_bytes', C.c_uint64), ('reordering_declared', C.c_int32)]
+
+
+class Event(C.Structure):
+    _fields_ = [('generation', C.c_uint64), ('kind', C.c_int32), ('flags', C.c_int32), ('code', C.c_int32),
+                ('x', C.c_int32), ('y', C.c_int32)]
+
+
+def load_server():
+    """The installed Host executable, as a library: its RDP server is exported as `rsh_server_*`.
+    glibc does not dlopen an executable marked PIE, so a copy with that one flag cleared is loaded
+    from beside a link to the Host's lib directory (its RUNPATH is $ORIGIN/../lib)."""
+    base = Path(os.environ.get('XDG_RUNTIME_DIR', '/tmp')) / 'rungic-android-host'
+    (base / 'bin').mkdir(parents=True, exist_ok=True)
+    lib = base / 'lib'
+    if not lib.is_symlink():
+        lib.symlink_to(HOST / 'lib')
+    source, copy = HOST / 'bin/remote-surface-host', base / 'bin/host.so'
+    if not copy.exists() or copy.stat().st_mtime < source.stat().st_mtime:
+        data = bytearray(source.read_bytes())
+        phoff = struct.unpack_from('<Q', data, 0x20)[0]
+        entsize, count = struct.unpack_from('<HH', data, 0x36)
+        for i in range(count):
+            kind, _, offset, _, _, size = struct.unpack_from('<IIQQQQ', data, phoff + i * entsize)
+            if kind == 2:                                    # PT_DYNAMIC
+                for at in range(offset, offset + size, 16):
+                    tag, value = struct.unpack_from('<qQ', data, at)
+                    if tag == 0x6ffffffb:                    # DT_FLAGS_1: drop DF_1_PIE
+                        struct.pack_into('<qQ', data, at, tag, value & ~0x08000000)
+        copy.write_bytes(data)
+    library = C.CDLL(str(copy))
+    p = C.c_void_p
+    for name, res, args in (
+            ('rsh_server_create', p, [C.c_char_p, C.c_uint16] + [C.c_char_p] * 4),
+            ('rsh_server_start', C.c_int, [p]),
+            ('rsh_server_enable_session_channel', C.c_int, [p, C.c_char_p]),
+            ('rsh_server_poll_event', C.c_int, [p, C.POINTER(Event)]),
+            ('rsh_server_submit', C.c_int, [p, C.c_uint64, C.c_char_p, C.c_size_t, C.c_uint32, C.c_uint32, C.c_int]),
+            ('rsh_server_disconnect', None, [p, C.c_uint64]),
+            ('rsh_server_snapshot', None, [p, C.POINTER(ServerStats)]),
+            ('rsh_server_take_ack_samples', C.c_int, [p, C.POINTER(AckSample), C.c_int]),
+            ('rsh_server_take_frame_samples', C.c_int, [p, C.POINTER(FrameSample), C.c_int]),
+            ('rsh_server_error', None, [p, C.c_char_p, C.c_size_t]),
+            ('rsh_server_destroy', None, [p])):
+        fn = getattr(library, name)
+        fn.restype, fn.argtypes = res, args
+    return library
+
+
+# ---- H.264 SPS VUI normalization (zero-reorder + Qualcomm invalid 0/6/0 color matrix) ----
+EXTENDED_PROFILES = frozenset((100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135))
+
+
+def _split_annexb(data: bytes) -> list[tuple[int, int, int]]:
+    n = len(data)
+    starts: list[tuple[int, int]] = []
+    i = 0
+    while i < n - 2:
+        if data[i] == 0 and data[i + 1] == 0:
+            if data[i + 2] == 1:
+                starts.append((i, i + 3))
+                i += 3
+                continue
+            if i + 3 < n and data[i + 2] == 0 and data[i + 3] == 1:
+                starts.append((i, i + 4))
+                i += 4
+                continue
+        i += 1
+    return [(sc, nal, starts[idx + 1][0] if idx + 1 < len(starts) else n) for idx, (sc, nal) in enumerate(starts)]
+
+
+def _unescape(raw: bytes) -> bytes:
+    out = bytearray()
+    zeros = 0
+    for b in raw:
+        if zeros >= 2 and b == 0x03:
+            zeros = 0
+            continue
+        out.append(b)
+        zeros = zeros + 1 if b == 0 else 0
+    return bytes(out)
+
+
+def _escape(rbsp: bytes) -> bytes:
+    out = bytearray()
+    zeros = 0
+    for b in rbsp:
+        if zeros >= 2 and b <= 0x03:
+            out.append(0x03)
+            zeros = 0
+        out.append(b)
+        zeros = zeros + 1 if b == 0 else 0
+    return bytes(out)
+
+
+class _Reader:
+    def __init__(self, data: bytes):
+        self.data = data
+        self.bit = 0
+        self.limit = len(data) * 8
+
+    def u(self, count: int) -> int:
+        if count < 0 or count > 32 or self.bit + count > self.limit:
+            raise ValueError("underrun")
+        val = 0
+        for _ in range(count):
+            val = (val << 1) | ((self.data[self.bit >> 3] >> (7 - (self.bit & 7))) & 1)
+            self.bit += 1
+        return val
+
+    def ue(self) -> int:
+        zeros = 0
+        while self.u(1) == 0:
+            zeros += 1
+            if zeros > 31:
+                raise ValueError("ue overflow")
+        return ((1 << zeros) - 1) + (self.u(zeros) if zeros else 0)
+
+    def se(self) -> int:
+        v = self.ue()
+        return (v + 1) // 2 if (v & 1) else -(v // 2)
+
+
+class _Writer:
+    def __init__(self):
+        self.data = bytearray()
+        self.used = 0
+
+    def u(self, val: int, count: int) -> None:
+        for i in range(count - 1, -1, -1):
+            if self.used == 0:
+                self.data.append(0)
+            self.data[-1] |= ((val >> i) & 1) << (7 - self.used)
+            self.used = (self.used + 1) & 7
+
+    def ue(self, val: int) -> None:
+        code = val + 1
+        zeros = code.bit_length() - 1
+        self.u(0, zeros)
+        self.u(code, zeros + 1)
+
+    def se(self, val: int) -> None:
+        self.ue(-2 * val if val <= 0 else 2 * val - 1)
+
+    def trailing(self) -> None:
+        self.u(1, 1)
+        while self.used != 0:
+            self.u(0, 1)
+
+
+def _copy_scaling(r: _Reader, w: _Writer, entries: int) -> None:
+    last_scale, next_scale = 8, 8
+    for _ in range(entries):
+        if next_scale != 0:
+            delta = r.se()
+            w.se(delta)
+            next_scale = (last_scale + delta + 256) % 256
+        last_scale = next_scale if next_scale != 0 else last_scale
+
+
+def _copy_hrd(r: _Reader, w: _Writer) -> None:
+    cpb = r.ue()
+    w.ue(cpb)
+    if cpb >= 32:
+        raise ValueError("cpb overflow")
+    w.u(r.u(8), 8)
+    for _ in range(cpb + 1):
+        w.ue(r.ue())
+        w.ue(r.ue())
+        w.u(r.u(1), 1)
+    w.u(r.u(20), 20)
+
+
+def normalize_sps_nal(nal: bytes) -> bytes | None:
+    """Return rewritten SPS NAL unit, or None when unchanged or malformed."""
+    if len(nal) < 4 or (nal[0] & 0x1F) != 7:
+        return None
+    try:
+        r = _Reader(_unescape(nal[1:]))
+        w = _Writer()
+
+        def cu(n: int) -> int:
+            v = r.u(n)
+            w.u(v, n)
+            return v
+
+        def cue() -> int:
+            v = r.ue()
+            w.ue(v)
+            return v
+
+        def cse() -> int:
+            v = r.se()
+            w.se(v)
+            return v
+
+        profile = cu(8)
+        cu(16)
+        cue()
+        chroma = 1
+        if profile in EXTENDED_PROFILES:
+            chroma = cue()
+            if chroma == 3:
+                cu(1)
+            cue()
+            cue()
+            cu(1)
+            if cu(1):
+                for i in range(12 if chroma == 3 else 8):
+                    if cu(1):
+                        _copy_scaling(r, w, 16 if i < 6 else 64)
+
+        cue()  # log2_max_frame_num_minus4
+        poc = cue()
+        if poc == 0:
+            cue()
+        elif poc == 1:
+            cu(1)
+            cse()
+            cse()
+            cycle = cue()
+            if cycle >= 256:
+                raise ValueError("poc cycle")
+            for _ in range(cycle):
+                cse()
+        refs = cue()
+        cu(1)
+        cue()
+        cue()
+        if not cu(1):
+            cu(1)
+        cu(1)
+        if cu(1):
+            for _ in range(4):
+                cue()
+
+        vui = r.u(1)
+        w.u(1, 1)
+        changed = False
+        if not vui:
+            changed = True
+            w.u(0, 8)
+            w.u(1, 1)
+            w.u(1, 1)
+            w.ue(0)
+            w.ue(0)
+            w.ue(16)
+            w.ue(16)
+            w.ue(0)
+            w.ue(max(1, min(refs, 16)))
+            w.trailing()
+            return bytes((nal[0],)) + _escape(bytes(w.data))
+
+        if cu(1):
+            if cu(8) == 255:
+                cu(32)
+        if cu(1):
+            cu(1)
+        if cu(1):
+            cu(4)
+            if cu(1):
+                cp, tc, mc = r.u(8), r.u(8), r.u(8)
+                fallback = (6 if tc == 6 else 1 if tc == 1 else None) if chroma != 3 else None
+                new_cp = fallback if (cp == 0 and fallback is not None) else cp
+                new_mc = fallback if (mc == 0 and fallback is not None) else mc
+                if new_cp != cp or new_mc != mc:
+                    changed = True
+                w.u(new_cp, 8)
+                w.u(tc, 8)
+                w.u(new_mc, 8)
+        if cu(1):
+            cue()
+            cue()
+        if cu(1):
+            cu(32)
+            cu(32)
+            cu(1)
+        nal_hrd = cu(1)
+        if nal_hrd:
+            _copy_hrd(r, w)
+        vcl_hrd = cu(1)
+        if vcl_hrd:
+            _copy_hrd(r, w)
+        if nal_hrd or vcl_hrd:
+            cu(1)
+        cu(1)  # pic_struct_present_flag
+
+        brf = r.u(1)
+        if brf:
+            mv_over = r.u(1)
+            max_bytes = r.ue()
+            max_bits = r.ue()
+            mv_h = r.ue()
+            mv_v = r.ue()
+            reorder = r.ue()
+            buffering = r.ue()
+            w.u(1, 1)
+            w.u(mv_over, 1)
+            w.ue(max_bytes)
+            w.ue(max_bits)
+            w.ue(mv_h)
+            w.ue(mv_v)
+            w.ue(reorder)
+            w.ue(buffering)
+        else:
+            changed = True
+            w.u(1, 1)
+            w.u(1, 1)
+            w.ue(0)
+            w.ue(0)
+            w.ue(16)
+            w.ue(16)
+            w.ue(0)
+            w.ue(max(1, min(refs, 16)))
+
+        if not changed:
+            return None
+        w.trailing()
+        return bytes((nal[0],)) + _escape(bytes(w.data))
+    except ValueError:
+        return None
+
+
+def normalize_annexb_sps(access_unit: bytes) -> bytes:
+    """Rewrite SPS NAL units in an Annex B buffer; return original bytes if no change."""
+    if len(access_unit) < 5:
+        return access_unit
+    units = _split_annexb(access_unit)
+    out = bytearray()
+    pos = 0
+    changed = False
+    for sc, start, end in units:
+        if start < end and (access_unit[start] & 0x1F) == 7:
+            rewritten = normalize_sps_nal(access_unit[start:end])
+            if rewritten is not None:
+                out.extend(access_unit[pos:start])
+                out.extend(rewritten)
+                pos = end
+                changed = True
+        elif start < end and (access_unit[start] & 0x1F) in (1, 5):
+            break
+    if not changed:
+        return access_unit
+    out.extend(access_unit[pos:])
+    return bytes(out)
+
+
+def exactly(sock, n):
+    data = bytearray()
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            raise EOFError
+        data += chunk
+    return bytes(data)
+
+
+class Scrcpy:
+    """One scrcpy session: the video socket, then the control socket (scrcpy accepts them in that
+    order), then the codec id and the session packet with the picture's size. The server listens on
+    the abstract socket SOCKET (Android's device backend starts it, `screen-start`; with Linux's own
+    network rungic-own-network relays the name). A relay with nobody behind it closes at once: retried
+    until `wait` seconds have passed. A relayed connect succeeds before scrcpy has accepted it, and the
+    relay joins each connection to Android on its own thread: the control socket could reach scrcpy
+    first and be taken for the video one. So the control socket is opened only after the video one
+    has read scrcpy's first byte (send_dummy_byte, written as it accepts the video socket)."""
+
+    def __init__(self, wait=5.0):
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                self.video, self.control = self.connect(), None
+                if exactly(self.video, 1) != b'\0':
+                    raise OSError('scrcpy did not send its first byte')
+                self.control = self.connect()
+                if exactly(self.video, 4) != b'h264':
+                    raise OSError('scrcpy did not offer H.264')
+                self.width, self.height = struct.unpack('>II', exactly(self.video, 12)[4:])
+                break
+            except (OSError, EOFError):
+                for s in (getattr(self, 'video', None), self.control):
+                    if s is not None:
+                        s.close()
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+        self.video.settimeout(None)
+        self.lock = threading.Lock()
+        self.meta = 0
+
+    @staticmethod
+    def connect():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(15)
+        try:
+            s.connect('\0' + SOCKET)
+        except OSError:
+            s.close()
+            raise
+        return s
+
+    def send(self, data):
+        with self.lock:
+            self.control.sendall(data)
+
+    def touch(self, action, x, y, pressure=0xffff):
+        self.send(struct.pack('>BBqiiHHHii', 2, action, -2, x, y, self.width, self.height,
+                              pressure if action != 1 else 0, 0, 0))
+
+    def key(self, action, keycode):
+        self.send(struct.pack('>BBiii', 0, action, keycode, 0, self.meta))
+
+    def text(self, value):
+        data = value.encode()
+        self.send(struct.pack('>BI', 1, len(data)) + data)
+
+    def scroll(self, x, y, h, v):
+        fixed = lambda f: max(-0x8000, min(0x7fff, int(f / 16 * 0x8000)))
+        self.send(struct.pack('>BiiHHhhi', 3, x, y, self.width, self.height, fixed(h), fixed(v), 0))
+
+    def reset_video(self):
+        self.send(b'\x11')                                   # TYPE_RESET_VIDEO: a new keyframe
+
+    def close(self):
+        for s in (self.video, self.control):
+            try:
+                s.close()
+            except OSError:
+                pass
+
+
+class AndroidHost:
+    def __init__(self, port):
+        config = json.loads(CONFIG.read_text())
+        self.rsh = load_server()
+        self.server = self.rsh.rsh_server_create(b'127.0.0.1', port, config['username'].encode(),
+                                                 config['password'].encode(), config['certificate'].encode(),
+                                                 config['privateKey'].encode())
+        if not self.server or not self.rsh.rsh_server_enable_session_channel(self.server, b'{}') \
+                or not self.rsh.rsh_server_start(self.server):
+            raise SystemExit('the RDP server did not start: ' + self.error())
+        self.session, self.generation, self.buttons = None, 0, 0
+        log.info('Android screen on 127.0.0.1:%d', port)
+        threading.Thread(target=self.report, daemon=True).start()
+
+    def report(self, every=10):
+        """Every 10 s while frames flow: the RDP server's own numbers. ack = sent to the viewer's frame
+        acknowledgement (RDPGFX: the viewer has taken the frame), queue = waiting in the server."""
+        acks, frames = (AckSample * 4096)(), (FrameSample * 4096)()
+        def pct(values, p):
+            values = sorted(values)
+            return values[min(len(values) - 1, int(p / 100 * len(values)))] if values else 0
+        while True:
+            time.sleep(every)
+            a = [acks[i].ms for i in range(self.rsh.rsh_server_take_ack_samples(self.server, acks, 4096))]
+            n = self.rsh.rsh_server_take_frame_samples(self.server, frames, 4096)
+            q = [frames[i].queue_ms for i in range(n)]
+            sent = [frames[i].send_ms for i in range(n)]
+            if a or n:
+                log.info('stats: %d frames (%.1f/s) ack p50 %.1f p95 %.1f ms; queue p50 %.1f p95 %.1f ms; send p50 %.1f ms',
+                         n, n / every, pct(a, 50), pct(a, 95), pct(q, 50), pct(q, 95), pct(sent, 50))
+
+    def error(self):
+        buffer = C.create_string_buffer(512)
+        if self.server:
+            self.rsh.rsh_server_error(self.server, buffer, 512)
+        return buffer.value.decode(errors='replace')
+
+    def run(self):
+        event = Event()
+        while True:
+            if not self.rsh.rsh_server_poll_event(self.server, C.byref(event)):
+                time.sleep(0.002)
+                continue
+            try:
+                self.handle(event)
+            except OSError as e:
+                log.warning('scrcpy: %s', e)
+
+    def handle(self, e):
+        if e.kind == 1:
+            self.stop()
+            self.generation = e.generation
+            try:
+                self.session = Scrcpy()
+            except (OSError, EOFError) as error:
+                log.warning('no Android picture: %s', error)
+                self.rsh.rsh_server_disconnect(self.server, e.generation)
+                return
+            log.info('viewer connected: Android %dx%d', self.session.width, self.session.height)
+            threading.Thread(target=self.pump, args=(self.session, e.generation), daemon=True).start()
+        elif e.kind == 2:
+            if e.generation == self.generation:
+                log.info('viewer gone')
+                self.stop()
+        elif self.session and e.generation == self.generation:
+            if e.kind == 5:
+                self.mouse(e.flags, e.x, e.y)
+            elif e.kind == 3:
+                self.keyboard(e.flags, e.code)
+            elif e.kind == 4 and not e.flags & KBD_RELEASE:
+                self.session.text(chr(e.code))
+
+    def stop(self):
+        if self.session:
+            self.session.close()
+            self.session = None
+        self.buttons = 0
+
+    def pump(self, s, generation):
+        config, awaiting_keyframe, frames = b'', False, 0
+        last_reset_at = float('-inf')
+
+        def maybe_reset():
+            nonlocal awaiting_keyframe, last_reset_at
+            awaiting_keyframe = True
+            now = time.monotonic()
+            if now - last_reset_at >= MIN_RESET_INTERVAL_S:
+                s.reset_video()
+                last_reset_at = now
+
+        try:
+            while True:
+                header = exactly(s.video, 12)
+                pts_flags, size = struct.unpack('>QI', header)
+                if pts_flags >> 63:                          # a session packet: a new size (rotation)
+                    s.width, s.height = struct.unpack('>II', header[4:])
+                    continue
+                payload = exactly(s.video, size)
+                if pts_flags >> 62 & 1:
+                    config = normalize_annexb_sps(payload)
+                    continue
+                key = bool(pts_flags >> 61 & 1)
+                if awaiting_keyframe and not key:
+                    if time.monotonic() - last_reset_at >= MIN_RESET_INTERVAL_S:
+                        snap = ServerStats()
+                        self.rsh.rsh_server_snapshot(self.server, C.byref(snap))
+                        if snap.queued_frames < MAX_QUEUED_FRAMES:
+                            maybe_reset()
+                    continue
+                snap = ServerStats()
+                self.rsh.rsh_server_snapshot(self.server, C.byref(snap))
+                if snap.queued_frames >= MAX_QUEUED_FRAMES:
+                    maybe_reset()
+                    continue
+                data = config + payload if key else payload
+                done = self.rsh.rsh_server_submit(self.server, generation, data, len(data), s.width, s.height, int(key))
+                if done == 0:
+                    return                                   # that viewer is gone
+                if done < 0:                                 # queue full: skip to the next keyframe
+                    maybe_reset()
+                else:
+                    awaiting_keyframe = False
+                frames += 1
+        except (EOFError, OSError):
+            pass
+        finally:
+            log.info('Android picture ended after %d frames', frames)
+
+    def mouse(self, flags, x, y):
+        s = self.session
+        if flags & PTR_WHEEL or flags & PTR_HWHEEL:
+            rotation = flags & 0x1ff
+            if flags & PTR_WHEEL_NEGATIVE:
+                rotation -= 0x200
+            steps = rotation / 120
+            s.scroll(x, y, -steps if flags & PTR_HWHEEL else 0, 0 if flags & PTR_HWHEEL else steps)
+            return
+        down = bool(flags & PTR_DOWN)
+        if flags & PTR_BUTTON1:
+            s.touch(0 if down else 1, x, y)
+            self.buttons = self.buttons | 1 if down else self.buttons & ~1
+        elif flags & PTR_BUTTON2:
+            s.key(0 if down else 1, 4)                       # Back
+        elif flags & PTR_BUTTON3:
+            s.key(0 if down else 1, 3)                       # Home
+        elif flags & PTR_MOVE and self.buttons & 1:
+            s.touch(2, x, y)
+
+    def keyboard(self, flags, code):
+        keycode = KEYS.get((1 if flags & KBD_EXTENDED else 0, code))
+        if keycode is None:
+            return
+        release = bool(flags & KBD_RELEASE)
+        if keycode in META:
+            s = self.session
+            s.meta = s.meta & ~META[keycode] if release else s.meta | META[keycode]
+        self.session.key(1 if release else 0, keycode)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--port', type=int, default=PORT)
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
+    AndroidHost(args.port).run()
+
+
+if __name__ == '__main__':
+    main()

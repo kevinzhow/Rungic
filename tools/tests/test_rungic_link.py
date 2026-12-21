@@ -441,6 +441,102 @@ def test_the_desktop_session_starts_the_host_once_and_reads_its_credentials(tmp_
     assert caught.value.code == 'not_found'
 
 
+class AndroidPhone:
+    """The device backend for Android's own screen (docs/124): display-state answers `state` (an
+    exception is raised), screen-start and display-wake `started` / `woke`. Records each request."""
+
+    def __init__(self, state=None, started=None, woke=None):
+        self.state = state if state is not None else {'interactive': True, 'locked': False, 'secure': True, 'serving': False}
+        self.started = started or {'ok': True, 'started': True, 'socket': 'scrcpy_72756e67'}
+        self.woke = woke
+        self.requests = []
+
+    def request(self, data, timeout, **kwargs):
+        self.requests.append(data)
+        if data['op'] == 'display-wake':
+            answer = self.woke or {**self.state, 'woke': True}
+        else:
+            answer = {'display-state': self.state, 'screen-start': self.started}[data['op']]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+# covers: desktop.rungic-link-android/E2
+def test_the_android_screen_starts_its_host_unit_and_gives_the_same_login_its_size_and_state(tmp_path, monkeypatch):
+    """docs/124: rungic-android-host.service on 3391, started when it does not answer; no desktop-show
+    (the phone's front app is shown as it is), the Linux Host's login and certificate, the profile's
+    picture size at scale 100 and the screen's state."""
+    asked = []
+    config, der = desktop_config(tmp_path)
+    clock = Clock()
+    phone = AndroidPhone()
+    desktop = backends.DesktopBackend(config=config, run=Ran(asked), module=phone, sleep=clock.sleep, clock=clock)
+    answers = iter([False, False, True])
+    monkeypatch.setattr(backends.DesktopBackend, 'answers', staticmethod(lambda address: next(answers)))
+    login = {'username': 'rungic', 'password': 'secret-pw', 'certSha256': hashlib.sha256(der).hexdigest()}
+    assert desktop.session('android') == {**login, 'width': 864, 'height': 1920, 'scalePercent': 100, 'state': 'awake'}
+    assert asked == [['systemctl', '--user', 'start', 'rungic-android-host.service']]
+    assert [r['op'] for r in phone.requests] == ['display-state']        # the server starts per viewer, not here
+    monkeypatch.setattr(backends.DesktopBackend, 'answers', staticmethod(lambda address: True))
+    assert desktop.session('android', 'mesh') == {**login, 'width': 720, 'height': 1600, 'scalePercent': 100, 'state': 'awake'}
+    with pytest.raises(protocol.LinkError) as caught:
+        desktop.session('android', 'wan')
+    assert caught.value.code == 'invalid'
+    monkeypatch.setattr(backends.DesktopBackend, 'answers', staticmethod(lambda address: False))
+    with pytest.raises(protocol.LinkError) as caught:
+        desktop.session('android')
+    assert caught.value.code == 'unavailable'
+
+
+# covers: desktop.rungic-link-android/E1 desktop.rungic-link-android/E3
+@pytest.mark.parametrize('state, expected', [
+    ({'interactive': True, 'locked': False, 'secure': True}, 'awake'),
+    ({'interactive': False, 'locked': True, 'secure': True}, 'asleep'),
+    ({'interactive': True, 'locked': True, 'secure': True}, 'locked'),
+    ({'interactive': True, 'locked': True, 'secure': False}, 'awake'),          # a swipe lock screen asks for nothing
+    ({'error': 'Unsupported device operation'}, 'unavailable'),                 # an APK from before docs/124
+    (OSError('no device backend'), 'unavailable'),
+], ids=['awake', 'asleep', 'locked', 'swipe', 'old-apk', 'no-backend'])
+def test_android_is_listed_with_its_state_only_for_a_computer_granted_it(state, expected):
+    desktop = backends.DesktopBackend(module=AndroidPhone(state=state))
+    assert desktop.screens(['sms', 'desktop'])['screens'] == [{'id': 'desktop', 'name': '我的桌面', 'kind': 'linux'}]
+    assert desktop.screens(['desktop', 'android'])['screens'][1] == {'id': 'android', 'name': 'Android', 'kind': 'android',
+                                                                     'state': expected}
+
+
+# covers: desktop.rungic-link-android/E3
+def test_waking_android_answers_its_state_and_a_backend_that_cannot_is_unavailable():
+    phone = AndroidPhone(woke={'interactive': True, 'locked': True, 'secure': True, 'woke': True})
+    assert backends.DesktopBackend(module=phone).android_wake() == {'state': 'locked'}
+    assert phone.requests == [{'op': 'display-wake'}]
+    with pytest.raises(protocol.LinkError) as caught:
+        backends.DesktopBackend(module=AndroidPhone(woke={'error': 'Unsupported device operation'})).android_wake()
+    assert caught.value.code == 'unavailable'
+
+
+# covers: desktop.rungic-link-android/E3
+def test_screen_state_is_pushed_when_the_display_topic_moves_and_only_when_it_changed():
+    states = iter(['awake', 'awake', 'asleep', 'locked'])
+    watched = []
+
+    class Desktop:
+        def android_state(self):
+            return next(states)
+
+        def watch_display(self, epoch=None, seen=None):
+            watched.append((epoch, seen))
+            if len(watched) == 4:
+                raise asyncio.CancelledError
+            return 'e1', {'display': len(watched)}
+    emitted = []
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(events.ScreenWatcher(Desktop()).run(emitted.append))
+    assert emitted == [{'event': 'screens.state', 'screens': [{'id': 'android', 'state': 'asleep'}]},
+                       {'event': 'screens.state', 'screens': [{'id': 'android', 'state': 'locked'}]}]
+    assert watched[0] == (None, None) and watched[1] == ('e1', {'display': 1})
+
+
 # covers: desktop.rungic-link/E6
 @pytest.mark.parametrize('code, stdout, stderr, why', [
     (1, '', '{"error": "kscreen-doctor has no output WL-0"}', 'kscreen-doctor has no output WL-0'),
@@ -579,7 +675,7 @@ def test_pair_then_control_with_the_paired_certificate(home, monkeypatch):
             request = confirmer.requests[0]
             assert (request.name, request.platform, request.code, request.computer_id) == \
                 ('Kevin 的 MacBook', 'macos', paired['code'], client.id)
-            assert request.grants == ('sms', 'calls', 'desktop')                  # all offered, ticked by default
+            assert request.grants == ('sms', 'calls', 'desktop', 'android')       # all offered (android opt-in: cli)
 
             stored = json.loads(paths.peers.read_text())['peers'][0]
             assert (stored['id'], stored['name'], stored['platform'], stored['grants']) == (client.id, 'Kevin 的 MacBook', 'macos', ['sms', 'desktop'])
@@ -799,7 +895,7 @@ def test_send_and_dial_are_logged_without_text_and_follow_the_call_contract(home
     assert '查询' not in paths.actions.read_text() and 'secret' not in paths.actions.read_text()
 
 
-# covers: desktop.rungic-link/E6
+# covers: desktop.rungic-link/E6 desktop.rungic-link-android/E1 desktop.rungic-link-android/E2
 def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
     root, paths = home
     echo = socket.create_server(('127.0.0.1', 0))
@@ -820,8 +916,12 @@ def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
 
         def release(self):
             self.released.set()
-    gateway = make_gateway(paths, Backends(desktop=backends.DesktopBackend(inhibit=Lease)),
-                           confirmer=pairing.AutoConfirmer(), rdp=echo.getsockname())
+    closed = socket.create_server(('127.0.0.1', 0))
+    nobody = closed.getsockname()
+    closed.close()
+    phone = AndroidPhone()
+    gateway = make_gateway(paths, Backends(desktop=backends.DesktopBackend(inhibit=Lease, module=phone)),
+                           confirmer=pairing.AutoConfirmer(), rdp=echo.getsockname(), android_rdp=nobody)
     with Running(gateway) as running, echo:
         client, viewer = Client(root / 'computer'), Client(root / 'viewer')
         client.pair(running.where, 'laptop')
@@ -839,11 +939,27 @@ def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
         with pytest.raises(LinkFailure) as caught:
             client.stream(running.where, protocol.ALPN_RDP, {'screen': 'ws-1'})
         assert caught.value.code == 'not_found'
+        # Android's own screen (docs/124): a scrcpy server started for the stream (its profile), then its
+        # own Host, here nobody listening, so `unavailable`; no screen lease (Android counts the input).
+        with pytest.raises(LinkFailure) as caught:
+            client.stream(running.where, protocol.ALPN_RDP, {'screen': 'android', 'profile': 'mesh'})
+        assert caught.value.code == 'unavailable' and str(gateway.android_rdp[1]) in str(caught.value)
+        assert phone.requests == [{'op': 'screen-start', 'profile': 'mesh'}] and len(leases) == 1
+        phone.started = {'error': 'Screen server did not start'}
+        with pytest.raises(LinkFailure) as caught:
+            client.stream(running.where, protocol.ALPN_RDP, {'screen': 'android'})
+        assert caught.value.code == 'unavailable' and 'Android' in str(caught.value)
         gateway.confirmer = pairing.AutoConfirmer(grants=['sms'])
         viewer.pair(running.where, 'no desktop')
         with pytest.raises(LinkFailure) as caught:
             viewer.stream(running.where, protocol.ALPN_RDP, {'screen': 'desktop'})
         assert caught.value.code == 'not_granted'
+        gateway.confirmer = pairing.AutoConfirmer(grants=['desktop'])
+        linux_only = Client(root / 'linux-only')
+        linux_only.pair(running.where, 'linux only')
+        with pytest.raises(LinkFailure) as caught:
+            linux_only.stream(running.where, protocol.ALPN_RDP, {'screen': 'android'})
+        assert caught.value.code == 'not_granted' and len(phone.requests) == 2
 
 
 # covers: desktop.rungic-link/E6
@@ -906,7 +1022,7 @@ def test_the_port_is_a_setting_and_hello_reports_it(home):
         from_settings(paths)
 
 
-# covers: desktop.rungic-link/E1 desktop.rungic-link/E2
+# covers: desktop.rungic-link/E1 desktop.rungic-link/E2 desktop.rungic-link-android/E1
 def test_the_command_line_pairs_lists_and_forgets(home, monkeypatch, capsys):
     root, paths = home
     monkeypatch.setattr(Paths, 'from_env', classmethod(lambda cls: paths))
@@ -916,7 +1032,7 @@ def test_the_command_line_pairs_lists_and_forgets(home, monkeypatch, capsys):
 
         def ask(prompt):
             asked.append(prompt)
-            return 'y'
+            return 'y' if len(asked) == 1 else ''          # the code matches; Android's screen not allowed
         thread = threading.Thread(target=lambda: outcome.setdefault('code', cli.pair(paths, ask)))
         thread.start()
         deadline = time.monotonic() + 5
@@ -926,7 +1042,8 @@ def test_the_command_line_pairs_lists_and_forgets(home, monkeypatch, capsys):
         assert client.info(running.where)['pairing'] is True
         paired = client.pair(running.where, 'Kevin 的 MacBook', 'macos')
         thread.join(5)
-        assert outcome['code'] == 0 and len(asked) == 1
+        assert outcome['code'] == 0 and len(asked) == 2 and 'Android' in asked[1]
+        assert paired['grants'] == ['sms', 'calls', 'desktop'], 'Android is not ticked by default (docs/124 D4)'
         shown = capsys.readouterr().out
         assert f'配对码：{paired["code"][:3]} {paired["code"][3:]}' in shown and 'Kevin 的 MacBook' in shown
         assert f'已配对：Kevin 的 MacBook（{client.id[:16]}）' in shown
@@ -935,6 +1052,15 @@ def test_the_command_line_pairs_lists_and_forgets(home, monkeypatch, capsys):
             time.sleep(0.02)
         assert client.info(running.where)['pairing'] is False          # the command ended: pairing mode ends
         assert cli.main(['peers']) == 0 and client.id[:16] in capsys.readouterr().out
+        assert cli.main(['allow', client.id[:8], 'android']) == 0
+        assert PeerStore(paths.peers).get(client.id)['grants'] == ['sms', 'calls', 'desktop', 'android']
+        connection, hello = client.control(running.where)
+        assert hello['grants'] == ['sms', 'calls', 'desktop', 'android']
+        assert cli.main(['deny', client.id[:8], 'android']) == 0, 'stopping a grant cuts the computer off'
+        with pytest.raises((LinkFailure, ConnectionError, ssl.SSLError)):
+            connection.receive()
+        assert PeerStore(paths.peers).get(client.id)['grants'] == ['sms', 'calls', 'desktop']
+        assert cli.main(['allow', client.id[:8], 'photos']) == 1
         connection, _ = client.control(running.where)
         assert cli.main(['forget', client.id[:8]]) == 0
         with pytest.raises((LinkFailure, ConnectionError, ssl.SSLError)):
@@ -1260,6 +1386,52 @@ def test_the_mesh_helper_is_installed_off_by_default(monkeypatch):
     assert 'rungic-plasma-bridges' in package['depends'], 'mesh.py reads the port through rungic-own-network'
     monkeypatch.setattr(mesh.own_network(), 'LINK_USER', 4000000)       # no such user: the default
     assert mesh.configured_port() == protocol.PORT
+
+
+# covers: desktop.rungic-link-android/E2
+def test_the_android_host_opens_control_only_after_scrcpys_first_byte(monkeypatch):
+    """docs/124: through a relay a connect succeeds before scrcpy accepts it, so the control socket is
+    opened only once the video socket has read scrcpy's first byte; a relay with nobody behind it
+    (closed at once) is retried."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader('rungic_android_host_handshake',
+                                                  str(ROOT / 'agent/workspace/rungic-android-host'))
+    host = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(host)
+    name = f'rungic-test-scrcpy-{os.getpid()}-{time.monotonic_ns()}'
+    monkeypatch.setattr(host, 'SOCKET', name)
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind('\0' + name)
+    server.listen(4)
+    events = []
+
+    def scrcpy():
+        dead, _ = server.accept()   # a relay with nobody behind it yet
+        dead.close()
+        video, _ = server.accept()
+        events.append('video')
+        time.sleep(0.2)             # scrcpy writes its byte a while after the relayed connect
+        events.append('byte')
+        video.sendall(b'\0')
+        control, _ = server.accept()
+        events.append('control')
+        video.sendall(b'h264' + struct.pack('>III', 0x80000000, 864, 1920))
+        time.sleep(0.5)
+        video.close()
+        control.close()
+
+    thread = threading.Thread(target=scrcpy, daemon=True)
+    thread.start()
+    try:
+        session = host.Scrcpy(wait=3)
+        assert (session.width, session.height) == (864, 1920)
+        assert events == ['video', 'byte', 'control']
+        session.video.close()
+        session.control.close()
+    finally:
+        thread.join(2)
+        server.close()
 
 
 def test_gateway_sets_tcp_nodelay_on_tcp_sockets():

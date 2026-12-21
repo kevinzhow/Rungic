@@ -49,9 +49,13 @@ STATUS = RUN + '/status.json'
 # Linux's side of the link: pasta's addresses (as user-mode networking commonly uses).
 ADDRESS, PREFIX, GATEWAY, INTERFACE = '10.0.2.15', '24', '10.0.2.2', 'eth0'
 # Android services Linux reaches on abstract sockets (rungic_platform_transport, cellular_audio,
-# clipboard): relayed from Linux's namespace to Android's, each with the uid its clients check the
-# service has (DeviceDaemon and CallDaemon run as root, ClipboardDaemon as shell).
-RELAYED = {'com.rungic.device.v1': 0, 'com.rungic.calls.v1': 0, 'com.rungic.clipboard.v1': 2000}
+# clipboard, the Android screen's scrcpy server of docs/124): relayed from Linux's namespace to
+# Android's, each with the uid its clients check the service has (DeviceDaemon and CallDaemon run as
+# root, ClipboardDaemon and the screen server as shell; AndroidScreen.SOCKET).
+# The screen server's entry is interim: the AF_UNIX channel over /var/lib/rungic-host (Rungic task #112)
+# replaces it.
+RELAYED = {'com.rungic.device.v1': 0, 'com.rungic.calls.v1': 0, 'com.rungic.clipboard.v1': 2000,
+           'scrcpy_72756e67': 2000}
 # The Android services accept these client uids (DeviceDaemon, CallDaemon, ClipboardDaemon: root,
 # Android system, the app); the relay connects as root, so it passes on only these.
 CLIENT_UIDS = (0, 1000)

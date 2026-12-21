@@ -65,9 +65,37 @@ rm -rf "$task_build/gen"; mkdir -p "$task_build/gen"
 mapfile -t task_sources < <(find src "$task_build/gen" -name '*.java')
 javac -encoding UTF-8 -source 8 -target 8 -classpath "$task_jar" -d "$task_build/classes" "${task_sources[@]}"
 mapfile -t task_classes < <(find "$task_build/classes" -name '*.class')
+rm -f "$task_build/dex"/classes*.dex
 "$task_bt/d8" --lib "$task_jar" --min-api 30 --output "$task_build/dex" "${task_classes[@]}"
+# scrcpy's server (packages/scrcpy-server, docs/124) as one more dex of the APK: the device backend runs
+# it as Android shell with CLASSPATH=<this APK>, and app_process loads every classesN.dex. Built as
+# upstream's server/build_without_gradle.sh does, against the APK's android.jar.
+# RUNGIC_APK_SCREEN=none: without it (screen-start then fails; tests of this script).
+if [ "${RUNGIC_APK_SCREEN:-server}" != none ]; then
+    task_scrcpy=$task_build/scrcpy-server
+    rm -rf "$task_scrcpy"
+    python3 "$task_root/tools/pq.py" source scrcpy-server --output "$task_scrcpy/source" >/dev/null
+    mkdir -p "$task_scrcpy/gen/com/genymobile/scrcpy" "$task_scrcpy/classes" "$task_scrcpy/dex"
+    task_aidl=${RUNGIC_ANDROID_AIDL:-$(dirname "$task_jar")/framework.aidl}
+    [ -f "$task_aidl" ] || { echo "no framework.aidl beside $task_jar (RUNGIC_ANDROID_AIDL)" >&2; exit 1; }
+    task_scrcpy_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$task_root/packages/scrcpy-server/recipe.json")
+    printf 'package com.genymobile.scrcpy;\n\npublic final class BuildConfig {\n  public static final boolean DEBUG = false;\n  public static final String VERSION_NAME = "%s";\n}\n' \
+        "$task_scrcpy_version" > "$task_scrcpy/gen/com/genymobile/scrcpy/BuildConfig.java"
+    (cd "$task_scrcpy/source/src/main/aidl" &&
+        "$task_bt/aidl" -o"$task_scrcpy/gen" -I. android/content/IOnPrimaryClipChangedListener.aidl &&
+        "$task_bt/aidl" -o"$task_scrcpy/gen" -I. -p "$task_aidl" android/view/IDisplayWindowListener.aidl)
+    mapfile -t task_scrcpy_sources < <(find "$task_scrcpy/source/src/main/java" "$task_scrcpy/gen" -name '*.java')
+    javac -encoding UTF-8 -source 8 -target 8 -nowarn -bootclasspath "$task_jar" -cp "$task_bt/core-lambda-stubs.jar" -d "$task_scrcpy/classes" "${task_scrcpy_sources[@]}" 2>&1 \
+        | { grep -v '^warning: \[options\]\|^Note: \|^[0-9]* warnings*$' || true; }
+    mapfile -t task_scrcpy_classes < <(find "$task_scrcpy/classes" -name '*.class')
+    "$task_bt/d8" --lib "$task_jar" --min-api 30 --output "$task_scrcpy/dex" "${task_scrcpy_classes[@]}"
+    task_dexes=$(ls "$task_build/dex"/classes*.dex | wc -l)
+    mv "$task_scrcpy/dex/classes.dex" "$task_build/dex/classes$((task_dexes + 1)).dex"
+    cp "$task_root/packages/scrcpy-server/LICENSE" "$task_build/scrcpy-server-LICENSE.txt"
+fi
 cp "$task_build/resources.apk" "$task_build/unsigned.apk"
-(cd "$task_build/dex" && zip -q "$task_build/unsigned.apk" classes.dex)
+(cd "$task_build/dex" && zip -q "$task_build/unsigned.apk" classes*.dex)
+[ "${RUNGIC_APK_SCREEN:-server}" = none ] || (cd "$task_build" && zip -q "$task_build/unsigned.apk" scrcpy-server-LICENSE.txt)
 (cd "$task_native" && zip -qr "$task_build/unsigned.apk" lib)
 [ ! -d "$task_ocr/lib" ] || (cd "$task_ocr" && zip -qr "$task_build/unsigned.apk" lib)
 [ ! -d "$task_media/lib" ] || (cd "$task_media" && zip -qr "$task_build/unsigned.apk" lib)

@@ -1,0 +1,8 @@
+[Unit]
+Description=Rungic Link: Android's own screen as a RemoteSurface Host on 127.0.0.1:3391 (docs/124)
+# Started by the gateway when a computer opens Android's screen (desktop.session), not by the package.
+
+[Service]
+ExecStart=/usr/libexec/rungic-android-host
+Restart=on-failure
+RestartSec=5

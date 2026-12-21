@@ -31,18 +31,18 @@ import time
 from dataclasses import dataclass, field
 
 from . import pairing
-from .backends import UNLOCK_KEYS, CallBackend, DesktopBackend, DeviceBackend, SmsBackend, number as sms_number
+from .backends import ANDROID_HOST, UNLOCK_KEYS, CallBackend, DesktopBackend, DeviceBackend, SmsBackend, number as sms_number
 from .discovery import Advertiser
-from .events import CallPoller, DevicePoller, SmsPoller
+from .events import CallPoller, DevicePoller, ScreenWatcher, SmsPoller
 from .identity import PeerStore, Paths, cert_id, ensure_identity, private_dir
-from .protocol import (ALPN_AUDIO, ALPN_CTL, ALPN_PAIR, ALPN_RDP, ALPNS, AUDIO_FORMAT, MAX_LINE, PORT,
+from .protocol import (ALPN_AUDIO, ALPN_CTL, ALPN_PAIR, ALPN_RDP, ALPNS, AUDIO_FORMAT, GRANTS, MAX_LINE, PORT,
                        STREAM_GRANT, FramingError, LinkError, check_request, encode, error, error_line,
                        grant_for, ok, read_frame)
 
 log = logging.getLogger('rungic-link')
 MODE_FILE = '/var/lib/rungic-host/network-mode'     # shared/platform/own-network.py
 RDP_TARGET = ('127.0.0.1', 3390)
-EVENT_GRANT = {'sms.received': 'sms', 'sms.sent': 'sms', 'call.state': 'calls'}
+EVENT_GRANT = {'sms.received': 'sms', 'sms.sent': 'sms', 'call.state': 'calls', 'screens.state': 'android'}
 
 
 def default_listen(mode_file=MODE_FILE):
@@ -84,7 +84,7 @@ class Writer:
 
 class Gateway:
     def __init__(self, paths=None, backends=None, *, name=None, host=None, port=PORT, rdp=RDP_TARGET,
-                 sources=None, pair_timeout=pairing.TIMEOUT_S, ping_after=30.0, dead_after=90.0,
+                 android_rdp=ANDROID_HOST, sources=None, pair_timeout=pairing.TIMEOUT_S, ping_after=30.0, dead_after=90.0,
                  handshake_timeout=15.0, control=True, advertiser=None):
         self.paths = paths or Paths.from_env()
         self.backends = backends or Backends()
@@ -92,7 +92,7 @@ class Gateway:
         self.store = PeerStore(self.paths.peers)
         self.name = name or socket.gethostname()
         self.host = host or default_listen()
-        self.port, self.rdp = port, rdp
+        self.port, self.rdp, self.android_rdp = port, rdp, android_rdp
         self.pair_timeout, self.ping_after, self.dead_after = pair_timeout, ping_after, dead_after
         self.handshake_timeout, self.with_control = handshake_timeout, control
         self.lockout = pairing.Lockout()
@@ -101,7 +101,8 @@ class Gateway:
         self.sessions = set()            # rl-ctl sessions
         self.by_peer = {}                # peer id -> set of Writer (every stream), for forgetting
         self.sources = sources if sources is not None else [
-            SmsPoller(self.backends.sms), CallPoller(self.backends.calls), DevicePoller(self.backends.device)]
+            SmsPoller(self.backends.sms), CallPoller(self.backends.calls), DevicePoller(self.backends.device),
+            ScreenWatcher(self.backends.desktop)]
         self.source_tasks = []
         self.advertiser = advertiser or Advertiser()          # NSD through the app (§2, discovery.py)
         self._context = self._trust = None
@@ -184,7 +185,7 @@ class Gateway:
             elif alpn == ALPN_AUDIO:
                 await self.serve_audio(reader, write)
             else:
-                await self.serve_rdp(reader, write)
+                await self.serve_rdp(reader, write, peer_id)
         except (ConnectionError, ssl.SSLError, OSError, asyncio.IncompleteReadError):
             pass
         finally:
@@ -221,6 +222,28 @@ class Gateway:
         for w in list(self.by_peer.pop(peer_id, ())):
             w.close()
         return peer
+
+    def grant(self, prefix, grant, allow):
+        """The phone allows or stops one grant for a paired computer (`rungic-link allow/deny`); its
+        next request already sees it. Stopping one cuts the computer's open connections (it reconnects
+        with what is left), so no stream started under the grant goes on."""
+        if grant not in GRANTS:
+            raise LinkError('invalid', f'grant must be one of {", ".join(GRANTS)}')
+        found = self.store.find(prefix)
+        if not found:
+            raise LinkError('not_found', 'no paired computer with that id')
+        if len(found) > 1:
+            raise LinkError('invalid', 'the id prefix matches several computers')
+        peer = found[0]
+        grants = [g for g in GRANTS if g in peer['grants'] or (allow and g == grant)]
+        if not allow and grant in grants:
+            grants.remove(grant)
+            for w in list(self.by_peer.get(peer['id'], ())):
+                w.close()
+        self.store.set_grants(peer['id'], grants)
+        self.action(peer, 'grant', grant=grant, allow=allow)
+        log.info('%s %s for %s (%s)', 'allowed' if allow else 'stopped', grant, peer['name'], peer['id'][:16])
+        return self.store.get(peer['id'])
 
     def action(self, peer, action, **fields):
         """actions.log (§8): never message text, audio or passwords."""
@@ -288,22 +311,40 @@ class Gateway:
         await write({'ok': True, **AUDIO_FORMAT})
         await relay(reader, write.writer, phone_reader, phone_writer)
 
-    async def serve_rdp(self, reader, write):
-        """§7: the header, a connection to the Host, then bytes both ways."""
+    async def serve_rdp(self, reader, write, peer_id=None):
+        """§7: the header, a connection to the Host, then bytes both ways. `{"screen":"android"}`
+        (docs/124) needs the `android` grant; a scrcpy server is started for each such stream (the
+        header's `profile`, lan or mesh) and the stream goes to the Android screen's Host."""
         frame = await self.header(reader, write)
         if frame is None:
             return
-        if frame.get('screen', 'desktop') != 'desktop':
-            await write(error_line('not_found', 'only the screen "desktop" in v1'))
+        screen = frame.get('screen', 'desktop')
+        if screen not in ('desktop', 'android'):
+            await write(error_line('not_found', 'only the screens "desktop" and "android"'))
             return
+        if screen == 'android':
+            peer = self.store.get(peer_id) if peer_id else None
+            if peer is None or 'android' not in peer['grants']:
+                await write(error_line('not_granted', 'android is not allowed for this computer'))
+                return
+            try:
+                await asyncio.to_thread(self.backends.desktop.start_android, frame.get('profile', 'lan'))
+            except LinkError as e:
+                await write(error_line(e.code, e.message))
+                return
+            self.action(peer, 'android.view')
+        target = self.rdp if screen == 'desktop' else self.android_rdp
         try:
-            host_reader, host_writer = await asyncio.wait_for(asyncio.open_connection(*self.rdp), 5)
+            host_reader, host_writer = await asyncio.wait_for(asyncio.open_connection(*target), 5)
             set_tcp_nodelay(host_writer)
         except (OSError, asyncio.TimeoutError):
-            await write(error_line('unavailable', f'the RDP host does not answer on {self.rdp[0]}:{self.rdp[1]}'))
+            await write(error_line('unavailable', f'the RDP host does not answer on {target[0]}:{target[1]}'))
             return
         await write({'ok': True})
-        screen_on = await asyncio.to_thread(self.backends.desktop.keep_screen_on)
+        # Android's own screen stays on through the viewer's input (scrcpy injects it as Android's).
+        screen_on = None
+        if screen == 'desktop':
+            screen_on = await asyncio.to_thread(self.backends.desktop.keep_screen_on)
         try:
             await relay(reader, write.writer, host_reader, host_writer)
         finally:
@@ -360,6 +401,9 @@ class Gateway:
                             raise LinkError('invalid', 'the id prefix matches several computers')
                         self.forget(found[0]['id'], by='phone')
                         await write(ok(request_id, forgot={k: found[0][k] for k in ('id', 'name')}))
+                    elif op == 'grant':
+                        peer = self.grant(str(frame.get('peer') or ''), frame.get('grant'), frame.get('allow') is True)
+                        await write(ok(request_id, peer={k: peer[k] for k in ('id', 'name', 'grants')}))
                     elif op == 'pair':
                         if self.confirmer is not None and self.confirmer is not confirmer:
                             raise LinkError('busy', 'another pairing prompt is open')
@@ -475,7 +519,7 @@ class CtlSession:
             'call.status': self.call_status, 'call.dial': self.call_dial, 'call.answer': self.call_answer,
             'call.hangup': self.call_hangup, 'call.dtmf': self.call_dtmf, 'call.mute': self.call_mute,
             'desktop.screens': self.desktop_screens, 'desktop.session': self.desktop_session,
-            'desktop.unlock': self.desktop_unlock,
+            'desktop.unlock': self.desktop_unlock, 'android.wake': self.android_wake,
             'peer.forget': self.peer_forget,
         }
 
@@ -663,14 +707,25 @@ class CtlSession:
         raise LinkError('unavailable', 'muting is not available from Linux yet')
 
     async def desktop_screens(self, frame, peer):
-        return self.gateway.backends.desktop.screens()
+        return await asyncio.to_thread(self.gateway.backends.desktop.screens, peer['grants'])
 
     async def desktop_session(self, frame, peer):
         screen = frame.get('screen', 'desktop')
         if not isinstance(screen, str):
             raise LinkError('invalid', 'screen must be a string')
-        result = await asyncio.to_thread(self.gateway.backends.desktop.session, screen)
+        if screen == 'android' and 'android' not in peer['grants']:
+            raise LinkError('not_granted', 'android is not allowed for this computer')
+        profile = frame.get('profile', 'lan')
+        if not isinstance(profile, str):
+            raise LinkError('invalid', 'profile must be a string')
+        result = await asyncio.to_thread(self.gateway.backends.desktop.session, screen, profile)
         self.gateway.action(peer, 'desktop.session', screen=screen)
+        return result
+
+    async def android_wake(self, frame, peer):
+        """docs/124: wake Android's screen without opening it (the asleep card's button)."""
+        result = await asyncio.to_thread(self.gateway.backends.desktop.android_wake)
+        self.gateway.action(peer, 'android.wake')
         return result
 
     async def desktop_unlock(self, frame, peer):

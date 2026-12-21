@@ -177,6 +177,7 @@ class DesktopSession {
     this.width,
     this.height,
     this.scalePercent,
+    this.state,
   });
 
   factory DesktopSession.fromJson(Map<String, Object?> json) => DesktopSession(
@@ -186,6 +187,7 @@ class DesktopSession {
     width: json['width'] as int?,
     height: json['height'] as int?,
     scalePercent: json['scalePercent'] as int?,
+    state: json['state'] as String?,
   );
 
   final String username;
@@ -198,6 +200,9 @@ class DesktopSession {
   final int? width;
   final int? height;
   final int? scalePercent;
+
+  /// Android's screen (docs/124): `awake`, `asleep`, `locked` or `unavailable`; null for the Linux desktop.
+  final String? state;
 }
 
 /// One of the phone's voice SIMs as `call.status` lists them (§5.3 `accounts`).

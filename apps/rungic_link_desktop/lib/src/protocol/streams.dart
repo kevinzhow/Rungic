@@ -13,16 +13,18 @@ typedef OpenStream = Future<RawLink> Function(String alpn, Map<String, Object?> 
 /// §7 step 4: a loopback port whose every connection becomes one `rl-rdp/1` stream, for the RDP
 /// engine to connect to.
 class RdpBridge {
-  RdpBridge._(this._server, this._open, this.screen) {
+  RdpBridge._(this._server, this._open, this.screen, this.profile) {
     _server.listen(_accept);
   }
 
-  static Future<RdpBridge> start(OpenStream open, {String screen = 'desktop'}) async =>
-      RdpBridge._(await ServerSocket.bind(InternetAddress.loopbackIPv4, 0), open, screen);
+  /// [profile] (Android's screen, docs/124): `lan` or `mesh`, the picture size and rate the phone sends.
+  static Future<RdpBridge> start(OpenStream open, {String screen = 'desktop', String? profile}) async =>
+      RdpBridge._(await ServerSocket.bind(InternetAddress.loopbackIPv4, 0), open, screen, profile);
 
   final ServerSocket _server;
   final OpenStream _open;
   final String screen;
+  final String? profile;
   final _links = <RawLink>{};
 
   int get port => _server.port;
@@ -31,7 +33,7 @@ class RdpBridge {
     local.setOption(SocketOption.tcpNoDelay, true);
     final RawLink remote;
     try {
-      remote = await _open(Alpn.rdp, {'screen': screen});
+      remote = await _open(Alpn.rdp, {'screen': screen, 'profile': ?profile});
     } on Object {
       local.destroy();
       return;
