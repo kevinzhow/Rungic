@@ -1101,8 +1101,8 @@ Linux 应用用手机的相机拍照录像，用手机的扬声器和麦克风�
 - **E9** 开启透明代理（RUNGIC_DOCKER_TRANSPARENT_PROXY=1）后，容器、BuildKit 构建器和它执行的 RUN 步骤不用任何代理设置就能拉镜像、apt、git、curl；域名经代理用 DoH 解析，不受本地 DNS 污染；到私有网段的连接直连。（人工；只能在手机上看：要手机上的代理和被污染的网络才能验证）
 
 注意：
-- 嵌套用的 /dev/.lxc/sys 在 G100 上是只读挂载，user namespace 里挂不了可写的新 sysfs，特权容器（含 docker-container 构建器）起不来。prepare 在用户的 Docker 启动前把它改成可写；RootlessKit 启动时复制挂载，之后再改要重启 Docker。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
-- buildx 的 docker-container 构建器里 BuildKit 自己挂 overlayfs，同样没有 override_creds，Dockerfile 里的 apt-get update 失败（默认构建器没有这个问题）。buildkitd 没有挂载参数可配，buildx 每次建构建器都重新拉 moby/buildkit 镜像，运行侧改不了，要修内核。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
+- 嵌套用的 /dev/.lxc/sys 在 G100 上是只读的，user namespace 里挂不了可写的新 sysfs，特权容器（含 docker-container 构建器）起不来。只读有两层：挂载标志和与 /sys 共用的超级块（手机重启后是只读）；prepare 在用户的 Docker 启动前两层都改成可写，/sys 自己仍只读。RootlessKit 启动时复制挂载，之后再改要重启 Docker。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
+- buildx 的 docker-container 构建器里 BuildKit 自己挂 overlayfs，不带 override_creds；原厂内核上 Dockerfile 里的 apt-get update 失败。buildkitd 没有挂载参数可配，buildx 每次建构建器都重新拉 moby/buildkit 镜像，运行侧改不了，所以修在内核（gki 补丁 0002，G100 已刷）。换回原厂内核会重现。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 透明代理里，本命名空间自己发出的 UDP DNS 不能 REDIRECT 到 127.0.0.1：dnscrypt-proxy 的回包源地址对不上连接跟踪，客户端收不到。用 DNAT 到 tap0 的地址。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 代理只接受 CONNECT（如 SwiftWire 的代理对明文 HTTP 回 405）时，不要在 ~/.docker/config.json 写 proxies：Docker CLI 把它注入每个容器和每次构建，http:// 的 apt 源会失败。开了透明代理就不需要它。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 容器与安卓共用网络命名空间且没有 net_admin/net_raw，rootful Docker 不可用。不要为它把 net_admin 还给整个容器。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)

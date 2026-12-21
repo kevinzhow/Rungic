@@ -97,17 +97,17 @@ G100 实测（Kevin 同意丢掉 10-08 升级前的快照）：stop → commit �
 
 ## 通用 arm64 CI 机：特权容器与透明代理（2026-12-21，G100）
 
-G100 上的 GitHub Actions runner `g100-cn-arm64`（Myoland，标签 self-hosted/Linux/ARM64）要能接任何要 `[self-hosted, linux, ARM64]` 的作业。SwiftWire 的 Linux arm64 Agent（run 50771588428，09:37Z）在 `docker buildx create --driver docker-container` 处失败。查下来：特权容器起不来（第 1 节，已解决）；BuildKit 构建器与 RUN 步骤没有出网、DNS 被污染（第 2 节，已解决，另去掉了 G100 上注入的客户端代理）；docker-container 构建器里普通用户写不了镜像目录（第 4 节，没有解决，要修内核）。
+G100 上的 GitHub Actions runner `g100-cn-arm64`（Myoland，标签 self-hosted/Linux/ARM64）要能接任何要 `[self-hosted, linux, ARM64]` 的作业。SwiftWire 的 Linux arm64 Agent（run 50771588428，09:37Z）在 `docker buildx create --driver docker-container` 处失败。查下来：特权容器起不来（第 1 节，已解决）；BuildKit 构建器与 RUN 步骤没有出网、DNS 被污染（第 2 节，已解决，另去掉了 G100 上注入的客户端代理）；docker-container 构建器里普通用户写不了镜像目录（第 4 节，已由自编内核解决，2026-12-22 刷入 G100）。
 
 ### 1. 特权容器：嵌套 sysfs 要可写（已解决）
 
 现象：`docker run --privileged` 与 BuildKit 的 docker-container 构建器（它就是特权容器）都报 `error mounting "sysfs" to rootfs at "/sys": operation not permitted`。
 
-原因：在 user namespace 里挂一个可写的新 sysfs，内核要求这个 mount namespace 里已经有一个完整可见、挂载可写的 sysfs。容器的 `/sys` 是 `sys:ro`，嵌套用的 `/dev/.lxc/sys` 在 G100 上也是只读挂载（`plasma.config` 的那一行没有写 `ro`，容器 root 新挂一个 sysfs 得到的是可写的；是 LXC 启动时的哪一步让它只读，没查）。RootlessKit 在 Docker 启动时复制这些挂载，复制品的只读标志被锁定，所以要在用户的 Docker 启动之前改好。
+原因：在 user namespace 里挂一个可写的新 sysfs，内核要求这个 mount namespace 里已经有一个完整可见、挂载可写的 sysfs。容器的 `/sys` 是 `sys:ro`，嵌套用的 `/dev/.lxc/sys` 在 G100 上也是只读的（`plasma.config` 的那一行没有写 `ro`，容器 root 新挂一个 sysfs 得到的是可写的；是 LXC 启动时的哪一步让它只读，没查）。只读有两层：这一处挂载的标志，和 sysfs 超级块的标志。`/sys` 与 `/dev/.lxc/sys` 是同一个超级块（同一设备号 `0:267`，实测），手机重启后它也是只读的（2026-12-22 重启后实测 `remount,bind,rw` 之后 `/proc/mounts` 里超级块仍是 `ro`，privileged 仍报上面的错）。RootlessKit 在 Docker 启动时复制这些挂载，复制品的只读标志被锁定，所以要在用户的 Docker 启动之前改好。
 
 实测：把 `/dev/.lxc/sys` 改回只读、重启 Docker，`--privileged` 报上面的错；`rungic-docker-prepare` 改成可写、再重启 Docker，通过。正在运行的 Docker 看不到之后的改动，要重启。
 
-修复：`prepare`（`rungic-docker-prepare.service`，在 `systemd-user-sessions.service` 之前，因而也在 `user@UID.service` 与用户的 Docker 之前；装包时 postinst 也会重启它）执行 `mount -o remount,bind,rw /dev/.lxc/sys`。bind 方式只改这一处挂载的标志，不碰超级块（与 Android 共用的 sysfs 超级块本来就是可写的）。没有给容器新权力：容器 root 保留 `CAP_SYS_ADMIN`（`lxc.cap.drop` 里没有它），本来就能自己重挂；sysfs 文件的权限不变，实测容器 root 在其中建文件被拒，tester 写 `kernel/mm/transparent_hugepage/enabled` 被拒；rootless Docker 的 root 映射到 tester，同样写不了属于真 root 的文件。
+修复：`prepare`（`rungic-docker-prepare.service`，在 `systemd-user-sessions.service` 之前，因而也在 `user@UID.service` 与用户的 Docker 之前；装包时 postinst 也会重启它）执行 `mount -o remount,bind,rw /dev/.lxc/sys`（这一处挂载的标志），再执行 `mount -o remount,rw /dev/.lxc/sys`（超级块的标志）。`/sys` 自己的挂载标志不变，仍是只读（实测在 `/sys` 下建文件报 `Read-only file system`）。最初只做了 bind 那一步，当时的超级块恰好是可写的，手机重启后才暴露。没有给容器新权力：容器 root 保留 `CAP_SYS_ADMIN`（`lxc.cap.drop` 里没有它），本来就能自己重挂；sysfs 文件的权限不变，实测容器 root 在其中建文件被拒，tester 写 `kernel/mm/transparent_hugepage/enabled` 被拒；rootless Docker 的 root 映射到 tester，同样写不了属于真 root 的文件。
 
 ### 2. 透明代理：BuildKit 构建器与 RUN 步骤的出网（已解决，可选开启）
 
@@ -137,10 +137,10 @@ G100 上另外做的：`~/.docker/config.json` 删掉 `proxies`（备份 `config
 在 G100 上（G100 本机，tester，环境同 runner：读 `/etc/profile.d/proxy.sh`，`DOCKER_HOST` 指向 rootless Docker）：
 - `docker run --privileged`、`docker buildx create --driver docker-container --bootstrap` 通过；构建器容器里没有代理变量。
 - 去掉代理变量的容器（默认网桥）：`registry-1.docker.io` 解析为真实地址；`http://ports.ubuntu.com`、`https://www.google.com` 可达。自建网络（内置 DNS 127.0.0.11）：外部名字与服务名都能解析，容器间直连。
-- docker-container 构建器：从 docker.io 拉 alpine 与 debian；RUN 里 `apk add`、`curl https://github.com`、`git ls-remote`、Debian 的 `apt-get update` 下载都通过（apt 随后撞上第 4 节的问题）。
+- docker-container 构建器：从 docker.io 拉 alpine 与 debian；RUN 里 `apk add`、`curl https://github.com`、`git ls-remote`、Debian 的 `apt-get update` 下载都通过（旧内核上 apt 随后撞上第 4 节的问题；新内核上 `apt-get update` 通过）。
 - 默认构建器：Debian 镜像里 `apt-get update && apt-get install`、`curl https://github.com` 通过，RUN 里没有代理变量。
 
-### 4. docker-container 构建器里普通用户仍写不了镜像目录（未解决）
+### 4. docker-container 构建器里普通用户写不了镜像目录（已解决：自编内核）
 
 上面“普通用户写不了镜像目录”一节的内核缺陷在 BuildKit 自己的快照器里再次出现：docker-container 构建器里的 buildkitd 自己挂 overlayfs，不带 `override_creds=on`，Debian 镜像里 `apt-get update` 以 `_apt` 写 `/tmp` 失败（`Couldn't create temporary file /tmp/apt.conf.XXXX`），SwiftWire 的 Dockerfile 第一步就是这样。默认构建器（dockerd 内的 BuildKit，用 `dockerd-child` 起的 containerd）没有这个问题。
 
@@ -149,7 +149,15 @@ G100 上另外做的：`~/.docker/config.json` 删掉 `proxies`（备份 `config
 - buildx 每次建构建器都先拉 `moby/buildkit:buildx-stable-1`，只有拉取失败才用本地镜像（`pulling failed, using local image`），本地改过的同名镜像会被覆盖；也没有改默认镜像的环境变量或配置。
 - `~/.docker/buildx/buildkitd.default.toml` 会被新构建器采用（实测），可以换快照器，但 rootful 镜像里没有 `fuse-overlayfs`（实测 `fuse-overlayfs: not found`），`native` 每一步复制整个父快照（Swift 镜像几 GB，一个作业几十步）。
 
-可行的方向：内核补上 `ovl_init_fs_context` 里的 `ofs->config.override_creds = ovl_override_creds_def;`（根本修复，要刷自编内核）；或给 buildkitd 打补丁的镜像，经构建器的 `--driver-opt image=` 使用（只对指定了它的构建器有效）。
+当时可行的方向：内核补上 `ovl_init_fs_context` 里的 `ofs->config.override_creds = ovl_override_creds_def;`（根本修复）；或给 buildkitd 打补丁的镜像，经构建器的 `--driver-opt image=` 使用（只对指定了它的构建器有效）。
+
+修复（2026-12-22）：走内核。补丁 `packages/gki-android15-6.6/debian/patches/rungic/0002-overlayfs-apply-override_creds-default.patch`，只加上面那一行，不改结构与导出符号（KMI 不变）。
+- 构建：与 G100 原内核同一 ACK 提交（`recipe.json` 的 `86c6642d`，`ab14676406`），配置取手机的 `/proc/config.gz`，打 0001 与 0002，arm64 原生在 Mac mini 的 Docker 里编（不用 QEMU）。`uname -r` 与原内核相同：`6.6.87-android15-8-g86c6642d582e-ab14676406-4k`，模块不用重编，443 个原厂模块照常加载。
+- 部署：先 `fastboot boot` 试启动，通过后写入 `boot_a`（boot 镜像 sha256 `5c36c774…`，写后回读一致）。KernelSU（LKM，在 `init_boot`）、SELinux Enforcing、LXC、rootless Docker、runner 服务正常。
+- 验证：正常重启两次；第二次重启后不做任何手动操作，tester 用 docker-container 构建器构建 `FROM ubuntu:24.04` + `RUN apt-get update`，`_apt` 下载通过（`APT_UPDATE_OK`）。
+- 回退：手机上的原 `boot_a` 备份写回（`dd` 或 `fastboot flash boot_a`）；原分区备份在手机 `/data/local/tmp/alice-g100-kernel/` 与 yz、K17 的 `/var/tmp/Alice/g100-kernel/backup/`。
+
+`dockerd-child` 给 containerd 显式加的 `override_creds=on` 保留：换回原厂内核时仍要它。
 
 ### 5. SwiftWire arm64 Agent 在 G100 本机复现（2026-12-21 11:42–12:48Z）
 

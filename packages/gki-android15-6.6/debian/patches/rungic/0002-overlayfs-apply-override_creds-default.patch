@@ -1,0 +1,32 @@
+From: Rungic <noreply@rungic.invalid>
+Date: Mon, 22 Dec 2026 06:00:00 +0800
+Subject: ANDROID: overlayfs: apply override_creds default in new mount API
+
+The Android-only override_creds option was carried into the fs_context
+based parser (fs/overlayfs/params.c), but ovl_init_fs_context() never
+initialises ofs->config.override_creds from the override_creds module
+parameter (default true). kzalloc() leaves it false, so every overlay
+mounted without an explicit option runs with override_creds=off and
+copy-up / create / rename are checked against the caller instead of the
+mounter. Unprivileged users inside containers then get EACCES on copy-up
+(e.g. apt's _apt user in BuildKit builders).
+
+Set it from the module default, as the neighbouring options are.
+No structure or exported-symbol change (KMI unchanged).
+
+Forwarded: no
+Last-Update: 2026-12-22
+X-Rungic-Status: Pending
+X-Rungic-Tests: L2:g100-buildkit-apt (docker-container builder, apt-get update as _apt)
+X-Rungic-Docs: docs/85-lxc-rootless-docker.md
+---
+--- a/fs/overlayfs/params.c
++++ b/fs/overlayfs/params.c
+@@ -716,6 +716,7 @@
+ 	ofs->config.nfs_export		= ovl_nfs_export_def;
+ 	ofs->config.xino		= ovl_xino_def();
+ 	ofs->config.metacopy		= ovl_metacopy_def;
++	ofs->config.override_creds	= ovl_override_creds_def;
+ 
+ 	fc->s_fs_info		= ofs;
+ 	fc->fs_private		= ctx;
