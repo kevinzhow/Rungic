@@ -125,6 +125,7 @@
 - {path: docs/research/g100-ssh-connectivity-20260929.md, kind: history, note: 一次 G100 局域网 SSH 排障（ARP 证据），AGENTS.md 声明不作为固定配置}
 - {path: docs/research/g100-system-update-20260929.md, kind: history, note: 一次 G100 保留数据的增量更新记录}
 - {path: docs/research/g100-ugreen-miracast.md, kind: journal, note: 投屏被 Moto 外屏界面覆盖，改为通用窗口冲突规则}
+- {path: docs/research/android-screen-share-probe.md, kind: research, note: 安卓画面经 scrcpy 到 Mac 的探针：方法、延迟、CPU 与温度实测}
 - {path: docs/research/mac-offline-desktop-link.md, kind: research, note: MacBook 无网络直连手机桌面（opendrop/AWDL）评估，未实施}
 - {path: docs/research/miracast-video-modes.md, kind: journal, note: Miracast 视频模式选择与验收}
 - {path: docs/research/proactive-system-care.md, kind: journal, note: 主动式系统关怀：设计依据与验收}
