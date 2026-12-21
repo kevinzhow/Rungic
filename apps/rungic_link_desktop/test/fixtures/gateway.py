@@ -3,7 +3,8 @@
 interop test (test/gateway_interop_test.dart). Its platform bridge is the contracts' stand-in
 (tools/contracts.py) and its RDP target an echo server; the phone's person always says “一致”
 and ticks sms and desktop. Prints one JSON line {"port", "phoneId"} when listening, one line
-{"code"} when a pairing reaches the phone's confirmation, and runs until stdin closes."""
+{"code"} when a pairing reaches the phone's confirmation, and runs until stdin closes. An argument
+is the port to listen on (default: any free one)."""
 import asyncio
 import json
 import os
@@ -52,7 +53,8 @@ def main():
         os.environ['RUNGIC_PLATFORM_SOCKET'] = bridge.path
         root = Path(folder)
         gateway = Gateway(Paths(root / 'config', root / 'state', root / 'run'), Backends(), name='G100',
-                          host='127.0.0.1', port=0, rdp=echo_server(), sources=[], control=False)
+                          host='127.0.0.1', port=int(sys.argv[1]) if len(sys.argv) > 1 else 0, rdp=echo_server(),
+                          sources=[], control=False)
         gateway.confirmer = Printing(grants=['sms', 'desktop'])
         loop = asyncio.new_event_loop()
         threading.Thread(target=loop.run_forever, daemon=True).start()

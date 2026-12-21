@@ -13,10 +13,10 @@ class PhoneAddress {
   const PhoneAddress(this.host, this.route);
 
   factory PhoneAddress.fromJson(Map<String, Object?> json) =>
-      PhoneAddress(json['host'] as String, Route.values.asNameMap()[json['route']] ?? Route.manual);
+      PhoneAddress(json['host'] as String, LinkRoute.values.asNameMap()[json['route']] ?? LinkRoute.manual);
 
   final String host;
-  final Route route;
+  final LinkRoute route;
 
   Map<String, Object?> toJson() => {'host': host, 'route': route.name};
 }

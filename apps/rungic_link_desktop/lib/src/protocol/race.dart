@@ -14,10 +14,10 @@ Future<T> race<T>(
 }) {
   if (endpoints.isEmpty) return Future.error(const LinkError('unavailable', 'no address for this phone'));
   final winner = Completer<T>();
-  final anyLan = endpoints.any((e) => e.route == Route.lan);
+  final anyLan = endpoints.any((e) => e.route == LinkRoute.lan);
   var failed = 0;
   for (final endpoint in endpoints) {
-    final wait = anyLan && endpoint.route != Route.lan ? headStart : Duration.zero;
+    final wait = anyLan && endpoint.route != LinkRoute.lan ? headStart : Duration.zero;
     Future<T?>.delayed(wait, () => winner.isCompleted ? null : connect(endpoint)).then(
       (connection) {
         if (connection == null) return;

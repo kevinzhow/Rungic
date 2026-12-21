@@ -12,14 +12,14 @@ import 'identity.dart';
 import 'wire.dart';
 
 /// How an address was learned; LAN addresses are tried first (§2).
-enum Route { lan, mesh, manual }
+enum LinkRoute { lan, mesh, manual }
 
 class Endpoint {
-  const Endpoint(this.host, this.port, {this.route = Route.manual});
+  const Endpoint(this.host, this.port, {this.route = LinkRoute.manual});
 
   final String host;
   final int port;
-  final Route route;
+  final LinkRoute route;
 
   @override
   bool operator ==(Object other) => other is Endpoint && other.host == host && other.port == port;

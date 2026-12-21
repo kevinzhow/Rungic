@@ -9,7 +9,6 @@ import 'package:rungic_link_desktop/src/protocol/connection.dart';
 import 'package:rungic_link_desktop/src/protocol/identity.dart';
 import 'package:rungic_link_desktop/src/protocol/phone_link.dart';
 import 'package:rungic_link_desktop/src/protocol/store.dart';
-import 'package:rungic_link_desktop/src/protocol/wire.dart';
 
 import 'support/fake_gateway.dart';
 
@@ -87,7 +86,7 @@ void main() {
   // covers: desktop.rungic-link-mac/E3
   test('connects, reads hello and stores the port it reports', () async {
     final running = await Phone.start(reportedPort: 47391);
-    final (phoneLink, store) = await link([record(addresses: [const PhoneAddress('127.0.0.1', Route.manual)], port: running.port)]);
+    final (phoneLink, store) = await link([record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.manual)], port: running.port)]);
     await phoneLink.start();
     await until(() => phoneLink.status == LinkStatus.online);
     expect(phoneLink.hello?.port, 47391);
@@ -105,7 +104,7 @@ void main() {
   // covers: desktop.rungic-link-mac/E3
   test('reconnects when the connection ends', () async {
     final running = await Phone.start();
-    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', Route.manual)], port: running.port)]);
+    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.manual)], port: running.port)]);
     await phoneLink.start();
     await until(() => phoneLink.status == LinkStatus.online);
     running.dropAll();
@@ -119,7 +118,7 @@ void main() {
     final before = await Phone.start();
     final adverts = ValueNotifier<List<PhoneAdvert>>([]);
     final (phoneLink, store) = await link(
-      [record(addresses: [const PhoneAddress('127.0.0.1', Route.mesh)], port: before.port)],
+      [record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.mesh)], port: before.port)],
       adverts: adverts,
     );
     await phoneLink.start();
@@ -132,7 +131,7 @@ void main() {
     adverts.value = [PhoneAdvert(name: 'G100', idPrefix: phone.id.substring(0, 16), hosts: ['127.0.0.1'], port: after.port)];
     await until(() => phoneLink.status == LinkStatus.online);
     expect(phoneLink.endpoint, Endpoint('127.0.0.1', after.port));
-    expect(phoneLink.endpoint?.route, Route.lan);
+    expect(phoneLink.endpoint?.route, LinkRoute.lan);
     expect((await store.load()).single.port, after.port);
   });
 
@@ -144,16 +143,16 @@ void main() {
     final adverts = ValueNotifier([
       PhoneAdvert(name: 'G100', idPrefix: phone.id.substring(0, 16), hosts: ['127.0.0.1'], port: lan.port),
     ]);
-    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', Route.mesh)], port: mesh.port)], adverts: adverts);
+    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.mesh)], port: mesh.port)], adverts: adverts);
     await phoneLink.start();
     await until(() => phoneLink.status == LinkStatus.online);
-    expect(phoneLink.endpoint?.route, Route.lan);
+    expect(phoneLink.endpoint?.route, LinkRoute.lan);
     expect(phoneLink.endpoint?.port, lan.port);
 
     // Only the impostor on the LAN: the mesh address wins after the head start.
     await phoneLink.forget();
     final (second, _) = await link(
-      [record(addresses: [const PhoneAddress('127.0.0.1', Route.mesh)], port: mesh.port)],
+      [record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.mesh)], port: mesh.port)],
       adverts: ValueNotifier([PhoneAdvert(name: 'G100', idPrefix: phone.id.substring(0, 16), hosts: ['127.0.0.1'], port: impostor.port)]),
     );
     await second.start();
@@ -164,7 +163,7 @@ void main() {
   // covers: desktop.rungic-link-mac/E3
   test('forgetting tells the phone and clears the record', () async {
     final running = await Phone.start();
-    final (phoneLink, store) = await link([record(addresses: [const PhoneAddress('127.0.0.1', Route.manual)], port: running.port)]);
+    final (phoneLink, store) = await link([record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.manual)], port: running.port)]);
     await phoneLink.start();
     await until(() => phoneLink.status == LinkStatus.online);
     await phoneLink.forget();

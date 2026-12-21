@@ -127,7 +127,7 @@ class PhoneLink extends ChangeNotifier {
     final seen = <Endpoint>{
       for (final advert in adverts?.value ?? const <PhoneAdvert>[])
         if (advert.idPrefix == phone.idPrefix)
-          for (final host in advert.hosts) Endpoint(host, advert.port, route: Route.lan),
+          for (final host in advert.hosts) Endpoint(host, advert.port, route: LinkRoute.lan),
       for (final address in phone.addresses) Endpoint(address.host, phone.portOrDefault, route: address.route),
     };
     return seen.toList();
@@ -217,7 +217,7 @@ class PhoneLink extends ChangeNotifier {
   /// The record after a `hello` on [endpoint]: the reported port (§5), the LAN address used.
   PhoneRecord _updated(PhoneRecord phone, Hello hello, Endpoint endpoint) {
     var next = phone.copyWith(port: hello.port, grants: hello.grants, name: hello.name.isEmpty ? null : hello.name);
-    if (endpoint.route == Route.lan) next = next.remember(PhoneAddress(endpoint.host, Route.lan));
+    if (endpoint.route == LinkRoute.lan) next = next.remember(PhoneAddress(endpoint.host, LinkRoute.lan));
     return next;
   }
 
