@@ -97,7 +97,8 @@ def test():
     check(sorted(p.name for p in DATA.iterdir()) == directories, 'and no second data directory',
           str(sorted(p.name for p in DATA.iterdir())))
 
-    # The service policy, applied by rungic-plasma-config on a first install, masks rootful Docker.
+    # The service policy, applied by rungic-plasma-config on a first install, masks rootful Docker
+    # and the system services of the transparent proxy's helpers.
     policy = json.loads((SRC / 'desktop/services/policy.json').read_text())
     Path('/usr/share/rungic').mkdir(parents=True, exist_ok=True)
     Path('/usr/share/rungic/service-policy.json').write_text(json.dumps(policy))
@@ -109,6 +110,9 @@ def test():
     for unit in ('docker.service', 'docker.socket', 'containerd.service'):
         path = Path('/etc/systemd/system') / unit
         check(path.is_symlink() and str(path.readlink()) == '/dev/null', f'rootful {unit} is masked')
+    for unit in ('redsocks.service', 'dnscrypt-proxy.service', 'dnscrypt-proxy.socket', 'dnscrypt-proxy-resolvconf.service'):
+        path = Path('/etc/systemd/system') / unit
+        check(path.is_symlink() and str(path.readlink()) == '/dev/null', f'the transparent proxy's system {unit} is masked')
     user = Path('/etc/systemd/user/docker.service')
     check(not (user.is_symlink() and str(user.readlink()) == '/dev/null'), 'the rootless user docker.service is not masked')
     return STEPS

@@ -94,3 +94,74 @@ G100 的系统盘镜像来自 CI2，只有 16 GiB，Swift release 构建写满�
 - 有快照时不能扩（快照与 COW 只覆盖原大小），先 `commit` 或 `rollback`。
 
 G100 实测（Kevin 同意丢掉 10-08 升级前的快照）：stop → commit → 文件扩到 233871224832 字节（`/data` 的大小）→ start → 在线扩容，`/` 由 16G 变为 215G，已用 6.8G；`discard` 生效。
+
+## 通用 arm64 CI 机：特权容器与透明代理（2026-12-21，G100）
+
+G100 上的 GitHub Actions runner `g100-cn-arm64`（Myoland，标签 self-hosted/Linux/ARM64）要能接任何要 `[self-hosted, linux, ARM64]` 的作业。SwiftWire 的 Linux arm64 Agent（run 50771588428，09:37Z）在 `docker buildx create --driver docker-container` 处失败。查下来：特权容器起不来（第 1 节，已解决）；BuildKit 构建器与 RUN 步骤没有出网、DNS 被污染（第 2 节，已解决，另去掉了 G100 上注入的客户端代理）；docker-container 构建器里普通用户写不了镜像目录（第 4 节，没有解决，要修内核）。
+
+### 1. 特权容器：嵌套 sysfs 要可写（已解决）
+
+现象：`docker run --privileged` 与 BuildKit 的 docker-container 构建器（它就是特权容器）都报 `error mounting "sysfs" to rootfs at "/sys": operation not permitted`。
+
+原因：在 user namespace 里挂一个可写的新 sysfs，内核要求这个 mount namespace 里已经有一个完整可见、挂载可写的 sysfs。容器的 `/sys` 是 `sys:ro`，嵌套用的 `/dev/.lxc/sys` 在 G100 上也是只读挂载（`plasma.config` 的那一行没有写 `ro`，容器 root 新挂一个 sysfs 得到的是可写的；是 LXC 启动时的哪一步让它只读，没查）。RootlessKit 在 Docker 启动时复制这些挂载，复制品的只读标志被锁定，所以要在用户的 Docker 启动之前改好。
+
+实测：把 `/dev/.lxc/sys` 改回只读、重启 Docker，`--privileged` 报上面的错；`rungic-docker-prepare` 改成可写、再重启 Docker，通过。正在运行的 Docker 看不到之后的改动，要重启。
+
+修复：`prepare`（`rungic-docker-prepare.service`，在 `systemd-user-sessions.service` 之前，因而也在 `user@UID.service` 与用户的 Docker 之前；装包时 postinst 也会重启它）执行 `mount -o remount,bind,rw /dev/.lxc/sys`。bind 方式只改这一处挂载的标志，不碰超级块（与 Android 共用的 sysfs 超级块本来就是可写的）。没有给容器新权力：容器 root 保留 `CAP_SYS_ADMIN`（`lxc.cap.drop` 里没有它），本来就能自己重挂；sysfs 文件的权限不变，实测容器 root 在其中建文件被拒，tester 写 `kernel/mm/transparent_hugepage/enabled` 被拒；rootless Docker 的 root 映射到 tester，同样写不了属于真 root 的文件。
+
+### 2. 透明代理：BuildKit 构建器与 RUN 步骤的出网（已解决，可选开启）
+
+现象：buildx 建的 docker-container 构建器不继承任何代理设置（BuildKit 容器的环境里没有 `*_PROXY`），buildx 也没有给新构建器统一加 driver-opt 或环境变量的配置，`buildkitd.toml` 没有代理项；于是 BuildKit 拉镜像超时，它执行的 RUN 步骤同样没有出网。本地 DNS 被污染：`registry-1.docker.io` 解析成 Facebook 的 IPv6 地址，`auth.docker.io` 解析成 `31.13.94.37`。
+
+做法：用户单元设 `RUNGIC_DOCKER_TRANSPARENT_PROXY=1` 时，`dockerd-child` 在 RootlessKit 的网络命名空间里运行 `transparent-proxy`：
+
+- redsocks（Ubuntu 包）把 TCP 以 HTTP CONNECT 交给手机的代理（取自 `/etc/profile.d/proxy.sh`，按地址连接）；
+- dnscrypt-proxy（Ubuntu 包）把 DNS 以 DoH 经同一代理发给 1.1.1.1 与 8.8.8.8（stamp 里带地址，本地不解析任何名字），AAAA 回空（RootlessKit 网络没有 IPv6）；
+- iptables nat：网桥进来的流量（PREROUTING，`! -i tap0`）与本命名空间自己的流量（OUTPUT：dockerd 给自建网络转发的 DNS、host 网络的容器、`--network host` 的构建）进 `RUNGIC_PROXY` 链；到代理本身与私有网段（其他容器、局域网）的直连；
+- 两个进程在 `$XDG_RUNTIME_DIR/rungic-docker-proxy/`（0700）里写配置，代理密码只在那里；随用户的 Docker 起停，退出后自动重启。它们的系统服务由服务策略屏蔽（`docker-proxy-system`），装包时不会启用。
+
+一个坑：dnscrypt-proxy 监听 `0.0.0.0` 时按路由选回包源地址。OUTPUT 里用 REDIRECT（改写成 127.0.0.1）时回包源是 `10.0.2.100`，与连接跟踪记下的不符，不会被改回 `10.0.2.3:53`，客户端（dockerd 的内置 DNS）收不到；改为 DNAT 到 tap0 的地址后正常。网桥上用 REDIRECT 没有这个问题（回包源就是网桥地址）。
+
+为什么选这个：它覆盖所有容器、BuildKit 本身与它的 RUN 步骤，作业不用任何代理设置，也绕开了 DNS 污染；用的是 Ubuntu 包。其他办法各缺一块：buildx 无法给新构建器统一注入代理；镜像源只解决拉镜像，不解决 RUN 里的 apt、git、curl、SwiftPM；sing-box、mihomo 这类带 TUN 与 fake-ip 的客户端不在 Ubuntu 源里。
+
+边界：
+- 容器里解析不到局域网里的域名（DNS 走 DoH）；按地址访问局域网与其他容器不受影响。
+- `no_proxy` 里的直连域名（`ports.ubuntu.com`、`*.amazonaws.com.cn` 等）在容器里也走代理出口。
+- 除 DNS 外的 UDP 不经代理（QUIC 会退回 TCP）。
+- 代理必须能 CONNECT 到任意端口（含 80，明文 HTTP 也以隧道转发），G100 的 SwiftWire 代理可以。
+
+G100 上另外做的：`~/.docker/config.json` 删掉 `proxies`（备份 `config.json.bak-20261221-proxies`）。Docker CLI 会把它注入每个容器的环境和每次构建的 build-arg，而 SwiftWire 的代理对非 CONNECT 的明文 HTTP 请求回 405，结果 `http://deb.debian.org` 的 `apt-get update` 失败（SwiftWire Dockerfile 的 boringtun-build 一步，默认构建器也一样）。去掉之后这些流量走透明代理，以 CONNECT 隧道转发，通过。
+
+### 3. 验证
+
+在 G100 上（G100 本机，tester，环境同 runner：读 `/etc/profile.d/proxy.sh`，`DOCKER_HOST` 指向 rootless Docker）：
+- `docker run --privileged`、`docker buildx create --driver docker-container --bootstrap` 通过；构建器容器里没有代理变量。
+- 去掉代理变量的容器（默认网桥）：`registry-1.docker.io` 解析为真实地址；`http://ports.ubuntu.com`、`https://www.google.com` 可达。自建网络（内置 DNS 127.0.0.11）：外部名字与服务名都能解析，容器间直连。
+- docker-container 构建器：从 docker.io 拉 alpine 与 debian；RUN 里 `apk add`、`curl https://github.com`、`git ls-remote`、Debian 的 `apt-get update` 下载都通过（apt 随后撞上第 4 节的问题）。
+- 默认构建器：Debian 镜像里 `apt-get update && apt-get install`、`curl https://github.com` 通过，RUN 里没有代理变量。
+
+### 4. docker-container 构建器里普通用户仍写不了镜像目录（未解决）
+
+上面“普通用户写不了镜像目录”一节的内核缺陷在 BuildKit 自己的快照器里再次出现：docker-container 构建器里的 buildkitd 自己挂 overlayfs，不带 `override_creds=on`，Debian 镜像里 `apt-get update` 以 `_apt` 写 `/tmp` 失败（`Couldn't create temporary file /tmp/apt.conf.XXXX`），SwiftWire 的 Dockerfile 第一步就是这样。默认构建器（dockerd 内的 BuildKit，用 `dockerd-child` 起的 containerd）没有这个问题。
+
+运行侧改不了：
+- buildkitd v0.35.2（`moby/buildkit:buildx-stable-1`）没有配置 overlay 挂载参数的地方（二进制里没有链接 `overlay.WithMountOptions`）。
+- buildx 每次建构建器都先拉 `moby/buildkit:buildx-stable-1`，只有拉取失败才用本地镜像（`pulling failed, using local image`），本地改过的同名镜像会被覆盖；也没有改默认镜像的环境变量或配置。
+- `~/.docker/buildx/buildkitd.default.toml` 会被新构建器采用（实测），可以换快照器，但 rootful 镜像里没有 `fuse-overlayfs`（实测 `fuse-overlayfs: not found`），`native` 每一步复制整个父快照（Swift 镜像几 GB，一个作业几十步）。
+
+可行的方向：内核补上 `ovl_init_fs_context` 里的 `ofs->config.override_creds = ovl_override_creds_def;`（根本修复，要刷自编内核）；或给 buildkitd 打补丁的镜像，经构建器的 `--driver-opt image=` 使用（只对指定了它的构建器有效）。
+
+### 5. SwiftWire arm64 Agent 在 G100 本机复现（2026-12-21 11:42–12:48Z）
+
+按 release.yml 的 `linux-agent-arm64`（v0.2.118，`5acd4d4`）在 G100 上以 tester、runner 的环境跑两条 `docker buildx build`（`--target test --load`，再 `--target agent-artifact --output type=local`），构建器用默认的 docker 驱动（第 4 节：docker-container 构建器在第一步 apt 就失败）。两个基础镜像已在上一次尝试中拉好。
+
+| | G100（本机复现） | pi-office（run 50771588428 第 2 次，同一提交） |
+|---|---|---|
+| 编译（`swift build --build-tests`） | 2279 s | 2003 s |
+| 用例测试（SwiftWireUseCaseTests） | 348 s，420 个里 2 个失败 | 328 s，1 个失败 |
+| 测试那一步合计 | 2949 s（约 49 分钟，含 boringtun、resolve） | 约 41 分钟（作业 10:09–10:50） |
+| agent-artifact（静态 musl Agent） | 955 s，通过；`file`、`verify-portable-linux-agent.sh`、`version --json` 检查通过 | 没跑到 |
+
+- 失败的两个用例：`RouterDeviceExitUseCaseTests.swift:688`（`connect` 得到 ECONNRESET，路由器重置非公网目的地的连接）与 `SignalSuspectUseCaseTests.swift:135`（`abortTime` 时限）；pi-office 失败的是同文件的连接上限用例（:757）。测试一步 `--network=none`，不经过透明代理。用例 runner 失败后 `&&` 链停止，组件测试（SwiftWireTests）没有执行。
+- 资源（整机，5 秒一次）：可用内存最低 1122 MB（开始时约 5.5 GB），交换用量由 2.0 GB 升到 4.3 GB；单个 swift-frontend 最高 4.2 GB RSS；CPU 温度最高 79.1 °C；1 分钟负载最高 18.5。
+- runner 主机缺 `file`、`gh`、`jq`（作业的检查与发布步骤要用；`readelf`、`nm` 已有），已用 apt 装上。

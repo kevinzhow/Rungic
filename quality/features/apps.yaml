@@ -1031,7 +1031,25 @@ features:
         evidence:
           - {doc: docs/85-lxc-rootless-docker.md, date: 2026-12-20, note: "G100：nobody 与 _apt 在 ubuntu:noble 的 /tmp 建文件通过"}
         device: 问题出在手机的安卓 6.6 内核（overlayfs 不读 override_creds 默认值），只有手机能复现
+      - id: E8
+        text: docker run --privileged 和 buildx 的 docker-container 构建器能启动：开机时在用户的 Docker 启动前把嵌套用的 sysfs 改成可写，sysfs 文件的权限不变。
+        evidence:
+          - {doc: docs/85-lxc-rootless-docker.md, date: 2026-12-21, note: "G100：只读时 --privileged 报 sysfs 挂载被拒，prepare 改可写并重启 Docker 后通过"}
+        device: 嵌套 sysfs 只读来自手机上 LXC 的启动，测试容器里复现不了
+      - id: E9
+        text: 开启透明代理（RUNGIC_DOCKER_TRANSPARENT_PROXY=1）后，容器、BuildKit 构建器和它执行的 RUN 步骤不用任何代理设置就能拉镜像、apt、git、curl；域名经代理用 DoH 解析，不受本地 DNS 污染；到私有网段的连接直连。
+        evidence:
+          - {doc: docs/85-lxc-rootless-docker.md, date: 2026-12-21, note: "G100：docker-container 构建器从 docker.io 拉镜像，RUN 里 apk、curl、git、apt 下载通过；自建网络的内置 DNS 正常"}
+        device: 要手机上的代理和被污染的网络才能验证
     pitfalls:
+      - text: 嵌套用的 /dev/.lxc/sys 在 G100 上是只读挂载，user namespace 里挂不了可写的新 sysfs，特权容器（含 docker-container 构建器）起不来。prepare 在用户的 Docker 启动前把它改成可写；RootlessKit 启动时复制挂载，之后再改要重启 Docker。
+        docs: [docs/85-lxc-rootless-docker.md]
+      - text: buildx 的 docker-container 构建器里 BuildKit 自己挂 overlayfs，同样没有 override_creds，Dockerfile 里的 apt-get update 失败（默认构建器没有这个问题）。buildkitd 没有挂载参数可配，buildx 每次建构建器都重新拉 moby/buildkit 镜像，运行侧改不了，要修内核。
+        docs: [docs/85-lxc-rootless-docker.md]
+      - text: 透明代理里，本命名空间自己发出的 UDP DNS 不能 REDIRECT 到 127.0.0.1：dnscrypt-proxy 的回包源地址对不上连接跟踪，客户端收不到。用 DNAT 到 tap0 的地址。
+        docs: [docs/85-lxc-rootless-docker.md]
+      - text: 代理只接受 CONNECT（如 SwiftWire 的代理对明文 HTTP 回 405）时，不要在 ~/.docker/config.json 写 proxies：Docker CLI 把它注入每个容器和每次构建，http:// 的 apt 源会失败。开了透明代理就不需要它。
+        docs: [docs/85-lxc-rootless-docker.md]
       - text: 容器与安卓共用网络命名空间且没有 net_admin/net_raw，rootful Docker 不可用。不要为它把 net_admin 还给整个容器。
         docs: [docs/85-lxc-rootless-docker.md]
       - text: 安卓 6.6 内核的 overlayfs 建挂载时不读 override_creds 的模块默认值（参数显示 Y，实际是关的）：复制上层时用调用者的权限，普通用户在镜像原有目录里建文件得到 EACCES，root 不受影响。containerd 由 dockerd-child 自己启动，overlay 快照器挂载时显式带 override_creds=on。不要改用 fuse-overlayfs，它把编译这类大量读写的工作拖慢数倍。

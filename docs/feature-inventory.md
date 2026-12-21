@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 169 条功能、767 条体验，其中 718 条有检查。
+共 169 条功能、769 条体验，其中 720 条有检查。
 
 ## Agent 能力
 
@@ -1097,8 +1097,14 @@ Linux 应用用手机的相机拍照录像，用手机的扬声器和麦克风�
 - **E5** 开机自动准备 /dev/net/tun、从属 UID/GID 段和按 UID 的数据目录。账户改名后数据不丢、从属 ID 段随之迁移。（系统测试、人工）
 - **E6** rootful 的 docker.service、containerd.service 被屏蔽，不会开机失败。（系统测试、人工）
 - **E7** 容器里的普通用户也能写镜像原有的目录（apt 以 _apt 身份写 /tmp），Dockerfile 里的 apt-get update 和 docker build 能完成；存储用内核 overlayfs，不用 fuse-overlayfs。（人工；只能在手机上看：问题出在手机的安卓 6.6 内核（overlayfs 不读 override_creds 默认值），只有手机能复现）
+- **E8** docker run --privileged 和 buildx 的 docker-container 构建器能启动：开机时在用户的 Docker 启动前把嵌套用的 sysfs 改成可写，sysfs 文件的权限不变。（人工；只能在手机上看：嵌套 sysfs 只读来自手机上 LXC 的启动，测试容器里复现不了）
+- **E9** 开启透明代理（RUNGIC_DOCKER_TRANSPARENT_PROXY=1）后，容器、BuildKit 构建器和它执行的 RUN 步骤不用任何代理设置就能拉镜像、apt、git、curl；域名经代理用 DoH 解析，不受本地 DNS 污染；到私有网段的连接直连。（人工；只能在手机上看：要手机上的代理和被污染的网络才能验证）
 
 注意：
+- 嵌套用的 /dev/.lxc/sys 在 G100 上是只读挂载，user namespace 里挂不了可写的新 sysfs，特权容器（含 docker-container 构建器）起不来。prepare 在用户的 Docker 启动前把它改成可写；RootlessKit 启动时复制挂载，之后再改要重启 Docker。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
+- buildx 的 docker-container 构建器里 BuildKit 自己挂 overlayfs，同样没有 override_creds，Dockerfile 里的 apt-get update 失败（默认构建器没有这个问题）。buildkitd 没有挂载参数可配，buildx 每次建构建器都重新拉 moby/buildkit 镜像，运行侧改不了，要修内核。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
+- 透明代理里，本命名空间自己发出的 UDP DNS 不能 REDIRECT 到 127.0.0.1：dnscrypt-proxy 的回包源地址对不上连接跟踪，客户端收不到。用 DNAT 到 tap0 的地址。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
+- 代理只接受 CONNECT（如 SwiftWire 的代理对明文 HTTP 回 405）时，不要在 ~/.docker/config.json 写 proxies：Docker CLI 把它注入每个容器和每次构建，http:// 的 apt 源会失败。开了透明代理就不需要它。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 容器与安卓共用网络命名空间且没有 net_admin/net_raw，rootful Docker 不可用。不要为它把 net_admin 还给整个容器。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 安卓 6.6 内核的 overlayfs 建挂载时不读 override_creds 的模块默认值（参数显示 Y，实际是关的）：复制上层时用调用者的权限，普通用户在镜像原有目录里建文件得到 EACCES，root 不受影响。containerd 由 dockerd-child 自己启动，overlay 快照器挂载时显式带 override_creds=on。不要改用 fuse-overlayfs，它把编译这类大量读写的工作拖慢数倍。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 曾把可写的 /proc/sys/net 绑到整个容器，容器 root 实际能写安卓的网络 sysctl。只能在 rootless Docker 自己的 mount namespace 里绑定。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
