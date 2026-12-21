@@ -17,6 +17,9 @@ scenarios:
   - id: desktop.connect
     title: 联网、蓝牙与蜂窝
     summary: 在桌面的状态栏和设置里看到并操作安卓的 Wi-Fi、蓝牙、移动网络，安卓的状态变化及时到达 Linux。
+  - id: desktop.companion
+    title: 在电脑上用手机
+    summary: 电脑和手机配对一次之后，在电脑上收发短信、接打电话、进入手机的远程桌面，局域网和 SwiftWire 组网都能连（Rungic Link，docs/123）。
   - id: desktop.manage
     title: 设置与管理手机里的电脑
     summary: 设置应用、安卓设备页、亮屏与息屏、录屏、系统服务页、改密码、桌面中文，以及 Rungic 应用的统一外观。
@@ -978,6 +981,46 @@ features:
       - docs/research/30-feature-adaptation.md
       - docs/113-independent-linux-services.md
       - docs/117-media-backend.md
+
+  # ---------------------------------------------------------------- desktop.companion
+  - id: desktop.rungic-link
+    title: 电脑配对与连接（Rungic Link 手机网关）
+    scenario: desktop.companion
+    status: experimental
+    platform: linux
+    interfaces: [platform-bridge, telephony, device-backend]
+    summary: 手机容器里的 rungic-link 网关在 47390 端口（可配置）用 TLS 1.3 和 ALPN 接待已配对的电脑：数字比较配对，之后经已有的平台桥、CallDaemon 和 rungic-remote 提供短信、电话、通话音频和远程桌面。电脑端应用另行实现。第一片的推送由网关轮询代替（短信 3 秒、通话 1 秒）。
+    experience:
+      - id: E1
+        text: 配对用数字比较：两端显示同一个 6 位数字，手机和电脑都点“一致”才记住电脑，并只给勾选的能力。承诺不符、手机拒绝、120 秒超时都不配对；手机不在配对模式时拒绝；同一来源 10 分钟内失败 3 次后暂停配对 10 分钟。
+      - id: E2
+        text: 只有配对过的电脑能用控制、音频和远程桌面连接：未配对的证书在 TLS 握手时被拒，不带证书的连接收到 not_paired；每个请求和每条流都按允许的能力检查；在手机上移除一台电脑，它的所有连接立刻断开。默认只在容器自己的网络里监听。
+      - id: E3
+        text: 控制连接一行一个 JSON：连上先收到 hello（名称、端口、能力、设备状态）；坏行回 invalid 不断开，超过 1 MiB 的行断开；30 秒无数据发 ping，90 秒无数据断开。端口来自配置，默认 47390。
+      - id: E4
+        text: 在电脑上看短信会话、读某个号码的短信、发短信。发送结果与 rungic-sms 相同，不自动重试；日志和 actions.log 不记短信正文，只记时间、电脑和号码。
+      - id: E5
+        text: 在电脑上看通话、拨号、接听、挂断和按键，紧急号码被拒绝；新短信、通话状态和设备状态推送到已允许的电脑，每条只推一次。
+      - id: E6
+        text: 电脑开远程桌面时拿到 RDP 账号、密码和证书指纹，rl-rdp 原样转发到本机 3390；rl-audio 把一路通话的 24 kHz PCM 与 CallDaemon 双向转接。
+      - id: E7
+        text: 从局域网和 SwiftWire 组网连到手机网关，真实来电时电脑在 1 秒左右收到 call.state，接管通话声音后对方听得清。
+        device: 入站要经安卓侧 pasta 转发 47390 和 SwiftWire Expose；来电、通话音频与短信推送的时延依赖真实蜂窝网络和 CallDaemon，替身测不到。
+        gap: 还没有电脑端应用和手机端 47390 入站转发（docs/123 §3、§9），尚无实机验收场景；离线只测了经替身的同一条路径（E2–E6）。
+    pitfalls:
+      - text: 推送是临时的轮询（短信每 3 秒按时间水位、通话每 1 秒、设备状态每 10 秒），只在有电脑连着时运行。安卓侧 ContentObserver 与 InCallBridge 回调写好后，换掉 events.py 里的轮询器即可，协议层不动。
+        docs: [docs/123-rungic-link.md]
+      - text: 平台桥的短信列表每次最多 100 条、没有 before：会话列表和翻页只在最近 100 条里，超出时 truncated。device.status 暂无 sims；desktop.session 暂无 width/height；call.mute 回 unavailable（CallDaemon 不转发 mute）。
+        docs: [docs/123-rungic-link.md]
+      - text: 手机端“连接电脑”确认界面还没有，第一片用命令行 `rungic-link pair` 确认（Confirmer 接口可换成安卓或 Plasma 对话框）。服务默认不启用。
+        docs: [docs/123-rungic-link.md]
+    code:
+      - agent/workspace/rungic-link
+      - agent/workspace/rungic-link-client
+      - agent/workspace/rungic-link.service
+      - agent/workspace/rungic_link/
+      - tools/tests/test_rungic_link.py
+    docs: [docs/123-rungic-link.md]
 
   # ---------------------------------------------------------------- desktop.manage
   - id: desktop.power

@@ -1,0 +1,415 @@
+# SPDX-License-Identifier: MIT
+"""The phone's existing interfaces behind rl-ctl/1 (docs/123 §5), reused rather than rewritten:
+
+  device   the platform bridge's `status` (battery, network) and the device backend's `telephony
+           state` (signal), through rungic_platform_transport
+  sms      AndroidSmsBridge (`op: sms`, docs/107) through rungic_platform_transport, as rungic-sms does
+  calls    CallDaemon (`\\0com.rungic.calls.v1`, docs/63) through the voice agent's cellular_audio
+  desktop  rungic-remote (the RemoteSurface Host on 127.0.0.1:3390) and its host.json
+
+Each raises protocol.LinkError with §5's codes. Blocking calls: the gateway runs them in threads.
+"""
+import hashlib
+import importlib
+import json
+import re
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from .identity import now_ms
+from .protocol import AUDIO_FORMAT, LinkError
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+def load_module(name, candidates):
+    """An installed module, or one from the places it is installed to / lives in the source tree."""
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        pass
+    for folder in candidates:
+        if (Path(folder) / f'{name}.py').is_file():
+            if str(folder) not in sys.path:
+                sys.path.append(str(folder))
+            return importlib.import_module(name)
+    return None
+
+
+def transport():
+    return load_module('rungic_platform_transport', [REPO / 'shared/platform'])
+
+
+def cellular():
+    return load_module('cellular_audio', ['/usr/lib/rungic-voice-agent', REPO / 'agent/assistant'])
+
+
+# ---- device ---------------------------------------------------------------------------------------
+TRANSPORTS = {'Wi-Fi': 'wifi', '移动网络': 'cellular'}     # PlatformBridge.status()'s network.transport
+
+
+def device_status(status, telephony):
+    """§5.1 from what the bridges give; fields they cannot give are left out (sims: no SIM list with
+    subscription ids and default SMS/voice flags exists on the Linux side yet)."""
+    out = {}
+    battery = status.get('battery') if isinstance(status, dict) else None
+    if isinstance(battery, dict) and isinstance(battery.get('percent'), (int, float)):
+        out['battery'] = max(0, min(100, int(battery['percent'])))
+        if isinstance(battery.get('plugged'), int):
+            out['charging'] = battery['plugged'] != 0          # on external power (BatteryManager.EXTRA_PLUGGED)
+    network = status.get('network') if isinstance(status, dict) else None
+    if isinstance(network, dict):
+        if network.get('connected') is False:
+            out['network'] = 'none'
+        elif network.get('transport') in TRANSPORTS:
+            out['network'] = TRANSPORTS[network['transport']]
+    if isinstance(telephony, dict) and telephony.get('modem') and telephony.get('sim') == 'ready' \
+            and isinstance(telephony.get('level'), int):
+        out['signal'] = max(0, min(4, telephony['level']))
+    return out
+
+
+class DeviceBackend:
+    def __init__(self, module=None):
+        self.module = module
+
+    def request(self, data):
+        module = self.module or transport()
+        if module is None:
+            raise LinkError('unavailable', 'rungic_platform_transport is not installed')
+        result = module.request(data, 4, limit=1 << 20)
+        if 'error' in result:
+            raise ValueError(result['error'])
+        return result
+
+    def status(self):
+        answers = []
+        for data in ({'op': 'status'}, {'op': 'telephony', 'action': 'state'}):
+            try:
+                answers.append(self.request(data))
+            except (OSError, ValueError):
+                answers.append({})
+        out = device_status(*answers)
+        if not out:
+            raise LinkError('unavailable', 'the platform bridge does not answer')
+        return out
+
+
+# ---- SMS ------------------------------------------------------------------------------------------
+NUMBER = re.compile(r'\+?[0-9]{3,20}')
+BRIDGE_LIMIT = 100        # AndroidSmsBridge.list caps limit at 100, newest first, no `before`
+
+
+def number(value):
+    """SmsState.number's normal form, or None for an address that is not a phone number (a sender
+    name such as a bank's)."""
+    value = re.sub(r'[\s-]', '', value or '')
+    return value if NUMBER.fullmatch(value) else None
+
+
+def same_number(a, b):
+    """SmsState.sameNumber: equal, or for subscriber numbers (7+ digits) one ends with the other, so
+    +8613912345678 and 13912345678 are one thread but 10000 never matches 13912310000."""
+    x, y = number(a), number(b)
+    if x is None or y is None:
+        return a == b
+    x, y = x.replace('+', ''), y.replace('+', '')
+    return x == y or (min(len(x), len(y)) >= 7 and (x.endswith(y) or y.endswith(x)))
+
+
+def message(raw):
+    """§5.2's message from the bridge's row; drafts, outbox and failed rows (box "other") are not
+    messages of the protocol: None."""
+    if raw.get('box') not in ('inbox', 'sent'):
+        return None
+    return {'id': raw.get('id'), 'address': raw.get('address') or '', 'text': raw.get('text') or '',
+            'date': raw.get('date') or 0, 'box': raw['box'], 'read': bool(raw.get('read'))}
+
+
+def group_threads(rows, limit=50, before=None):
+    """§5.2 sms.threads from the newest-first rows of one bridge list: a thread per address
+    (same_number), newest last message first; count and unread are within the rows given."""
+    threads = []
+    for raw in rows:
+        m = message(raw)
+        if m is None:
+            continue
+        thread = next((t for t in threads if same_number(t['address'], m['address'])), None)
+        if thread is None:
+            thread = {'address': m['address'], 'last': m, 'count': 0, 'unread': 0}
+            threads.append(thread)
+        elif m['date'] > thread['last']['date']:
+            thread['last'], thread['address'] = m, m['address']
+        thread['count'] += 1
+        thread['unread'] += m['box'] == 'inbox' and not m['read']
+    threads.sort(key=lambda t: t['last']['date'], reverse=True)
+    if before is not None:
+        threads = [t for t in threads if t['last']['date'] < before]
+    return threads[:limit]
+
+
+def bridge_error(text):
+    return LinkError('invalid' if text.startswith(('Invalid', 'Unknown', 'Text must')) else 'failed', text)
+
+
+class SmsBackend:
+    def __init__(self, module=None):
+        self.module = module
+
+    def request(self, data, timeout):
+        module = self.module or transport()
+        if module is None:
+            raise LinkError('unavailable', 'rungic_platform_transport is not installed')
+        try:
+            return module.request(data, timeout)
+        except TimeoutError as e:
+            raise LinkError('failed', str(e)) from None
+        except (OSError, ValueError) as e:
+            raise LinkError('unavailable', f'SMS backend: {e.__class__.__name__}') from None
+
+    def list(self, box='all', address=None, since=None, limit=BRIDGE_LIMIT):
+        data = {'op': 'sms', 'action': 'list', 'box': box, 'limit': limit}
+        if address:
+            data['from'] = address
+        if since is not None:
+            data['since'] = max(0, int(since))
+        result = self.request(data, 15)
+        if 'error' in result:
+            raise bridge_error(str(result['error']))
+        if not isinstance(result.get('messages'), list):
+            raise LinkError('failed', 'invalid SMS list response')
+        return result
+
+    def threads(self, limit=50, before=None):
+        result = self.list('all', limit=BRIDGE_LIMIT)
+        return {'threads': group_threads(result['messages'], limit, before), 'truncated': bool(result.get('truncated'))}
+
+    def conversation(self, address, before=None, limit=50):
+        """§5.2 sms.list. The bridge has no `before` and counts drafts and outbox rows in its limit:
+        the newest 100 rows of the address are asked for and paged here, and `truncated` says when
+        more may exist (older pages beyond those 100 need a bridge `before`)."""
+        wanted = number(address)
+        result = self.list('all', address=wanted, limit=BRIDGE_LIMIT)
+        rows = [m for m in map(message, result['messages']) if m is not None]
+        if wanted is None:
+            rows = [m for m in rows if m['address'] == address]
+        if before is not None:
+            rows = [m for m in rows if m['date'] < before]
+        return {'messages': rows[:limit], 'truncated': len(rows) > limit or bool(result.get('truncated'))}
+
+    def send(self, to, text, subscription=None):
+        data = {'op': 'sms', 'action': 'send', 'to': to, 'text': text}
+        if subscription is not None:
+            data['subscription'] = subscription
+        result = self.request(data, 75)       # the bridge waits up to 45 s for the radio, 15 s for delivery
+        if 'error' in result and result.get('status') not in ('failed', 'pending'):
+            raise bridge_error(str(result['error']))
+        if result.get('status') not in ('sent', 'failed', 'pending'):
+            raise LinkError('failed', 'invalid SMS send status')
+        return {k: result[k] for k in ('status', 'parts', 'sentParts', 'subscription', 'submittedAt', 'delivery',
+                                       'delivered', 'error') if k in result}
+
+
+# ---- calls ----------------------------------------------------------------------------------------
+# android.telecom.Call states (InCallBridge reports getState()).
+CALL_STATES = {0: 'dialing', 1: 'dialing', 8: 'dialing', 9: 'dialing', 2: 'ringing', 13: 'ringing', 3: 'holding',
+               4: 'active', 11: 'active', 12: 'active', 7: 'ended', 10: 'ended'}
+CALL_ERRORS = {'use-system-emergency-dialer': 'emergency', 'stale-call': 'not_found',
+               'call-already-pending-or-active': 'busy', 'audio-already-owned': 'busy',
+               'requires-single-active-call': 'busy', 'audio-lease-unavailable': 'busy',
+               'invalid-dial-request': 'invalid', 'invalid-dtmf': 'invalid', 'not-ringing': 'invalid',
+               'select-voice-sim': 'invalid', 'unknown-operation': 'invalid'}
+
+
+def call_error(text):
+    """CallDaemon's reason (cellular_audio raises 'cellular: <reason>') as a §5 error."""
+    reason = text.split('cellular: ', 1)[-1]
+    return LinkError(CALL_ERRORS.get(reason, 'failed'), reason)
+
+
+class CallTracker:
+    """Android gives a call's id, state and number. Its direction and since are what the gateway saw:
+    'in' when first seen ringing, 'out' when first seen dialing or dialed from here (absent when the
+    gateway first saw it connected), since = when the gateway saw the state begin. A call gone from
+    Android's list is reported once as ended. update() returns the protocol's calls and the events."""
+
+    def __init__(self, clock=now_ms):
+        self.clock, self.known, self.lock = clock, {}, threading.Lock()
+        self.outgoing = []        # numbers dialed from a computer, until their call appears
+
+    def dialed(self, number_):
+        with self.lock:
+            self.outgoing.append(number_)
+
+    def forget_dialed(self, number_):
+        with self.lock:
+            if number_ in self.outgoing:
+                self.outgoing.remove(number_)
+
+    @staticmethod
+    def public(call):
+        return {k: call[k] for k in ('id', 'number', 'direction', 'state', 'since') if call.get(k) is not None}
+
+    def update(self, raw_calls):
+        now = self.clock()
+        with self.lock:
+            calls, changed, present = [], False, set()
+            for raw in raw_calls:
+                if not isinstance(raw, dict) or not raw.get('id'):
+                    continue
+                state = CALL_STATES.get(raw.get('state'), 'active')
+                call = self.known.get(raw['id'])
+                if call is None:
+                    number_ = raw.get('number') or ''
+                    direction = {'ringing': 'in', 'dialing': 'out'}.get(state)
+                    mine = next((n for n in self.outgoing if same_number(n, number_)), None)
+                    if mine is not None:
+                        self.outgoing.remove(mine)
+                        direction = 'out'
+                    call = self.known[raw['id']] = {'id': raw['id'], 'number': number_, 'direction': direction,
+                                                    'state': state, 'since': now}
+                    changed = True
+                elif call['state'] != state:
+                    call['state'], call['since'] = state, now
+                    changed = True
+                present.add(raw['id'])
+                calls.append(self.public(call))
+            for gone in [i for i in self.known if i not in present]:
+                call = self.known.pop(gone)
+                if call['state'] != 'ended':
+                    call['state'], call['since'] = 'ended', now
+                    changed = True
+                calls.append(self.public(call))
+        events = [{'event': 'call.state', 'calls': calls}] if changed else []
+        return [c for c in calls if c['id'] in present], events
+
+
+class CallBackend:
+    def __init__(self, module=None, tracker=None, sleep=time.sleep, dial_wait=10.0):
+        self.module, self.tracker, self.sleep, self.dial_wait = module, tracker or CallTracker(), sleep, dial_wait
+
+    def cellular(self):
+        module = self.module or cellular()
+        if module is None:
+            raise LinkError('unavailable', 'the call backend client (cellular_audio) is not installed')
+        return module
+
+    def request(self, op, **fields):
+        module = self.cellular()
+        try:
+            return module.request(op, **fields)
+        except RuntimeError as e:
+            raise call_error(str(e)) from None
+        except (OSError, ValueError) as e:
+            code = 'failed' if op == 'dial' else 'unavailable'     # a dial's outcome is unknown: never retried
+            raise LinkError(code, f'call backend: {e.__class__.__name__}') from None
+
+    def status(self):
+        """(§5.3 call.status, events): the tracker sees every status, whoever asked."""
+        raw = self.request('status')
+        calls, events = self.tracker.update(raw.get('calls') or [])
+        accounts = [{'id': a.get('id'), 'label': a.get('label')} for a in raw.get('accounts') or [] if isinstance(a, dict)]
+        return {'calls': calls, 'accounts': accounts}, events
+
+    def dial(self, number_, account=None):
+        """CallDaemon accepts a dial before Telecom lists the call: wait (up to dial_wait) for the new
+        call with this number to report it. {'call': None} when it did not appear in time."""
+        before = {c['id'] for c in (self.request('status').get('calls') or []) if isinstance(c, dict)}
+        fields = {'requestId': uuid.uuid4().hex, 'number': number_}
+        if account:
+            fields['account'] = account
+        self.tracker.dialed(number_)
+        try:
+            result = self.request('dial', **fields)
+            if not result.get('accepted'):
+                raise LinkError('failed', 'the dial request was not accepted')
+        except LinkError:
+            self.tracker.forget_dialed(number_)
+            raise
+        events, deadline = [], time.monotonic() + self.dial_wait
+        while True:
+            (status, found) = self.status()
+            events += found
+            call = next((c for c in status['calls'] if c['id'] not in before and same_number(c['number'], number_)), None)
+            if call or time.monotonic() >= deadline:
+                return {'call': call}, events
+            self.sleep(0.25)
+
+    def act(self, op, call_id, **fields):
+        result = self.request(op, id=call_id, **fields)
+        if not result.get('accepted', result.get('ok')):
+            raise LinkError('failed', f'{op} was not accepted')
+        return {}
+
+    def open_audio(self, call_id):
+        """A connected CallDaemon socket past its `audio` handshake: raw 24 kHz s16le mono both ways."""
+        module = self.cellular()
+        try:
+            sock = module.connect()
+        except OSError as e:
+            raise LinkError('unavailable', f'call backend: {e.__class__.__name__}') from None
+        try:
+            reply = module.exchange(sock, {'op': 'audio', 'id': call_id})
+            if (reply.get('format'), reply.get('rate'), reply.get('channels')) != \
+                    (AUDIO_FORMAT['format'], AUDIO_FORMAT['rate'], AUDIO_FORMAT['channels']):
+                raise LinkError('failed', 'unsupported call audio format')
+            sock.settimeout(None)
+            return sock
+        except RuntimeError as e:
+            sock.close()
+            raise call_error(str(e)) from None
+        except (OSError, ValueError) as e:
+            sock.close()
+            raise LinkError('unavailable', f'call backend: {e.__class__.__name__}') from None
+        except BaseException:
+            sock.close()
+            raise
+
+
+# ---- remote desktop -------------------------------------------------------------------------------
+SCREENS = [{'id': 'desktop', 'name': '我的桌面'}]
+
+
+def certificate_sha256(path):
+    """The SHA-256 of a PEM certificate's DER, lower-case hex (§5.4 certSha256)."""
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(Path(path).read_text())).hexdigest()
+
+
+class DesktopBackend:
+    """rungic-remote's Host. Its password goes only into the rl-ctl response, never into a log."""
+
+    def __init__(self, command='rungic-remote', config=None, run=subprocess.run):
+        self.command, self.run = command, run
+        self.config = Path(config) if config else Path.home() / '.config/rungic-remote'
+
+    def screens(self):
+        return {'screens': SCREENS}
+
+    def active(self):
+        done = self.run(['systemctl', '--user', 'is-active', '--quiet', 'rungic-remote.service'],
+                        capture_output=True, timeout=10)
+        return done.returncode == 0
+
+    def session(self, screen='desktop'):
+        if screen not in {s['id'] for s in SCREENS}:
+            raise LinkError('not_found', f'no screen {screen!r}')
+        try:
+            if not self.active():
+                # `on` prints the password the first time: its output is dropped, never logged.
+                done = self.run([self.command, 'on'], capture_output=True, text=True, timeout=60)
+                if done.returncode != 0:
+                    raise LinkError('unavailable', 'rungic-remote on failed: ' + (done.stderr or '').strip()[-200:])
+        except (OSError, subprocess.SubprocessError) as e:
+            raise LinkError('unavailable', f'rungic-remote: {e.__class__.__name__}') from None
+        try:
+            data = json.loads((self.config / 'host.json').read_text())
+            cert = data.get('certificate') or str(self.config / 'server-cert.pem')
+            out = {'username': data['username'], 'password': data['password'], 'certSha256': certificate_sha256(cert)}
+        except (OSError, ValueError, KeyError) as e:
+            raise LinkError('unavailable', f'rungic-remote configuration: {e.__class__.__name__}') from None
+        return out
