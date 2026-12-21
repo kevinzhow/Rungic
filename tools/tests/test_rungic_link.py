@@ -1432,3 +1432,24 @@ def test_the_android_host_opens_control_only_after_scrcpys_first_byte(monkeypatc
     finally:
         thread.join(2)
         server.close()
+
+
+def test_gateway_sets_tcp_nodelay_on_tcp_sockets():
+    async def check():
+        got = {}
+        async def handle(reader, writer):
+            gateway_module.set_tcp_nodelay(writer)
+            sock = writer.get_extra_info('socket')
+            got['server'] = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+            writer.close()
+        server = await asyncio.start_server(handle, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        _, writer = await asyncio.open_connection('127.0.0.1', port)
+        gateway_module.set_tcp_nodelay(writer)
+        got['client'] = writer.get_extra_info('socket').getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+        writer.close()
+        await asyncio.sleep(0.05)
+        server.close()
+        return got
+    res = asyncio.run(check())
+    assert res['server'] != 0 and res['client'] != 0

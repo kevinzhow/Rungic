@@ -45,7 +45,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .gateway import relay
+from .gateway import relay, set_tcp_nodelay
 
 log = logging.getLogger('rungic-link-mesh')
 
@@ -242,8 +242,10 @@ async def relay_server(port, target, target_port=None, host=None):
     target_port = target_port or port
 
     async def handle(reader, writer):
+        set_tcp_nodelay(writer)
         try:
             upstream = await asyncio.wait_for(asyncio.open_connection(target, target_port), 5)
+            set_tcp_nodelay(upstream[1])
         except (OSError, asyncio.TimeoutError) as e:
             log.info('connection from %s: the gateway at %s:%d does not answer (%s)',
                      (writer.get_extra_info('peername') or ('?',))[0], target, target_port, e.__class__.__name__)

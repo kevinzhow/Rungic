@@ -148,6 +148,7 @@ class Gateway:
                 pass
 
     async def accept(self, reader, writer):
+        set_tcp_nodelay(writer)
         source = (writer.get_extra_info('peername') or ('?',))[0]
         try:
             await writer.start_tls(self.ssl_context(), ssl_handshake_timeout=self.handshake_timeout)
@@ -335,6 +336,7 @@ class Gateway:
         target = self.rdp if screen == 'desktop' else self.android_rdp
         try:
             host_reader, host_writer = await asyncio.wait_for(asyncio.open_connection(*target), 5)
+            set_tcp_nodelay(host_writer)
         except (OSError, asyncio.TimeoutError):
             await write(error_line('unavailable', f'the RDP host does not answer on {target[0]}:{target[1]}'))
             return
@@ -429,6 +431,15 @@ def release(holder):
         holder.release()
     except Exception as e:
         log.warning('rl-rdp: the screen-on lease was not released: %s', e.__class__.__name__)
+
+
+def set_tcp_nodelay(writer):
+    sock = writer.get_extra_info('socket')
+    if sock is not None and sock.family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
 
 
 async def relay(a_reader, a_writer, b_reader, b_writer, chunk=65536):
