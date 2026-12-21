@@ -18,6 +18,10 @@ iptables -t nat -C POSTROUTING -o tap0 -j MASQUERADE 2>/dev/null ||
     iptables -t nat -A POSTROUTING -o tap0 -j MASQUERADE
 # Image pulls go through the phone's proxy when one is configured (rungic-firstboot.sh).
 if [ -r /etc/profile.d/proxy.sh ]; then . /etc/profile.d/proxy.sh; fi
+# Optionally everything else too: containers, BuildKit builders and their RUN steps (transparent-proxy).
+if [ "${RUNGIC_DOCKER_TRANSPARENT_PROXY:-0}" = 1 ]; then
+    "$(dirname "$0")/transparent-proxy" || true
+fi
 # Android's 6.6 kernel never applies overlayfs's override_creds default (ovl_init_fs_context
 # leaves it off): copy-up then runs as the calling user, so a non-root user in a container cannot
 # create anything in a directory of the image (apt as _apt in /tmp: EACCES). Docker cannot pass

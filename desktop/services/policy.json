@@ -45,6 +45,16 @@
    "system": ["docker.service", "docker.socket", "containerd.service"]
   },
   {
+   "id": "docker-proxy-system",
+   "name": "Proxy helpers for Docker (system services)",
+   "default": "masked",
+   "risk": "android",
+   "evidence": "recorded",
+   "summary": "The system services of redsocks and dnscrypt-proxy, installed for rootless Dockers optional transparent proxy. That proxy runs its own copies inside each users Docker network (docs/85); the system services would act on the whole container, which shares the network with Android.",
+   "warning": "dnscrypt-proxys system service rewrites the containers DNS settings, and redsocks only works with firewall rules this container cannot set. Turned on, they do nothing for Docker and may break name lookups.",
+   "system": ["redsocks.service", "dnscrypt-proxy.service", "dnscrypt-proxy.socket", "dnscrypt-proxy-resolvconf.service"]
+  },
+  {
    "id": "networkmanager",
    "name": "NetworkManager",
    "default": "masked",
