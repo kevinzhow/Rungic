@@ -55,7 +55,7 @@ void main() {
       ),
     );
     final row = find.byType(RListRow);
-    expect(_fill(tester, row), rungicClear);
+    expect(_fill(tester, row), rungicClear(rungicLight.fill2));
     await tester.tap(row);
     await tester.pump();
     expect(taps, 1);
@@ -63,7 +63,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 140));
     expect(_fill(tester, row), rungicLight.fill2);
     await tester.pump(const Duration(milliseconds: 20));
-    expect(_fill(tester, row), rungicClear);
+    expect(_fill(tester, row), rungicClear(rungicLight.fill2));
   });
 
   // covers: desktop.rungic-link-mac/E8
@@ -80,7 +80,7 @@ void main() {
     );
     await tester.tap(find.text('端口'));
     await tester.pump();
-    expect(_fill(tester, find.byType(RListRow).first), rungicClear);
+    expect(_fill(tester, find.byType(RListRow).first), rungicClear(rungicLight.fill2));
     expect(tester.widget<Text>(find.text('关')).style!.color, rungicLight.dim);
   });
 

@@ -54,7 +54,7 @@ class RNavItem extends StatelessWidget {
           RVisual.pressed => c.fill2,
           _ when current => c.fill2,
           RVisual.hover => c.hover(c.side, c.fill2),
-          _ => rungicClear,
+          _ => rungicClear(c.fill2),
         };
         return AnimatedContainer(
           duration: RungicTokens.quick,

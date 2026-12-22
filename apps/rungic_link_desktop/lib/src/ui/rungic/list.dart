@@ -130,7 +130,7 @@ class RListRow extends StatelessWidget {
           RVisual.pressed when interactive => c.fill2,
           _ when selected => c.fill2,
           RVisual.hover when interactive => c.hover(c.fill, c.fill2),
-          _ => rungicClear,
+          _ => rungicClear(c.fill2),
         };
         return AnimatedContainer(
           duration: RungicTokens.quick,
@@ -319,7 +319,7 @@ class RToggle extends StatelessWidget {
         ? (value ? RungicTokens.alpha(c.strong, 0.35) : RungicTokens.alpha(c.fill2, 0.5))
         : (value ? c.strong : c.fill2);
     final knob = enabled ? c.background : RungicTokens.alpha(c.background, 0.7);
-    final edge = value ? rungicClear : (enabled ? c.faint : RungicTokens.alpha(c.faint, RungicTokens.disabledOpacity));
+    final edge = value ? rungicClear(c.faint) : (enabled ? c.faint : RungicTokens.alpha(c.faint, RungicTokens.disabledOpacity));
     return ExcludeSemantics(
       child: AnimatedContainer(
         duration: RungicTokens.brisk,

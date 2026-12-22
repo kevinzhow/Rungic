@@ -122,7 +122,7 @@ class _RFieldState extends State<RField> {
           color: switch (state) {
             RFieldState.focused => c.strong,
             RFieldState.error => c.negative,
-            _ => rungicClear,
+            _ => rungicClear(c.strong),
           },
         ),
       ),

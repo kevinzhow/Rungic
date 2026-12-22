@@ -137,7 +137,7 @@ class RSecondaryButton extends StatelessWidget {
           color: switch (visual) {
             RVisual.pressed => c.fill,
             RVisual.hover => c.hover(c.background, c.fill),
-            _ => rungicClear,
+            _ => rungicClear(c.fill),
           },
         ),
         child: Text(
@@ -281,7 +281,7 @@ class RIconButton extends StatelessWidget {
             RVisual.pressed => c.fill,
             _ when checked => c.fill,
             RVisual.hover => c.hover(c.background, c.fill),
-            _ => rungicClear,
+            _ => rungicClear(c.fill),
           },
         ),
         child: RIcon(

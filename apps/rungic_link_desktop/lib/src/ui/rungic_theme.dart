@@ -129,8 +129,12 @@ const rungicDark = RungicColors(
   scrim: Color(0x8C000000),            // Qt.rgba(0, 0, 0, 0.55)
 );
 
-/// Clear: a control with no fill of its own.
-const rungicClear = Color(0x00000000);
+/// Clear: no fill (or line) of its own, in the colour [of] at alpha 0. A fill fades to and from this,
+/// never to transparent black: Color.lerp mixes the colour channels with the alpha, so a fade to
+/// black passes through grey. A nav item hovered on the light side went 247 → 184 → 240 in its
+/// 100 ms and back the same way on leaving: the sidebar flashed under a moving pointer (Kevin,
+/// 2026-12-22). [of] is the colour the control shows when it does show one.
+Color rungicClear(Color of) => of.withAlpha(0);
 
 /// One step of the type scale: size and fixed line height (px), weight.
 @immutable

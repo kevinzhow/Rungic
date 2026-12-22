@@ -197,7 +197,7 @@ class RCallBar extends StatelessWidget {
       decoration: BoxDecoration(
         color: ringing ? c.attentionFill : c.fill,
         borderRadius: BorderRadius.circular(RungicTokens.radiusM),
-        border: Border.all(color: ringing ? c.attentionLine : rungicClear, width: RungicTokens.hairline),
+        border: Border.all(color: ringing ? c.attentionLine : rungicClear(c.attentionLine), width: RungicTokens.hairline),
       ),
       child: Row(
         children: [

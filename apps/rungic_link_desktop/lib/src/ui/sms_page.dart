@@ -266,7 +266,7 @@ class _ThreadRow extends StatelessWidget {
             RVisual.pressed => c.fill2,
             _ when current => c.fill2,
             RVisual.hover => c.hover(c.background, c.fill2),
-            _ => rungicClear,
+            _ => rungicClear(c.fill2),
           },
         ),
         child: ExcludeSemantics(
