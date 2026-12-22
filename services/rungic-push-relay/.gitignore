@@ -1,0 +1,5 @@
+.build/
+.swiftpm/
+*.pem
+*.p8
+*.key
