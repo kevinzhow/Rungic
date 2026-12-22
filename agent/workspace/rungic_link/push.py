@@ -37,7 +37,8 @@ log = logging.getLogger('rungic-link')
 # replaces it; "push": false turns pushing off.
 RELAY_HOST = '179.253.226.27'
 RELAY_PORT = 47400
-RELAY_PIN = ''           # the SHA-256 of the relay certificate's DER, set when the relay is deployed
+# The SHA-256 of the relay certificate's DER (self-signed, CN=rungic-push-relay, made on dmit-gia 2026-12-22).
+RELAY_PIN = '40acfdbf9ade507e562a1ac691fcf7dd4105b914c550351960f364c52d1346ed'
 
 KEY_BYTES = 32
 NONCE_BYTES = 12

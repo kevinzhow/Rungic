@@ -371,3 +371,33 @@ def test_the_relay_is_on_by_default_and_off_when_the_setting_says_so(home):
     paths.settings.write_text(json.dumps({'push': {'relay': '127.0.0.1:1', 'pin': 'ab' * 32}}))
     pusher = from_settings(paths, sources=[]).pusher
     assert pusher.enabled and (pusher.client.host, pusher.client.port, pusher.client.pin) == ('127.0.0.1', 1, 'ab' * 32)
+
+
+# ---- the deployed relay (opt-in: it reaches dmit-gia and Apple) --------------------------------------
+# covers: desktop.rungic-link-push/E2
+@pytest.mark.skipif(not os.environ.get('RUNGIC_PUSH_RELAY_E2E'), reason='set RUNGIC_PUSH_RELAY_E2E=1 to reach the relay')
+def test_the_deployed_relay_takes_the_gateway_and_apple_refuses_a_made_up_token(home, caplog):
+    """The default relay and pin: the gateway's certificate is taken (a new gateway on first use), the
+    pushes go to APNs, and Apple's BadDeviceToken for a token of zeros comes back as 410, so the
+    gateway drops each token and with the last one the registration."""
+    root, paths = home
+    fake = FakeCellular()
+    calls = backends.CallBackend(module=fake)
+    texts = PushOnlyTexts()
+    gateway = make_gateway(paths, Backends(calls=calls), confirmer=pairing.AutoConfirmer(),
+                           sources=[texts, events.CallPoller(calls, interval=0.05)], push=push.relay_settings(None))
+    caplog.set_level(logging.INFO)
+    with Running(gateway) as running:
+        iphone = Client(root / 'iphone')
+        iphone.pair(running.where, 'iPhone', platform='ios')
+        connection, _ = iphone.control(running.where)
+        made_up = registration(voipToken='00' * 32, alertToken='00' * 32, environment='sandbox')
+        assert iphone.request(connection, 5, 'push.register', **made_up)['relay'] is True
+        connection.close()
+        wait_until(lambda: not gateway.sessions)
+        fake.calls.append({'id': 'c1', 'state': 2, 'number': '10086'})
+        wait_until(lambda: PeerStore(paths.peers).get(iphone.id)['push'].get('voipToken') is None, seconds=20)
+        running.call(texts.emit, {'event': 'sms.received', 'message': {'address': '1', 'text': 't', 'date': 1}})
+        wait_until(lambda: not PeerStore(paths.peers).get(iphone.id).get('push'), seconds=20)
+    assert 'push call to iPhone: 410 token_invalid' in caplog.text
+    assert 'push sms to iPhone: 410 token_invalid' in caplog.text
