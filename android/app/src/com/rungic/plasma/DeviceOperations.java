@@ -9,7 +9,8 @@ final class DeviceOperations {
             case "network-get": case "wifi": case "network-wifi": case "bluetooth":
             case "telephony": case "sms": case "container-memory": case "screen-timeout":
             case "desktop-boost": case "desktop-show": case "keyguard-key": case "device-status":
-            case "screen-start": case "screen-stop": case "display-state": case "display-wake": return true;
+            case "screen-start": case "screen-stop": case "display-state": case "display-wake":
+            case "files-list": case "files-read": case "files-write": return true;
             default: return false;
         }
     }

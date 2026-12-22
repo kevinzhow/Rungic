@@ -258,6 +258,12 @@ class RawLink {
     if (connection.isOpen) connection.socket.add(data);
   }
 
+  /// Waits until what was [add]ed is handed to the network, so a large upload does not pile up in
+  /// memory (docs/123 §7a).
+  Future<void> flush() async {
+    if (connection.isOpen) await connection.socket.flush();
+  }
+
   Future<LinkError?> get done => connection.done;
 
   void close() => connection.close();

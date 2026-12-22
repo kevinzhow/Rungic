@@ -15,7 +15,9 @@ DEVICE_DEFAULT = '\0com.rungic.device.v1'
 DEVICE_OPS = frozenset(('network-get', 'wifi', 'network-wifi', 'bluetooth', 'telephony',
                         'sms', 'container-memory', 'screen-timeout', 'desktop-boost', 'desktop-show',
                         'keyguard-key', 'device-status', 'screen-start', 'screen-stop', 'display-state',
-                        'display-wake'))
+                        'display-wake', 'files-list', 'files-read', 'files-write'))
+# Requests followed or answered by raw bytes (open_device): the shared-storage files of docs/124 §7.4.
+STREAM_OPS = frozenset(('files-read', 'files-write'))
 DEVICE_TOPICS = frozenset(('network', 'bluetooth', 'telephony', 'display'))
 
 
@@ -36,13 +38,9 @@ def endpoint(data, ui_socket=None):
     return os.environ.get('RUNGIC_DEVICE_SOCKET') or (ui if ui != UI_DEFAULT else DEVICE_DEFAULT)
 
 
-def request(data, timeout=4, *, ui_socket=None, limit=524288):
-    path = endpoint(data, ui_socket)
-    payload = json.dumps(data, ensure_ascii=False).encode() + b'\n'
-    if len(payload) > 524288:
-        raise ValueError('Device request too large')
-    deadline = time.monotonic() + timeout
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+def _connect(path, payload, timeout):
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
         conn.settimeout(timeout)
         conn.connect(path)
         if path == DEVICE_DEFAULT:
@@ -50,6 +48,31 @@ def request(data, timeout=4, *, ui_socket=None, limit=524288):
             if uid != 0:
                 raise PermissionError('Unexpected device backend identity')
         conn.sendall(payload)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def open_device(data, timeout=30, *, ui_socket=None):
+    """A STREAM_OPS request sent; the connected socket is the caller's (its reply line and any raw
+    bytes after it, or the raw bytes to send after the request). Same endpoint and identity check
+    as request()."""
+    if data.get('op') not in STREAM_OPS:
+        raise ValueError('Not a streaming device operation')
+    payload = json.dumps(data, ensure_ascii=False).encode() + b'\n'
+    if len(payload) > 524288:
+        raise ValueError('Device request too large')
+    return _connect(endpoint(data, ui_socket), payload, timeout)
+
+
+def request(data, timeout=4, *, ui_socket=None, limit=524288):
+    path = endpoint(data, ui_socket)
+    payload = json.dumps(data, ensure_ascii=False).encode() + b'\n'
+    if len(payload) > 524288:
+        raise ValueError('Device request too large')
+    deadline = time.monotonic() + timeout
+    with _connect(path, payload, timeout) as conn:
         raw = bytearray()
         while b'\n' not in raw:
             remaining = deadline - time.monotonic()

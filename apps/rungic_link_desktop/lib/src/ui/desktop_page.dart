@@ -1,16 +1,21 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:charcoal_icons/charcoal_icons.dart';
 import 'package:charcoal_ui/charcoal_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:remote_surface_kit/remote_surface_kit.dart';
 
+import '../app/android_device.dart';
+import '../app/android_keyboard.dart';
 import '../app/remote_desktop.dart';
 import '../protocol/connection.dart';
 import '../protocol/models.dart';
 import '../protocol/streams.dart';
 import '../protocol/wire.dart';
+import 'android_screen.dart';
 import 'app.dart';
 
 /// The phone's remote desktop (docs/123 §5.4, §7): `desktop.session` gives the RDP login and the
@@ -22,6 +27,9 @@ import 'app.dart';
 /// the phone passes scrcpy's picture through). Switching closes the session and opens the other
 /// screen's. Android asleep: a card, not an old picture, with 唤醒并查看; locked with a PIN: a bar
 /// over the picture whose 输入密码 types it as for the Linux desktop (`desktop.unlock`).
+///
+/// Android's screen also gets the emulator's side bar and shortcuts, the Mac's input method,
+/// two-way clipboard, file drop and the files panel while it is on view (docs/124 §7).
 class DesktopPage extends StatefulWidget {
   const DesktopPage({required this.services, super.key});
 
@@ -44,6 +52,14 @@ class _DesktopPageState extends State<DesktopPage> {
   StreamSubscription<Event>? _events;
   LockScreenTyping? _typing;
   final _lockFocus = FocusNode(debugLabel: 'lock screen PIN');
+
+  // Android's screen while live (docs/124 §7).
+  AndroidDevice? _device;
+  AndroidKeyboard? _keyboard;
+  ClipboardSync? _clipboard;
+  Transfers? _transfers;
+  StreamSubscription<List<String>>? _drops;
+  bool _filesOpen = false;
 
   @override
   void initState() {
@@ -103,6 +119,8 @@ class _DesktopPageState extends State<DesktopPage> {
         throw LinkError('unavailable', '远程桌面引擎没有打包进这个应用（$e）');
       }
       final screen = _screen;
+      // Android's clipboard goes through scrcpy's own messages (§7.3), not the RDP mirror.
+      controller.clipboardSync = screen != 'android';
       // Android's picture size and rate follow the path to the phone (docs/124 §7 profile).
       final profile = screen == 'android'
           ? (widget.services.link.endpoint?.route == LinkRoute.mesh ? 'mesh' : 'lan')
@@ -176,6 +194,7 @@ class _DesktopPageState extends State<DesktopPage> {
       switch (controller.state) {
         case RdpState.connected:
           _phase = _Phase.live;
+          if (_screen == 'android') _startAndroid(controller);
         case RdpState.error || RdpState.closed:
           _phase = _Phase.failed;
           _problem = controller.error.isEmpty ? '远程桌面已断开' : controller.error;
@@ -193,7 +212,88 @@ class _DesktopPageState extends State<DesktopPage> {
     _open();
   }
 
+  void _startAndroid(RdpSessionController controller) {
+    if (_device != null) return;
+    final link = widget.services.link;
+    final native = widget.services.native;
+    final device = _device = LinkAndroidDevice(
+      surface: controller,
+      request: link.request,
+      events: link.events,
+      open: link.openStream,
+    );
+    _keyboard = AndroidKeyboard(
+      scancode: controller.sendScancode,
+      androidKey: (key, down) => device.key(key, down: down),
+      command: _command,
+    );
+    _clipboard = ClipboardSync(device, native.pasteboard);
+    unawaited(_clipboard!.start());
+    _transfers ??= Transfers(device, downloads: _downloads, onChange: () {
+      if (mounted) setState(() {});
+    });
+    _drops = native.droppedFiles.listen((paths) => _transfers!.drop(paths));
+    unawaited(native.setDropTarget(true));
+  }
+
+  void _stopAndroid() {
+    if (_device == null) return;
+    _device = null;
+    _keyboard = null;
+    unawaited(_clipboard?.stop());
+    _clipboard = null;
+    unawaited(_drops?.cancel());
+    _drops = null;
+    final native = widget.services.native;
+    unawaited(native.setDropTarget(false));
+    unawaited(native.setKeyCapture(false));
+  }
+
+  static Future<Directory> _downloads() async =>
+      await getDownloadsDirectory() ?? Directory('${Platform.environment['HOME']}/Downloads');
+
+  void _command(AndroidCommand command) {
+    final device = _device;
+    if (device == null) return;
+    switch (command) {
+      case AndroidCommand.rotate:
+        unawaited(device.rotate().catchError((Object _) {}));   // not on view any more: nothing to turn
+      case AndroidCommand.paste:
+        unawaited(_paste());
+    }
+  }
+
+  /// ⌘V: this Mac's clipboard is pasted on the phone; without text here, Ctrl+V pastes the phone's own.
+  Future<void> _paste() async {
+    final clipboard = _clipboard;
+    final controller = _controller;
+    var pasted = false;
+    try {
+      pasted = clipboard != null && await clipboard.paste();
+    } on Object {
+      pasted = false;
+    }
+    if (pasted || controller == null || controller != _controller) return;
+    for (final (code, down) in const [
+      (Scancodes.controlLeft, true), (Scancodes.keyV, true), (Scancodes.keyV, false), (Scancodes.controlLeft, false),
+    ]) {
+      controller.sendScancode(code, down);
+    }
+  }
+
+  /// Text the Mac's input method committed: RDP Unicode events, UTF-16 units in order.
+  void _typeText(String text) {
+    final controller = _controller;
+    if (controller == null) return;
+    for (final unit in text.codeUnits) {
+      controller
+        ..sendUnicode(unit, true)
+        ..sendUnicode(unit, false);
+    }
+  }
+
   void _close() {
+    _stopAndroid();
     final controller = _controller;
     _controller = null;
     if (controller != null) {
@@ -202,6 +302,69 @@ class _DesktopPageState extends State<DesktopPage> {
     }
     unawaited(_bridge?.close());
     _bridge = null;
+  }
+
+  Widget _androidLive() {
+    final native = widget.services.native;
+    final transfers = _transfers;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_androidState == 'locked')
+          CharcoalBanner(
+            icon: CharcoalIcons.lock,
+            message: 'Android 已锁定：在键盘上输入密码，或在手机上解锁',
+            action: CharcoalButton(onPressed: _typePin, child: const Text('输入密码')),
+          ),
+        Expanded(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    AndroidInput(
+                      keyboard: _keyboard!,
+                      onText: _typeText,
+                      onFocusChange: (focused) => unawaited(native.setKeyCapture(focused)),
+                      child: SessionView(
+                        key: ValueKey(_screen),
+                        controller: _controller!,
+                        pointerMode: PointerMode.touch,
+                        autofocus: false,
+                        canRequestFocus: false,
+                      ),
+                    ),
+                    ValueListenableBuilder<bool>(
+                      valueListenable: native.dragging,
+                      builder: (context, dragging, _) => dragging ? const DropHint() : const SizedBox.shrink(),
+                    ),
+                  ],
+                ),
+              ),
+              AndroidToolbar(
+                device: _device!,
+                onRotate: () => _command(AndroidCommand.rotate),
+                onFiles: () => setState(() => _filesOpen = !_filesOpen),
+                filesOpen: _filesOpen,
+              ),
+              if (_filesOpen && transfers != null)
+                SizedBox(
+                  width: 340,
+                  child: FilesPanel(
+                    device: _device!,
+                    transfers: transfers,
+                    onClose: () => setState(() => _filesOpen = false),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (transfers != null && transfers.items.isNotEmpty)
+          TransferBar(transfers: transfers, onReveal: (file) => unawaited(native.revealFile(file.path))),
+      ],
+    );
   }
 
   @override
@@ -225,6 +388,7 @@ class _DesktopPageState extends State<DesktopPage> {
             ),
     ),
     body: switch (_phase) {
+      _Phase.live when _screen == 'android' && _keyboard != null => _androidLive(),
       _Phase.live => Column(
         children: [
           if (_screen == 'android' && _androidState == 'locked')
