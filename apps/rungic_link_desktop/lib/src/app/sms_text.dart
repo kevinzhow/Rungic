@@ -22,6 +22,9 @@ class SmsSender {
 
   /// Whether [title] is something other than the number (the number then goes under it).
   bool get named => title != number;
+
+  /// One line for where there is room for only one: 「华为：验证码：175343…」.
+  String get line => preview.isEmpty ? title : '$title：$preview';
 }
 
 /// The carriers' own service numbers (10086, 10086900 …): their 【…】 is a topic (【余额查询】),

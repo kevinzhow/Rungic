@@ -6,9 +6,10 @@ import '../platform/native.dart';
 import '../protocol/models.dart';
 import '../protocol/phone_link.dart';
 import '../protocol/wire.dart';
+import 'sms_text.dart';
 
-/// SMS on this computer (docs/123 §5.2): the conversations, one conversation's messages, sending,
-/// and a notification for each new message (with 回复 in it).
+/// SMS on this computer (docs/123 §5.2): the conversations, one conversation's messages, who each
+/// conversation is with, sending, and a notification for each new message (with 回复 in it).
 class SmsCenter extends ChangeNotifier {
   SmsCenter(this.link, this.native) {
     _events = link.events.listen(_event);
@@ -24,6 +25,7 @@ class SmsCenter extends ChangeNotifier {
 
   List<SmsThread> threads = const [];
   final conversations = <String, List<SmsMessage>>{};
+
   LinkError? error;
   bool loading = false;
 
@@ -60,6 +62,20 @@ class SmsCenter extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Who [address] is, as the list, the conversation's header, the menu-bar panel and the
+  /// notifications show it ([smsSender]): from its row in the list and the messages loaded for it,
+  /// the latest text for the preview, the latest one *they* sent for the 【brand】, the phone's name
+  /// for the number.
+  SmsSender sender(String address) {
+    final thread = threads.where((t) => t.address == address).firstOrNull;
+    final last = thread?.last;
+    final messages = conversations[address];
+    final latest = messages?.lastOrNull ?? last;
+    final incoming = last != null && last.incoming ? last : messages?.where((m) => m.incoming).lastOrNull;
+    final contact = thread?.contact ?? messages?.reversed.map((m) => m.contact).nonNulls.firstOrNull;
+    return smsSender(address: address, latestText: latest?.text ?? '', incomingText: incoming?.text, contact: contact);
+  }
+
   /// Only when the person pressed 发送: the gateway does not retry (§5.2), nor does this.
   Future<LinkError?> send(String to, String text, {int? subscription}) async {
     try {
@@ -85,7 +101,9 @@ class SmsCenter extends ChangeNotifier {
       unawaited(native.notify(
         id: 'sms-${message.box}-${message.id}',
         kind: 'sms',
-        title: message.address,
+        // Named as the list names it; the text in full (the code in it too).
+        title: smsSender(address: message.address, latestText: message.text, incomingText: message.text,
+                         contact: message.contact).title,
         body: message.text,
         info: {'address': message.address},
       ));

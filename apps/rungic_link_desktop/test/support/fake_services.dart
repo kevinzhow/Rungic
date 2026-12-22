@@ -77,6 +77,9 @@ class FakeLink extends PhoneLink {
   @override
   Stream<Event> get events => _events.stream;
 
+  /// The gateway pushes [event].
+  void emit(Event event) => _events.add(event);
+
   @override
   Future<Map<String, Object?>> request(String op, [Map<String, Object?> params = const {}]) async {
     if (statusNow != LinkStatus.online) throw const LinkError('unavailable', '手机不在线');

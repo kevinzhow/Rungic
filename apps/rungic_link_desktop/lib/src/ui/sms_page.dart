@@ -171,16 +171,7 @@ class _SmsPageState extends State<SmsPage> {
     );
   }
 
-  /// Who [address] is, from its row in the list and the messages loaded for it: the latest text
-  /// for the preview, the latest one *they* sent for the 【brand】.
-  SmsSender _sender(String address) {
-    final sms = widget.services.sms;
-    final last = sms.threads.where((t) => t.address == address).firstOrNull?.last;
-    final messages = sms.conversations[address];
-    final latest = messages?.lastOrNull ?? last;
-    final incoming = last != null && last.incoming ? last : messages?.where((m) => m.incoming).lastOrNull;
-    return smsSender(address: address, latestText: latest?.text ?? '', incomingText: incoming?.text);
-  }
+  SmsSender _sender(String address) => widget.services.sms.sender(address);
 
   Future<void> _copy(String code) => widget.services.native.pasteboard.writeText(code);
 

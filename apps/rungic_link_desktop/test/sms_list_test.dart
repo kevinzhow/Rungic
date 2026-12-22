@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rungic_link_desktop/src/protocol/models.dart';
+import 'package:rungic_link_desktop/src/protocol/wire.dart';
 import 'package:rungic_link_desktop/src/ui/app.dart';
 import 'package:rungic_link_desktop/src/ui/rungic/rungic.dart';
 import 'package:rungic_link_desktop/src/ui/sms_page.dart';
@@ -25,8 +26,10 @@ const _oneSim = DeviceStatus(battery: 80, sims: [Sim(subscription: 1, label: '�
 const _huawei = '1069384151234';
 const _huaweiText = '【华为】验证码：175343，用于华为账号登录。转发给他人可能导致账号被盗，请勿泄露。';
 
-Map<String, Object?> _sms(int id, String address, String text, DateTime date, {String box = 'inbox', bool read = true, int sub = 1}) =>
-    {'id': id, 'address': address, 'text': text, 'date': date.millisecondsSinceEpoch, 'box': box, 'read': read, 'subscription': sub};
+Map<String, Object?> _sms(int id, String address, String text, DateTime date,
+                         {String box = 'inbox', bool read = true, int sub = 1, String? contact}) =>
+    {'id': id, 'address': address, 'text': text, 'date': date.millisecondsSinceEpoch, 'box': box, 'read': read, 'subscription': sub,
+     'contact': ?contact};
 
 Map<String, Map<String, Object?>> _fixtures() {
   Map<String, Object?> thread(Map<String, Object?> last, {int unread = 0}) =>
@@ -41,7 +44,9 @@ Map<String, Map<String, Object?>> _fixtures() {
     },
     'sms.list': {
       'messages': [
+        _sms(4, _huawei, '【华为】验证码：502211，用于华为账号登录。', DateTime(2026, 12, 22, 19, 2), read: false),
         _sms(5, _huawei, '【华为】验证码：416800，用于华为账号登录。', DateTime(2026, 12, 22, 20, 37)),
+        _sms(6, _huawei, '好的', DateTime(2026, 12, 22, 21, 0), box: 'sent', read: false),
         _sms(9, _huawei, _huaweiText, DateTime(2026, 12, 22, 23, 29), read: false),
       ],
     },
@@ -186,4 +191,72 @@ void main() {
     await mouse.removePointer();
     await tester.pumpWidget(const SizedBox());
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  // covers: desktop.rungic-link-mac/E9
+  testWidgets('the menu-bar panel names the latest sender as the list does', (tester) async {
+    final services = fakeServices(device: _twoSims, fixtures: _fixtures());
+    await tester.pumpWidget(RungicLinkApp(services: services));
+    await services.sms.refresh();
+    await tester.pump();
+    expect(find.text('华为：验证码：175343，用于华为账号登录。转发给他人可能导致账号被盗，请勿泄露。'), findsOneWidget);
+    expect(find.textContaining(_huawei), findsNothing);
+    expect(find.text('1 条未读'), findsOneWidget);
+  });
+
+  // covers: desktop.rungic-link-mac/E9
+  testWidgets("a saved contact: the phone's name for the number, the number under it in the header", (tester) async {
+    final fixtures = _fixtures();
+    final threads = fixtures['sms.threads']!['threads']! as List;
+    fixtures['sms.threads'] = {
+      'threads': [
+        {
+          'address': '+8613800138000',
+          'contact': '张三',
+          'last': _sms(10, '+8613800138000', '【快递】到楼下了', DateTime(2026, 12, 22, 23, 35), read: false, contact: '张三'),
+          'count': 1,
+          'unread': 1,
+        },
+        ...threads.skip(0).where((t) => (t as Map)['address'] != '+8613800138000'),
+      ],
+    };
+    fixtures['sms.list'] = {
+      'messages': [_sms(10, '+8613800138000', '【快递】到楼下了', DateTime(2026, 12, 22, 23, 35), read: false, contact: '张三')],
+    };
+    final services = fakeServices(device: _twoSims, fixtures: fixtures);
+    await tester.pumpWidget(RungicLinkApp(services: services));
+    await services.sms.refresh();
+    await tester.pump();
+    // The panel: the name, the whole text (a person's 【…】 is not a signature to drop).
+    expect(find.text('张三：【快递】到楼下了'), findsOneWidget);
+
+    tester.view.physicalSize = const Size(1100, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(RungicLinkApp(services: services, home: SmsPage(services: services, clock: () => _now)));
+    await tester.pump();
+    expect(find.text('张三'), findsOneWidget);
+    expect(find.text('+86 138 0013 8000'), findsNothing);
+    await tester.tap(find.text('张三'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('+86 138 0013 8000'), findsOneWidget, reason: 'under 张三 in the header');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  // covers: desktop.rungic-link-mac/E9
+  testWidgets("a new text's notification is titled as the list names its sender", (tester) async {
+    final services = fakeServices(fixtures: _fixtures());
+    final shown = <Map<Object?, Object?>>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('rungic_link/native'), (call) async {
+      if (call.method == 'notify') shown.add(call.arguments as Map<Object?, Object?>);
+      return null;
+    });
+    final link = services.link as FakeLink;
+    void receive(Map<String, Object?> message) => link.emit(Event('sms.received', {'event': 'sms.received', 'message': message}));
+    receive(_sms(11, _huawei, _huaweiText, DateTime(2026, 12, 22, 23, 41), read: false));
+    receive(_sms(12, '+8613800138000', '到了', DateTime(2026, 12, 22, 23, 42), read: false, contact: '张三'));
+    await tester.pump();
+    expect([for (final n in shown) (n['title'], n['body'])], [('华为', _huaweiText), ('张三', '到了')]);
+    services.sms.dispose();
+  });
 }
