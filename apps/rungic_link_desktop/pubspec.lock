@@ -509,8 +509,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/remote_surface_kit"
-      ref: ef31d89bb0802c76e6580324ec17fc170198924b
-      resolved-ref: ef31d89bb0802c76e6580324ec17fc170198924b
+      ref: b580591634770cbeff6d570dac203e268344377b
+      resolved-ref: b580591634770cbeff6d570dac203e268344377b
       url: "https://github.com/Myoland/RemoteSurface.git"
     source: git
     version: "0.1.0"

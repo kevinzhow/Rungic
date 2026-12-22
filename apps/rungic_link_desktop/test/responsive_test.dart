@@ -217,10 +217,17 @@ void main() {
   });
 
   // covers: desktop.rungic-link-android-client/E4
+  // covers: desktop.rungic-link-ios-client/E5
   testWidgets('a remote desktop whose picture lies below Flutter clears the window ground while it shows', (tester) async {
     Color ground() => tester.widget<ColoredBox>(
           find.descendant(of: find.byType(RungicFrame), matching: find.byType(ColoredBox)).first).color;
-    for (final (capabilities, through) in [(LinkCapabilities.android, true), (LinkCapabilities.macos, false)]) {
+    // An iPhone's picture is a texture inside Flutter's own, as a Mac's: a cleared ground there
+    // would be a hole with nothing under it.
+    for (final (capabilities, through) in [
+      (LinkCapabilities.android, true),
+      (LinkCapabilities.macos, false),
+      (LinkCapabilities.ios, false),
+    ]) {
       final services = await _show(tester, _compact, section: Section.desktop, capabilities: capabilities);
       final opaque = ground();
       expect(opaque.a, 1.0);

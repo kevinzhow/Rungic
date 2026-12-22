@@ -548,7 +548,14 @@ Kevin：“我们的界面要响应式”。界面按**窗口宽度**分三档�
 
 ### 远程桌面与 Android 画面
 
-RemoteSurfaceKit 的 RDP 引擎（librdpbridge 与纹理插件）没有 iOS 版本，iPhone 上打开手机的桌面时页面说“远程桌面引擎没有打包进这个应用”（模拟器上看到）。Android 画面（[124](124-android-screen.md)）走同一个引擎，同样打不开（没在模拟器上点过）。
+RemoteSurfaceKit 的 RDP 引擎有了 iOS 版本（Myoland/RemoteSurface 的分支 `alice/remote-surface-ios`，`pubspec.yaml` 固定到它的提交）。手机的桌面和 Android 画面（[124](124-android-screen.md)）在 iPhone 上和别的客户端走同一条路：`desktop.session`、`rl-rdp/1` 上的本机端口、RemoteSurfaceKit 的会话与画面。
+
+- **引擎怎么进应用**：RemoteSurface 的 `native/build-ios.sh` 在 Apple Silicon 的 Mac 上把 FreeRDP 3.31（静态，H.264）、FFmpeg 7.1.5（只有 H.264 解码）、OpenSSL、Opus、共用的 Swift 库和 bridge 编成两片（真机 arm64、模拟器 arm64），每个库包成一个 xcframework，`runtime-frameworks.txt` 列出它们（现在 9 个）。`RUNGIC_RDP_NATIVE` 指到那个目录（`native/ios/xcframeworks`），Xcode 的构建阶段 `ios/embed-rdp-engine.sh` 把当前 SDK 的那一片复制进 `Runner.app/Frameworks` 并用应用的身份签名；Dart 运行时从 `Frameworks/rdpbridge.framework/rdpbridge` 打开引擎，Runner 不链接它。没设 `RUNGIC_RDP_NATIVE` 时应用照常构建，打开桌面时页面说“远程桌面引擎没有打包进这个应用”。
+- **构建**：`tool/build-ios.sh simulator` 出模拟器应用；`tool/build-ios.sh archive <构建号> <目录>` 出签名的归档和 App Store Connect 包（自动签名，要图形会话里解锁的钥匙串，不上传）。两者都核对引擎的每个 framework 在应用里且不是空文件。
+- **画面**是 Flutter 自己画面里的纹理（`videoBelow: false`，和 Mac 一样，窗口底色不清空）。`Info.plist` 开了 `FLTEnableFlutterGPU`：桌面走 RemoteSurfaceKit 的共享合成器，H.264 由 VideoToolbox 解成 IOSurface，直接登记为 Flutter 纹理，不过 CPU；没开 Flutter GPU 的应用会退到兼容纹理（FreeRDP 经 FFmpeg 解码，多一次整帧复制）。
+- **操作**：`touchFirst`，和 Android 客户端同一套——手机的桌面上手指就是指针（直接点按），键盘从画面下方的条打开，文字走 RDP Unicode；Android 画面带返回、主屏幕等按键条。
+- **最低 iOS 18**：共用的 Swift 库用了 Synchronization（`Mutex`、`Atomic`），iOS 18 才有；framework 声明 18.0，而 App Store 不接受内嵌 framework 要求的系统比应用新，所以 `IPHONEOS_DEPLOYMENT_TARGET` 从 15.0 提到 18.0（iOS 15–17 的设备装不了这个应用）。
+- **模拟器**没有硬件 H.264 解码器：引擎在模拟器上用 VideoToolbox 的软件解码，真机要求硬件解码（真机上没验证）。只支持 arm64 模拟器（`EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`）。
 
 ### 模拟器上看到的限制（iOS 27.3 模拟器，Xcode 27）
 
@@ -562,9 +569,12 @@ RemoteSurfaceKit 的 RDP 引擎（librdpbridge 与纹理插件）没有 iOS 版�
 
 `test/capabilities_test.dart`（iPhone 的能力；来电走 CallKit 不发通知，CallKit 的接听、按键、挂断到手机；Mac 上照旧是通知）；`test/push_registration_test.dart`（第二阶段：连上就登记、没有令牌或授权不登记、前后台、VoIP 推送后马上连）；网关一侧 `tools/tests/test_rungic_link_push.py`。模拟器上的整段（真网关 + 契约替身，配对、短信、来电报给 CallKit、经 `rl-audio/1` 的声音、远程桌面页）是不提交的集成测试，证据在 Mac mini `/Volumes/Data/tmp/Alice/rl-ios/evidence/run12/`；第二阶段经真中继和 APNs sandbox 推到模拟器的证据在 `evidence/push3/`，结果见 125 §11。
 
+远程桌面和 Android 画面（2026-12-22，iOS 27.3 模拟器 iPhone 17，Mac mini，对真实 G100 的网关 `10.77.0.26:47390`，经 SwiftWire）：按地址配对（两边都是 348 419），打开“手机的桌面”有画面，经“键盘”条输入的文字到了手机（设置的搜索框里出现 `abc`、`rungic`），直接点按点中了搜索框里的清除按钮，两指拖动把列表滚下去又滚回来；切到“Android”有画面和按键条，单指拖动滚动手机上的列表。画面走共享合成器，解码器在模拟器上是 VideoToolbox 的软件解码。同样是不提交的集成测试（一个从文件读命令的小循环），证据在 K17 `/var/tmp/Alice/rs-ios/evidence/rl/`（`run1-pairing`、`run3-desktop`、`run4`）。两点要知道：模拟器上通知权限的提示框答不了，它先于 Flutter 的第一帧出现时应用整屏空白，所以取证的构建没有请求通知权限（一行，未提交）；调试构建里点“键盘”条会触发 Charcoal 提示气泡的断言并盖上红色错误页（发行构建没有这些断言，没有在发行构建上看过）。`test/responsive_test.dart` 覆盖 iPhone 上桌面页不清空窗口底色。
+
 ### 实机验收（未做）
 
 - CallKit 的来电界面、锁屏上接听、按键、挂断；CallKit 激活的音频会话里真实麦克风的采集和语音处理，对方听得到、没有回声。
 - 局域网发现（本地网络权限提示后找到 G100）；通知的回复、接听、挂断。
 - 应用切到后台、锁屏时连接断开，回到前台后重连。
+- 远程桌面与 Android 画面：真机上的硬件 H.264 解码和画面、帧率与延迟、系统输入法（中文、表情）经“键盘”条输入、横竖屏旋转后的画面、会话开着时切到后台再回来、Android 画面的按键条和文件面板。
 - 第二阶段（125 §12）：TestFlight 构建（production 环境）的推送登记和送达；锁屏时 VoIP 推送拉起应用、CallKit 来电界面、接听后连网关和通话声音；10 秒连不上时的“失败”和本地通知；被系统杀掉的应用被 VoIP 推送冷启动；锁屏时通知服务扩展解开短信。

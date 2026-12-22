@@ -1208,7 +1208,7 @@ features:
     status: experimental
     platform: linux
     interfaces: []
-    summary: 同一个 Flutter 应用的 iOS 运行器：和 Rungic 手机配对后在 iPhone 上看和发短信、接打电话（来电与通话界面交给 CallKit，通话声音转到 iPhone），应用活着时弹通知。钥匙串、通知和通话音频的 Swift 与 Mac 共用（packages/rungic_link_native），通道名和参数不变。第一阶段只管应用在前台时；后台来电和短信靠推送，是第二阶段（desktop.rungic-link-push，docs/125）。
+    summary: 同一个 Flutter 应用的 iOS 运行器：和 Rungic 手机配对后在 iPhone 上看和发短信、接打电话（来电与通话界面交给 CallKit，通话声音转到 iPhone），打开手机的桌面和 Android 画面，应用活着时弹通知。钥匙串、通知和通话音频的 Swift 与 Mac 共用（packages/rungic_link_native），通道名和参数不变。第一阶段只管应用在前台时；后台来电和短信靠推送，是第二阶段（desktop.rungic-link-push，docs/125）。
     experience:
       - id: E1
         text: iPhone 上没有菜单栏小窗、窗口模式、拖放、按键捕获和“在 Finder 中显示”，应用直接打开到各页，按窗口宽度排；称这台设备为“这台设备”；配对时报 platform ios 和系统给的设备名。
@@ -1224,8 +1224,11 @@ features:
         device: 挂起与重连的时机由 iOS 决定，只能在真机上看。
         gap: 断开与重连沿用 PhoneLink 的重连（desktop.rungic-link-mac/E3 的测试），iPhone 没有另写代码。
       - id: E5
-        text: 手机的桌面和 Android 画面要 RemoteSurfaceKit 的 RDP 引擎，它没有 iOS 版本；在 iPhone 上打开时页面说“远程桌面引擎没有打包进这个应用”，不崩溃。
-        gap: 页面文字只在模拟器集成测试里看过（docs/123“电脑端：iPhone”）；离线测试里 RDP 控制器由测试替身提供，走不到“没有引擎”这条路。
+        text: 手机的桌面和 Android 画面在 iPhone 上打得开：RemoteSurfaceKit 的 RDP 引擎以 framework 内嵌在应用里（要 iOS 18），画面是 Flutter 自己画面里的纹理（窗口底色不清空），手指直接点按和拖动，键盘从画面下方的条打开，Android 画面带返回、主屏幕等按键条。构建时没带引擎的应用打开时说“远程桌面引擎没有打包进这个应用”，不崩溃。
+        evidence:
+          - {doc: docs/123-rungic-link.md, date: 2026-12-22, note: "电脑端：iPhone·远程桌面与 Android 画面：iOS 27.3 模拟器对真实 G100 配对后打开手机的桌面和 Android，有画面，点按、拖动和键盘输入到手机"}
+        device: 真机上的硬件 H.264 解码、帧率与延迟、系统输入法、应用切到后台后会话断开再打开，只能在 iPhone 上看；模拟器没有硬件解码器，用的是 VideoToolbox 的软件解码。
+        gap: 引擎的装载、画面和输入只在模拟器的集成测试里看过（不提交，docs/123“电脑端：iPhone”）；离线测试里 RDP 控制器由测试替身提供，只覆盖 iPhone 上桌面页不清空窗口底色（test/responsive_test.dart）。
     pitfalls:
       - text: CallKit 要求 Info.plist 的 UIBackgroundModes 含 voip，否则 callservicesd 拒绝建立 CallKit 来源（日志 hasVoIPBackgroundMode=0），请求 CXTransaction 也被拒绝。
         docs: [docs/123-rungic-link.md]

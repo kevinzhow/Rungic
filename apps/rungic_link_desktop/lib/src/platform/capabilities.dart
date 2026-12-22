@@ -54,8 +54,10 @@ class LinkCapabilities {
 
   /// iOS: an iPhone or iPad (ios/Runner). Calls ring and are answered on the system's call screen
   /// (CallKit); there is no menu bar, no window to drop files on and no file manager. The Android
-  /// screen and the remote desktop need RemoteSurfaceKit's engine, which has no iOS build yet: those
-  /// pages say the engine is not in this app.
+  /// screen and the remote desktop run on RemoteSurfaceKit's engine as on a Mac: its iOS frameworks
+  /// are embedded by ios/embed-rdp-engine.sh, the picture is a texture inside Flutter's own
+  /// ([videoBelow] false) and fingers drive it ([touchFirst]). An app built without the frameworks
+  /// says the engine is not in it.
   static const ios = LinkCapabilities(
     platform: 'ios',
     menuBar: false,

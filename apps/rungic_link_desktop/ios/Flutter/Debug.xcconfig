@@ -1,1 +1,4 @@
 #include "Generated.xcconfig"
+// RemoteSurfaceKit's native frameworks (ios/embed-rdp-engine.sh) have an arm64 simulator slice
+// only: an x86_64 simulator build would have no remote desktop engine to load.
+EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64
