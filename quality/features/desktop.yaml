@@ -1077,6 +1077,9 @@ features:
       - id: E7
         text: 文件拖到 Android 画面上：.apk 以 Android Shell 身份 pm install -r -t -S 安装，其他文件存进 /sdcard/Download（重名加 ` (1)`），窗口底部显示进度与结果（失败带 pm 的原因）；工具栏“文件”面板从 /sdcard 浏览，“存到 Mac”存进“下载”（重名加序号，未传完不留文件）并可在 Finder 中显示。传输走新的 rl-file/1（能力 android，一条连接一次），设备后端 files-list/read/write：读以 root 读 /data/media/0，写以 su 2000 经 /storage/emulated/0；不进 Android/data、Android/obb，不收 ..；actions.log 只记方向、目标和字节数。
         device: Shell 写入、pm install 和 Mac 沙盒里的拖放、“下载”文件夹要在实机上核对。
+      - id: E8
+        text: 手机醒着而显示屏 0 关着（距离传感器在电话后一直报“近”）时画面不会动、输入不分发：display-state 带 displayOn，关着时 desktop.screens 报 asleep；设备后端在起服务端前、android.wake 时和服务端在跑时每秒检查，只在显示屏 0 因距离传感器关着且不在通话中时按一次电源键（10 秒内最多一次），睡着的手机照旧 wakeup，别的原因关着的不按；服务端在跑时持暗屏唤醒锁。Host 在 scrcpy 控制连接写失败或画面结束时断开观看者，不留一张不动的画面。Host 每 10 秒（有观看者时含全 0）、网关每条 rl-rdp 每 10 秒记各跳的帧数、输入事件数和字节数，不记内容。见 docs/124 §9。
+        device: 电源键忽略距离传感器、暗屏唤醒锁和 Display.getState() 在 G100 上的表现要实机核对；离线只测判断、dumpsys 解析、网关状态和 Host、网关的计数与断开。
     pitfalls:
       - text: 过渡做法：Android 屏的 Host 是 rungic-android-host，把已安装的 RemoteSurface Host 可执行文件去掉 PIE 标志后当库加载、用它的 rsh_server_* 接口；RemoteSurface 的 scrcpy 屏后端合并并发布后换掉。
         docs: [docs/124-android-screen.md]
@@ -1086,6 +1089,8 @@ features:
         docs: [docs/124-android-screen.md]
     code:
       - android/app/src/com/rungic/plasma/AndroidScreen.java
+      - android/app/src/com/rungic/plasma/DisplayPower.java
+      - android/app/tests/DisplayPowerTest.java
       - android/app/src/com/rungic/plasma/MirrorRefreshRestore.java
       - android/app/tests/MirrorRefreshRestoreTest.java
       - packages/scrcpy-server/

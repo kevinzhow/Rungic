@@ -441,6 +441,43 @@ def normalize_annexb_sps(access_unit: bytes) -> bytes:
     return bytes(out)
 
 
+class InputCounts:
+    """The viewer's input as this host saw it since the last stats line: RDP events by kind (5 pointer,
+    6 extended pointer, 3 key, 4 text unit) and those dropped (no session or an older viewer)."""
+    NAMES = {5: 'pointer', 6: 'xpointer', 3: 'key', 4: 'text'}
+
+    def __init__(self):
+        self.lock, self.counts = threading.Lock(), {}
+
+    def count(self, kind):
+        name = self.NAMES.get(kind, kind if isinstance(kind, str) else 'other')
+        with self.lock:
+            self.counts[name] = self.counts.get(name, 0) + 1
+
+    def take(self):
+        with self.lock:
+            counts, self.counts = self.counts, {}
+        return counts
+
+
+def stats_line(every, acks, queue_ms, send_ms, snap, rdp_input, inputs, session):
+    """The 10 s stats line (AndroidHost.report), or None when there is nothing to say: no viewer and
+    nothing moved. A viewer whose picture or input stopped still gets its line, with zeros: a stall
+    shows which hop went quiet. sent/failed are the session's totals of control messages to scrcpy."""
+    def pct(values, p):
+        values = sorted(values)
+        return values[min(len(values) - 1, int(p / 100 * len(values)))] if values else 0
+    n = len(queue_ms)
+    if not (acks or n or rdp_input or inputs or (session is not None and snap.connected)):
+        return None
+    handed = ' '.join(f'{name} {inputs[name]}' for name in sorted(inputs)) or 'none'
+    scrcpy = f'sent {session.sent} failed {session.failed}' if session is not None else 'no session'
+    return (f'stats: {n} frames ({n / every:.1f}/s) ack p50 {pct(acks, 50):.1f} p95 {pct(acks, 95):.1f} ms; '
+            f'queue p50 {pct(queue_ms, 50):.1f} p95 {pct(queue_ms, 95):.1f} ms; send p50 {pct(send_ms, 50):.1f} ms; '
+            f'queued {snap.queued_frames} unacked {snap.unacknowledged_frames}; '
+            f'input rdp {rdp_input}, host {handed}, scrcpy {scrcpy}')
+
+
 def exactly(sock, n):
     data = bytearray()
     while len(data) < n:
@@ -495,9 +532,19 @@ class Scrcpy:
             raise
         return s
 
+    sent = failed = 0           # control messages written / not written (per session; no content)
+
     def send(self, data):
+        """One whole control message. A send that fails (scrcpy gone, or not reading for the socket's
+        15 s) may have written part of it: the stream cannot be followed after that, so the caller ends
+        the session (AndroidHost.input_failed)."""
         with self.lock:
-            self.control.sendall(data)
+            try:
+                self.control.sendall(data)
+            except OSError:
+                self.failed += 1
+                raise
+            self.sent += 1
 
     def touch(self, action, x, y, pressure=0xffff):
         self.send(struct.pack('>BBqiiHHHii', 2, action, -2, x, y, self.width, self.height,
@@ -621,6 +668,7 @@ class AndroidHost:
             raise SystemExit('the RDP server did not start: ' + self.error())
         self.session, self.generation, self.buttons = None, 0, 0
         self.held = {}                                       # keycode -> repeat count while held
+        self.inputs = InputCounts()
         self.typing = Typing(self.type_text)
         self.watchers, self.watch_lock = set(), threading.Lock()
         log.info('Android screen on 127.0.0.1:%d', port)
@@ -628,22 +676,26 @@ class AndroidHost:
         self.control = ControlServer(self)
 
     def report(self, every=10):
-        """Every 10 s while frames flow: the RDP server's own numbers. ack = sent to the viewer's frame
-        acknowledgement (RDPGFX: the viewer has taken the frame), queue = waiting in the server."""
+        """Every 10 s while a viewer is connected (or frames, acknowledgements or input moved): one
+        line with the RDP server's own numbers and the input on each hop it can see. ack = sent to the
+        viewer's frame acknowledgement (RDPGFX: the viewer has taken the frame), queue = waiting in the
+        server; input: events the RDP server took from the viewer (rdp), handed to this host by kind,
+        dropped here (no session, an older viewer), and control messages written to scrcpy or failed.
+        Counts only: never a key, a position or text."""
         acks, frames = (AckSample * 4096)(), (FrameSample * 4096)()
-        def pct(values, p):
-            values = sorted(values)
-            return values[min(len(values) - 1, int(p / 100 * len(values)))] if values else 0
+        last_rdp = None
         while True:
             time.sleep(every)
             a = [acks[i].ms for i in range(self.rsh.rsh_server_take_ack_samples(self.server, acks, 4096))]
             n = self.rsh.rsh_server_take_frame_samples(self.server, frames, 4096)
-            q = [frames[i].queue_ms for i in range(n)]
-            sent = [frames[i].send_ms for i in range(n)]
-            if a or n:
-                log.info('stats: %d frames (%.1f/s) ack p50 %.1f p95 %.1f ms; queue p50 %.1f p95 %.1f ms; send p50 %.1f ms',
-                         n, n / every, pct(a, 50), pct(a, 95), pct(q, 50), pct(q, 95), pct(sent, 50))
-
+            snap = ServerStats()
+            self.rsh.rsh_server_snapshot(self.server, C.byref(snap))
+            rdp = snap.input_events - last_rdp if last_rdp is not None and snap.input_events >= last_rdp else snap.input_events
+            last_rdp = snap.input_events
+            line = stats_line(every, a, [frames[i].queue_ms for i in range(n)], [frames[i].send_ms for i in range(n)],
+                              snap, rdp, self.inputs.take(), self.session)
+            if line:
+                log.info('%s', line)
     def error(self):
         buffer = C.create_string_buffer(512)
         if self.server:
@@ -659,7 +711,18 @@ class AndroidHost:
             try:
                 self.handle(event)
             except OSError as e:
-                log.warning('scrcpy: %s', e)
+                self.input_failed(e)
+            except Exception as e:                           # never the end of this loop: input stops for good
+                log.warning('input event %d not handled: %s', event.kind, e.__class__.__name__)
+
+    def input_failed(self, error):
+        """Input could not be written to scrcpy: its control stream may hold half a message, and every
+        later event would be misread or lost while the picture stays. The viewer is disconnected (it
+        says so and can open again) instead of being left on a screen that no longer answers."""
+        generation = self.generation
+        log.warning('scrcpy control failed (%s): viewer %d disconnected', error.__class__.__name__, generation)
+        self.stop()
+        self.rsh.rsh_server_disconnect(self.server, generation)
 
     def handle(self, e):
         if e.kind == 1:
@@ -679,12 +742,15 @@ class AndroidHost:
                 log.info('viewer gone')
                 self.stop()
         elif self.session and e.generation == self.generation:
+            self.inputs.count(e.kind)
             if e.kind == 5:
                 self.mouse(e.flags, e.x, e.y)
             elif e.kind == 3:
                 self.keyboard(e.flags, e.code)
             elif e.kind == 4 and not e.flags & KBD_RELEASE:
                 self.typing.unit(e.code)
+        elif 3 <= e.kind <= 6:
+            self.inputs.count('dropped')
 
     def stop(self):
         self.typing.cancel()
@@ -700,8 +766,11 @@ class AndroidHost:
             return
         try:
             type_into(session, text)
-        except (OSError, ValueError) as e:
+        except ValueError as e:
             log.warning('typed text not delivered: %s', e.__class__.__name__)     # never the text
+        except OSError as e:
+            if session is self.session:
+                self.input_failed(e)
 
     # ---- the gateway's control socket (docs/124 §7.3) ------------------------------------------
     def clipboard_changed(self, text):
@@ -784,7 +853,11 @@ class AndroidHost:
                     awaiting_keyframe = False
                 frames += 1
         except (EOFError, OSError):
-            pass
+            # scrcpy ended under a connected viewer: it would keep the last frame and input would go
+            # nowhere. Disconnected instead (a viewer that went first is not ours to end).
+            if self.generation == generation and self.session is s:
+                log.warning('scrcpy picture ended under viewer %d: disconnected', generation)
+                self.rsh.rsh_server_disconnect(self.server, generation)
         finally:
             log.info('Android picture ended after %d frames', frames)
 

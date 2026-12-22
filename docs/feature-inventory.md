@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 170 条功能、781 条体验，其中 732 条有检查。
+共 170 条功能、782 条体验，其中 733 条有检查。
 
 ## Agent 能力
 
@@ -2572,6 +2572,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - **E5** 电脑键盘：产生字符的键（不带 ⌘/Ctrl）交给 Mac 输入法，提交的文字（中文、表情、⌥ 组合出的字母、非美式布局）以 RDP Unicode 发出，Host 30 ms 内攒成一段：全 ASCII 走 scrcpy INJECT_TEXT，否则经剪贴板粘贴；组字时所有键归输入法。⌘ 用到时才当 Ctrl 发（⌘ 单按不发），⌘ 抬起时一并松开和它同按的键；Shift/Alt 也只随需要它们的键发出。向前删除、Insert、Caps Lock、F1–F12、小键盘、打印屏幕补齐；按住的键带递增的 repeat。画面持有焦点时带 ⌘ 的键先给画面，只留 ⌘Q、⌘H、⌘⌥H、⌘,、⌘` 和 ⌃⌘F 给系统。（单元测试；只能在手机上看：Mac 输入法候选窗、菜单键截获和 ⌘ 组合的抬起只在 Mac 上有。）
 - **E6** 剪贴板只在远程桌面的 Android 开着时双向同步纯文本：手机一变 scrcpy 发 CLIPBOARD，经 Host 的本机控制口（0600、同 uid）和网关只推给正在看的那台电脑（android.clipboard），电脑写进剪贴板且不回发；电脑看 NSPasteboard.changeCount，变了才读文字经 android.clipboard.set 发给手机（scrcpy SET_CLIPBOARD），超过 256 KiB 不发；⌘V 先放进手机再粘贴。打开时不对齐两边，日志不记内容，RDP 剪贴板镜像对 Android 关掉。（单元测试）
 - **E7** 文件拖到 Android 画面上：.apk 以 Android Shell 身份 pm install -r -t -S 安装，其他文件存进 /sdcard/Download（重名加 ` (1)`），窗口底部显示进度与结果（失败带 pm 的原因）；工具栏“文件”面板从 /sdcard 浏览，“存到 Mac”存进“下载”（重名加序号，未传完不留文件）并可在 Finder 中显示。传输走新的 rl-file/1（能力 android，一条连接一次），设备后端 files-list/read/write：读以 root 读 /data/media/0，写以 su 2000 经 /storage/emulated/0；不进 Android/data、Android/obb，不收 ..；actions.log 只记方向、目标和字节数。（单元测试；只能在手机上看：Shell 写入、pm install 和 Mac 沙盒里的拖放、“下载”文件夹要在实机上核对。）
+- **E8** 手机醒着而显示屏 0 关着（距离传感器在电话后一直报“近”）时画面不会动、输入不分发：display-state 带 displayOn，关着时 desktop.screens 报 asleep；设备后端在起服务端前、android.wake 时和服务端在跑时每秒检查，只在显示屏 0 因距离传感器关着且不在通话中时按一次电源键（10 秒内最多一次），睡着的手机照旧 wakeup，别的原因关着的不按；服务端在跑时持暗屏唤醒锁。Host 在 scrcpy 控制连接写失败或画面结束时断开观看者，不留一张不动的画面。Host 每 10 秒（有观看者时含全 0）、网关每条 rl-rdp 每 10 秒记各跳的帧数、输入事件数和字节数，不记内容。见 docs/124 §9。（单元测试；只能在手机上看：电源键忽略距离传感器、暗屏唤醒锁和 Display.getState() 在 G100 上的表现要实机核对；离线只测判断、dumpsys 解析、网关状态和 Host、网关的计数与断开。）
 
 注意：
 - 过渡做法：Android 屏的 Host 是 rungic-android-host，把已安装的 RemoteSurface Host 可执行文件去掉 PIE 标志后当库加载、用它的 rsh_server_* 接口；RemoteSurface 的 scrcpy 屏后端合并并发布后换掉。 [docs/124-android-screen.md](../docs/124-android-screen.md)

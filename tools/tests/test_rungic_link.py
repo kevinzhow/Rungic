@@ -8,6 +8,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import signal
 import socket
@@ -518,9 +519,11 @@ def test_the_android_screen_starts_its_host_unit_and_gives_the_same_login_its_si
     ({'interactive': False, 'locked': True, 'secure': True}, 'asleep'),
     ({'interactive': True, 'locked': True, 'secure': True}, 'locked'),
     ({'interactive': True, 'locked': True, 'secure': False}, 'awake'),          # a swipe lock screen asks for nothing
+    ({'interactive': True, 'locked': False, 'secure': True, 'displayOn': False}, 'asleep'),   # awake, display 0 off
+    ({'interactive': True, 'locked': False, 'secure': True, 'displayOn': True}, 'awake'),
     ({'error': 'Unsupported device operation'}, 'unavailable'),                 # an APK from before docs/124
     (OSError('no device backend'), 'unavailable'),
-], ids=['awake', 'asleep', 'locked', 'swipe', 'old-apk', 'no-backend'])
+], ids=['awake', 'asleep', 'locked', 'swipe', 'display-off', 'display-on', 'old-apk', 'no-backend'])
 def test_android_is_listed_with_its_state_only_for_a_computer_granted_it(state, expected):
     desktop = backends.DesktopBackend(module=AndroidPhone(state=state))
     assert desktop.screens(['sms', 'desktop'])['screens'] == [{'id': 'desktop', 'name': '我的桌面', 'kind': 'linux'}]
@@ -922,8 +925,9 @@ def test_send_and_dial_are_logged_without_text_and_follow_the_call_contract(home
 
 
 # covers: desktop.rungic-link/E6 desktop.rungic-link-android/E1 desktop.rungic-link-android/E2
-def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
+def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home, caplog):
     root, paths = home
+    caplog.set_level(logging.INFO)
     echo = socket.create_server(('127.0.0.1', 0))
 
     def serve():
@@ -948,6 +952,7 @@ def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
     phone = AndroidPhone()
     gateway = make_gateway(paths, Backends(desktop=backends.DesktopBackend(inhibit=Lease, module=phone)),
                            confirmer=pairing.AutoConfirmer(), rdp=echo.getsockname(), android_rdp=nobody)
+    gateway.rdp_log_every = 0.05
     with Running(gateway) as running, echo:
         client, viewer = Client(root / 'computer'), Client(root / 'viewer')
         client.pair(running.where, 'laptop')
@@ -960,8 +965,14 @@ def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
             got += stream.sock.recv(65536)
         assert bytes(got) == payload
         assert len(leases) == 1 and not leases[0].released.is_set(), 'the screen held on while the viewer is there'
+        time.sleep(0.15)                                      # a quiet stretch: its lines say 0 B both ways
         stream.close()
         assert leases[0].released.wait(5), 'and let go when the viewer leaves'
+        # Per-hop byte counts (G100 2026-12-22: which direction stopped): every rdp_log_every while the
+        # stream lasts, zeros included, and the totals at its end. Counts only, never the bytes.
+        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith('rl-rdp desktop')]
+        assert 'rl-rdp desktop: up 0 B, down 0 B in 0 s' in lines
+        assert lines[-1] == f'rl-rdp desktop ended: up {len(payload)} B, down {len(payload)} B'
         with pytest.raises(LinkFailure) as caught:
             client.stream(running.where, protocol.ALPN_RDP, {'screen': 'ws-1'})
         assert caught.value.code == 'not_found'

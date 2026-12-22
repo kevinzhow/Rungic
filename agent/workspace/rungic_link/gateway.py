@@ -108,6 +108,7 @@ class Gateway:
         self.sessions = set()            # rl-ctl sessions
         self.audio = set()               # AudioStats of the rl-audio relays now running
         self.audio_log_every = 30.0
+        self.rdp_log_every = 10.0
         self.android_viewer = None       # the peer whose rl-rdp stream shows Android now (docs/124 §7.3)
         self.by_peer = {}                # peer id -> set of Writer (every stream), for forgetting
         self.sources = sources if sources is not None else [
@@ -384,9 +385,13 @@ class Gateway:
             # One viewer at a time (screen-start stopped any other): its clipboard, rotation (docs/124 §7.3).
             self.android_viewer = peer_id
             clipboard = asyncio.ensure_future(self.follow_clipboard(peer_id))
+        counts = {'up': 0, 'down': 0}
+        reporter = asyncio.ensure_future(report_relay(f'rl-rdp {screen}', counts, self.rdp_log_every))
         try:
-            await relay(reader, write.writer, host_reader, host_writer)
+            await relay(reader, write.writer, host_reader, host_writer, counts=counts)
         finally:
+            reporter.cancel()
+            log.info('rl-rdp %s ended: up %d B, down %d B', screen, counts['up'], counts['down'])
             if screen_on is not None:
                 await asyncio.to_thread(release, screen_on)
             if clipboard is not None:
@@ -611,6 +616,17 @@ class AudioStats:
         while True:
             await asyncio.sleep(every)
             log.info('rl-audio: %s', json.dumps(self.snapshot()))
+
+
+async def report_relay(name, counts, every):
+    """Every [every] s while a relay runs: the bytes it passed each way in that time (up: computer to
+    host, down: back), also when nothing moved: a stalled direction shows as 0. Counts only."""
+    last = dict(counts)
+    while True:
+        await asyncio.sleep(every)
+        now = dict(counts)
+        log.info('%s: up %d B, down %d B in %.0f s', name, now['up'] - last['up'], now['down'] - last['down'], every)
+        last = now
 
 
 async def relay(a_reader, a_writer, b_reader, b_writer, chunk=65536, counts=None):

@@ -67,6 +67,7 @@ def android_host(session=None):
     h.session, h.buttons, h.held = session, 0, {}
     h.typing = host.Typing(h.type_text, settle=0.01)
     h.watchers, h.watch_lock = set(), threading.Lock()
+    h.inputs = host.InputCounts()
     return h
 
 
@@ -157,6 +158,87 @@ def test_scrcpy_messages_on_the_wire():
     assert seen == ['复制', 'ok']
     a.close()
     b.close()
+
+
+class Rsh:
+    """The RDP server's C ABI as the host calls it outside its loop: records disconnects."""
+
+    def __init__(self):
+        self.disconnected = []
+
+    def rsh_server_disconnect(self, server, generation):
+        self.disconnected.append(generation)
+
+
+def wired_session():
+    """A Scrcpy session on a socket pair, as AndroidHost drives it; -> (session, scrcpy's end)."""
+    a, b = socket.socketpair()
+    s = object.__new__(host.Scrcpy)
+    s.control, s.video, s.lock, s.meta, s.width, s.height = a, socket.socket(socket.AF_UNIX), threading.Lock(), 0, 864, 1920
+    return s, b
+
+
+# covers: desktop.rungic-link-android/E8
+def test_a_control_stream_that_fails_disconnects_the_viewer_instead_of_freezing_it():
+    """G100 2026-12-22: a picture that stays while input goes nowhere looks like a hung app. Input
+    that cannot be written to scrcpy (gone, or a 15 s send timeout that may have written half a
+    message) ends that viewer: the computer says the remote desktop closed and can open it again."""
+    s, b = wired_session()
+    h = android_host(s)
+    h.rsh, h.server, h.generation = Rsh(), None, 7
+    h.handle(host.Event(7, 5, host.PTR_BUTTON1 | host.PTR_DOWN, 0, 10, 20))
+    assert len(b.recv(100)) == 32 and (s.sent, s.failed) == (1, 0)
+    b.close()                                          # scrcpy went away
+    with pytest.raises(OSError):
+        for _ in range(64):                            # the first writes may still be buffered
+            h.handle(host.Event(7, 5, host.PTR_MOVE, 0, 11, 21))
+    h.input_failed(OSError('broken'))
+    assert h.rsh.disconnected == [7] and h.session is None and s.failed == 1
+    # The loop goes on: the next event finds no session and is only counted.
+    h.handle(host.Event(7, 5, host.PTR_MOVE, 0, 11, 21))
+    assert h.inputs.take() == {'pointer': 2 + _, 'dropped': 1}
+
+
+# covers: desktop.rungic-link-android/E8
+def test_the_stats_line_shows_each_hop_even_when_nothing_moved():
+    """Every 10 s while a viewer is connected: frames, acknowledgements, the RDP server's input count,
+    the input this host handed on by kind and the control messages written to scrcpy, with zeros when
+    a hop went quiet (G100 2026-12-22: no line at all after the picture stopped). No content."""
+    snap = host.ServerStats()
+    snap.connected, snap.queued_frames, snap.unacknowledged_frames = 1, 0, 2
+    s, b = wired_session()
+    s.sent, s.failed = 40, 0
+    line = host.stats_line(10, [], [], [], snap, 0, {}, s)
+    assert line == ('stats: 0 frames (0.0/s) ack p50 0.0 p95 0.0 ms; queue p50 0.0 p95 0.0 ms; send p50 0.0 ms; '
+                    'queued 0 unacked 2; input rdp 0, host none, scrcpy sent 40 failed 0')
+    counts = host.InputCounts()
+    for kind in (5, 5, 3, 4, 6, 'dropped'):
+        counts.count(kind)
+    line = host.stats_line(10, [8.0, 12.0], [1.0], [2.0], snap, 6, counts.take(), s)
+    assert line.startswith('stats: 1 frames (0.1/s) ack p50 12.0 p95 12.0 ms;')
+    assert line.endswith('input rdp 6, host dropped 1 key 1 pointer 2 text 1 xpointer 1, scrcpy sent 40 failed 0')
+    assert counts.take() == {}
+    snap.connected = 0
+    assert host.stats_line(10, [], [], [], snap, 0, {}, None) is None             # no viewer, nothing moved
+    b.close()
+    s.close()
+
+
+# covers: desktop.rungic-link-android/E8
+def test_scrcpy_ending_under_a_viewer_disconnects_it():
+    """The picture's end (scrcpy exited) is the viewer's end too; a viewer that went first is not."""
+    video, phone = socket.socketpair()
+    s = object.__new__(host.Scrcpy)
+    s.video, s.control, s.lock = video, None, threading.Lock()
+    h = android_host(s)
+    h.rsh, h.server, h.generation = Rsh(), None, 3
+    phone.close()
+    h.pump(s, 3)
+    assert h.rsh.disconnected == [3]
+    h.session = None                                  # the viewer had gone (stop): nothing more to end
+    h.pump(s, 3)
+    assert h.rsh.disconnected == [3]
+    video.close()
 
 
 # covers: desktop.rungic-link-android/E6

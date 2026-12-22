@@ -666,10 +666,13 @@ def screen_inhibition():
 
 
 def screen_state(found):
-    """display-state's answer as desktop.screens' `state`."""
+    """display-state's answer as desktop.screens' `state`. `displayOn` false: display 0 is off while the
+    phone is awake (G100 2026-12-22: the proximity sensor after a call), nothing is drawn or dispatched,
+    so it is asleep too; the screen server's start and android.wake turn it on (AndroidScreen). An APK
+    without `displayOn`: interactive alone."""
     if not isinstance(found, dict) or 'error' in found or not isinstance(found.get('interactive'), bool):
         return 'unavailable'
-    if not found['interactive']:
+    if not found['interactive'] or found.get('displayOn') is False:
         return 'asleep'
     return 'locked' if found.get('locked') and found.get('secure') else 'awake'
 
