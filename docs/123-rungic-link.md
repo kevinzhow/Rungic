@@ -83,14 +83,14 @@
 
 ### 5.1 设备
 
-- `device.status` → `battery`（0–100）、`charging`、`network`（`wifi`/`cellular`/`none`）、`signal`（0–4，可缺）、`sims`（`[{"subscription":1,"label":"中国电信","defaultSms":true,"defaultVoice":true}]`）。
+- `device.status` → `battery`（0–100）、`charging`、`network`（`wifi`/`cellular`/`none`）、`signal`（0–4，可缺）、`sims`（`[{"subscription":1,"label":"中国电信","defaultSms":true,"defaultVoice":true}]`：活动的卡；`label` 是安卓设置里显示的卡名，没有时用运营商名；手机设成每次询问时没有哪张是默认）。
 - 推送 `device.status`：上述字段任一变化时，最多每 30 秒一次。
 
 ### 5.2 短信（需要 `sms`）
 
 - `sms.threads {limit?=50, before?}` → `threads: [{"address","last":{消息},"count","unread"}]`，按最后一条时间倒序；`before` 为毫秒时间戳，用于翻页。
 - `sms.list {address, before?, limit?=50}` → `messages: [消息]`、`truncated`。
-- **消息**：`{"id","address","text","date"(毫秒),"box":"inbox"|"sent","read"}`，字段含义同 [107](107-android-sms.md) 的 `list`。
+- **消息**：`{"id","address","text","date"(毫秒),"box":"inbox"|"sent","read","subscription"?}`，字段含义同 [107](107-android-sms.md) 的 `list`。`subscription` 是收到或发出这条的 SIM（安卓短信库的 `sub_id`，与 `sims` 和 `sms.send` 的 `subscription` 同一个编号）；安卓没记、或网关和 APK 早于它时不带。`sms.threads` 的 `last`、`sms.received`、`sms.sent` 里的消息也一样。
 - `sms.send {to, text, subscription?}` → 结果字段同 107 的 `send`（`status`、`parts`、`sentParts`、`subscription`、`submittedAt`、`delivery`）。网关**不重试**；电脑端只在用户点“发送”时调用，不提供批量发送。
 - 推送 `sms.received {message}`：新收到的短信。实现在安卓侧监听短信库变化（ContentObserver），不新增 RECEIVE_SMS，不改默认短信应用，不标已读。
 - 推送 `sms.sent {message}`：手机上（或任一电脑上）新发出的短信，便于多端同步。
@@ -189,7 +189,7 @@ RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
 ### 与契约有出入或契约未写明的地方
 
 - **hello 带 `port`、端口可配置**：按 §3、§5 实现：`hello` 多一个 `port` 字段，端口取自 `config.json` 的 `port`。
-- **`device.status`**：只给拿得到的字段。`sims` 暂缺（Linux 一侧没有带 subscription 和默认短信/语音卡的 SIM 列表）；`charging` 表示接着外电（`plugged != 0`）；网络只区分 `wifi`/`cellular`/`none`，以太网等其他类型不给 `network`。推送格式取 `{"event":"device.status","device":{...}}`，与 hello 一致（§5.1 没写形状）。
+- **`device.status`**：只给拿得到的字段。`sims` 来自平台桥 `telephony` `state` 的 `sims`（2026-12-22 起的 APK 才有；更早的 APK 不给，`device.status` 也就不带 `sims`）；`charging` 表示接着外电（`plugged != 0`）；网络只区分 `wifi`/`cellular`/`none`，以太网等其他类型不给 `network`。推送格式取 `{"event":"device.status","device":{...}}`，与 hello 一致（§5.1 没写形状）。
 - **短信**：平台桥 `list` 每次最多 100 条、没有 `before`，且草稿和发件箱也占名额。`sms.threads` 由最近 100 条分组（号码按 `SmsState.sameNumber` 归并），`count`、`unread` 只在这 100 条内，另给 `truncated`；`sms.list` 的 `before` 翻页也只在该号码最近 100 条内，超出时 `truncated`。草稿、发件箱、失败（`box` 不是 inbox/sent）不列出。翻得更远需要平台桥加 `before`。
 - **通话**：InCallBridge 只给 `id`、`state`、`number`。`direction` 由网关第一次看到的状态推断（响铃为 `in`，拨号中或从电脑拨出为 `out`；网关启动时已接通的通话没有 `direction`），`since` 是网关看到该状态的时间；从列表消失的通话在 `call.state` 里报一次 `ended`。CallDaemon 受理拨号时通话还没进列表，`call.dial` 最多等 10 秒找到新通话后回 `{"call":{...}}`，找不到回 `{"call":null}`。`call.mute` 回 `unavailable`（InCallBridge 的 `mute` 只有 root 能调，CallDaemon 不转发）。
 - **远程桌面**：`desktop.session` 在 `rungic-remote on` 之后执行 `rungic-remote geometry`，当场读手机桌面的尺寸和缩放，不写死：`width`、`height` 取 Host `status` 的 `monitors[]` 里 `index` 等于 `host.json` `monitor` 的那项；`scalePercent` 取同名 KScreen 输出（`kscreen-doctor -j`，在手机桌面的会话里运行，即 `desktop.json` 的 `wayland`、`dbus`）的 `scale` × 100（四舍五入）。读不到时会话照常给出，只是不带这三个字段，网关日志写明原因。原因：RemoteSurface Host 1.4.3 的 Plasma 后端把观看端请求的尺寸和缩放用到手机的真实输出 WL-0 上，不理会 `desktop.json` 的 `resizable: false`；不请求缩放的客户端让手机整场会话变成 1 倍缩放，正好请求 1080×2400、300% 时手机不变（G100，2026-12-21）。`rungic-remote` 未运行时才执行 `rungic-remote on`（运行中的不重启，免得踢掉正在看的人）；它的 `host.json` 若已改成别的地址，rl-rdp 连不上 `127.0.0.1:3390` 会回 `unavailable`。`certSha256` 为小写十六进制。
@@ -420,7 +420,20 @@ charcoal-flutter 没有改。`rungicCharcoalPack` 只把颜色、间距、圆角
 
 拨号盘下面是一行“用哪张卡”，值是现在选的卡，点开是 Rungic 的 ChoiceSheet（底部面板，标题、每张卡一行 ChoiceRow，选中后标记、稍后自己关上；点遮罩或 Esc 不选就关），和 Rungic 设置页“主题”那一行同一个做法。原来三行 ChoiceRow 直接摆在拨号盘下面，在默认窗口（内容 1100×720）里最后一行被固定在底部的“拨打”挡住一半（2026-12-22 Mac mini 实机截图）；一行加面板不管几张卡高度都不变。Link 的面板最宽 680、居中贴底，手机上是整屏宽。`test/layout_test.dart` 在 1100×720、1100×752、960×640 下检查电话页右栏和通话卡片的每一行、按钮、输入框都整个看得见（任何一层裁剪或滚动区挡住一点就失败）。
 
-`device.status` 的 `sims`（每张卡的名字、是不是默认）网关还没发（`agent/workspace/rungic_link/backends.py` 的 `device_status`），所以默认那一项只能写“手机的默认卡”（面板里注明按手机设置里选的卡）；手机报了默认卡时写成“默认（中国移动）”。卡的名字来自 `call.status` 的 `accounts`。
+默认那一项在手机报了默认卡时（`device.status` 的 `sims`）写成“默认（中国移动）”；网关或 APK 还不报 `sims`、或手机设成每次询问时，写“手机的默认卡”（面板里注明按手机设置里选的卡）。电话页卡的名字来自 `call.status` 的 `accounts`。
+
+### 短信从哪张卡来（2026-12-22）
+
+Kevin 的会话里看不出短信是哪张卡收的，回复的卡默认是“手机的默认卡”，不是这个会话进来的那张。现在每条消息带 `subscription`（§5.2），网关从平台桥 `list` 的 `sub_id` 原样转过来；卡的名字来自 `device.status` 的 `sims`，网关不报 `sims` 时用 `call.status` 的 `accounts`（安卓用 subscription id 作电话账户的 id，G100 上 1 是中国电信、3 是中国移动）。
+
+- 手机有不止一张卡时，收到的气泡在时间前写卡名（“中国移动 · 00:40”），会话列表每行的时间前也写；发出的气泡不写。只有一张卡时都不写。
+- 回复默认用这个会话里最近一条收到的短信进来的那张卡（这张卡还在手机里时），否则用手机的默认卡；自己在“用哪张卡”里选过就按选的，换会话时重来。新短信默认手机的默认卡。
+- 选卡和电话页一样是一行“用哪张卡”加 ChoiceSheet（标题“用哪张卡发”），不再是一排三个按钮。
+- 手机一侧改了 `AndroidSmsBridge`（`list` 每条加 `subscription`）和 `AndroidTelephonyBridge`（`state` 加 `sims`：subscription、slot、卡名、运营商、是否默认短信卡和默认通话卡），要装新 APK 才有；网关 `backends.py` 的 `message()`、`device_status()`。测试：`tools/tests/test_rungic_link.py`、`apps/rungic_link_desktop/test/sms_sim_test.dart`。
+
+### 悬停闪烁（2026-12-22）
+
+Kevin 在侧栏上移动鼠标时看到闪。原因不在悬停状态本身（逐帧看，悬停只进出各一次，侧栏重建也不重启动画），而在颜色：控件没有填充时用的是透明黑 `0x00000000`，悬停填充在 100 ms 里从它渐变过去，`Color.lerp` 连颜色通道一起插值，中间是半透明的灰。浅色侧栏（247）上，“电话”一项在第 40 ms 是 187，比悬停色（240）深得多，离开时再来一遍；深色下也比侧栏底色更暗（27 → 22）。现在 `rungicClear(颜色)` 是那个颜色的透明版，渐变只改透明度（同一帧：浅色 242、深色 33）。所有用到它的控件（列表行、侧栏、会话行、文字按钮、圆形按钮、输入框边线、开关描边、通话条边线）一起改了。`test/hover_test.dart` 用鼠标逐帧（8 ms）检查侧栏两项每一帧都在侧栏底色和悬停色之间，浅色深色都测；旧代码两种都失败。
 
 ### 手机的名字
 
