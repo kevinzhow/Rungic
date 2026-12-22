@@ -913,6 +913,8 @@ features:
         text: 显示 APK 不在时仍可连接短信后端。结果回调属于后台进程，连接中断不会自动重发。
       - id: E5
         text: 只按给出的消息 id 把收到的未读短信标为已读（read、seen），不改默认短信应用，不动其他短信；安卓没写进去时报错，不当作已读。
+      - id: E6
+        text: 读出的每条短信带手机通讯录给这个号码的名字（PhoneLookup，没有就不带）；每个号码一分钟内最多查一次，发件人名字（不是号码）不查，没有读通讯录的权限时不带名字。
     pitfalls:
       - text: 短号受系统或运营商限制。接口受理、无线电发出、送达回执与客服回复是不同证据。
         docs: [docs/107-android-sms.md]
@@ -922,6 +924,7 @@ features:
       - tools/tests/android_device/
       - android/app/src/com/rungic/plasma/AndroidSmsBridge.java
       - android/app/src/com/rungic/plasma/SmsState.java
+      - android/app/src/com/rungic/plasma/ContactNames.java
       - android/app/src/com/rungic/plasma/SmsIntents.java
       - android/sms-tests/SmsIntentDriver.java
       - android/sms-tests/SmsReceiptDriver.java
