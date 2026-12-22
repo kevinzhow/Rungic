@@ -6,9 +6,17 @@ import AVFoundation
 enum AudioRoute {
   /// The session a call (and 麦克风测试) runs in: play and record, the receiver or a headset,
   /// Bluetooth hands-free allowed. `voiceChat` is the mode Apple's voice processing is tuned for.
+  /// Every capture starts off the loudspeaker, as Flutter assumes (NativeCallAudio.speaker).
   static func configure(voiceChat: Bool) throws {
-    try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: voiceChat ? .voiceChat : .default,
-                                                    options: [.allowBluetoothHFP])
+    let session = AVAudioSession.sharedInstance()
+    try session.setCategory(.playAndRecord, mode: voiceChat ? .voiceChat : .default, options: [.allowBluetoothHFP])
+    try? session.overrideOutputAudioPort(.none)
+  }
+
+  /// The call's sound on the loudspeaker, or back on the receiver (or the headset) (电话页的“扬声器”,
+  /// LinkCapabilities.speakerChoice).
+  static func setSpeaker(_ on: Bool) throws {
+    try AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none)
   }
 
   static func defaultInput() -> AVAudioSessionPortDescription? {

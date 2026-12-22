@@ -480,7 +480,7 @@ Kevin：“我们的界面要响应式”。界面按**窗口宽度**分三档�
 
 ## 实现：Android 客户端（2026-12-22）
 
-同一个 Flutter 应用（`apps/rungic_link_desktop`），多一个 `android/` 原生层（Kotlin，包名 `com.rungic.link`，minSdk 29）。协议层、页面和 macOS 共用；原生层实现和 macOS 一样的通道：`rungic_link/native`（MethodChannel）、`rungic_link/microphone`（EventChannel）、`rungic_link/android`，方法名和参数照 `RungicLinkNative.swift`。只在 Android 上多一个 `audioSpeaker`（通话走扬声器还是听筒，电话页的“扬声器”开关）。
+同一个 Flutter 应用（`apps/rungic_link_desktop`），多一个 `android/` 原生层（Kotlin，包名 `com.rungic.link`，minSdk 29）。协议层、页面和 macOS 共用；原生层实现和 macOS 一样的通道：`rungic_link/native`（MethodChannel）、`rungic_link/microphone`（EventChannel）、`rungic_link/android`，方法名和参数照 `RungicLinkNative.swift`。手机和平板上（Android、iPhone）多一个 `audioSpeaker`（通话走扬声器还是听筒，电话页的“扬声器”开关）。
 
 - **引擎与常驻**：FlutterEngine 放在 `LinkApplication` 里，Activity 只是它的窗口，关掉界面 Dart 和到手机的 TLS 连接照常。配对进行中和配对后 `LinkService` 是前台服务，常驻通知就是 Mac 菜单栏图标（标题是电量，正文是手机名、走的哪条路、网络）。为什么要前台服务：不然 Activity 退到后台后进程随时被杀，`call.state`、`sms.received` 收不到，来电和新短信也就没有通知。配对途中也要：Android 15 起没有前台服务的后台应用被断网、socket 被系统销毁（模拟器 API 36 上 `dumpsys netpolicy` 显示该 uid `blocked=APP_BACKGROUND`），人切去别的应用看数字时配对连接在 7 秒内就断了，回来只能重新发起（2026-12-22 Kevin 的 OPPO 连换四组数字就是这样）。Dart 的 `status` 在配对进行中按已配对发，通知正文是“正在配对…”；配对结束就收起。类型 `connectedDevice`（和另一台设备保持连接）；通话声音转到这台设备时加 `microphone`，否则退到后台麦克风会被系统静音。`START_NOT_STICKY`，与 RemoteSurface 的 SessionService 相同。
 - **钥匙**：`keychain` 的值用 Android Keystore 里的 AES-256-GCM 密钥加密（值的名字作附加数据），密文存在应用私有的 SharedPreferences；`allowBackup=false`，不备份、不迁移。
@@ -523,7 +523,7 @@ Kevin：“我们的界面要响应式”。界面按**窗口宽度**分三档�
 - Flutter 每次通话变化都发 `calls`：`{calls: [{id, number, state, incoming, here}]}`，只含未结束的通话，`here` 是声音在这台设备上（或已要求接管）的通话。
 - 原生一侧按这份清单对 CallKit：新的响铃来电 `reportNewIncomingCall`；本机发起或接管声音的去电走 `CXStartCallAction`，接通时 `reportOutgoingCall(connectedAt:)`；手机上已经没有的通话以 `remoteEnded` 结束，在手机上接了、声音不在这里的以 `answeredElsewhere` 结束（接听后 5 秒内不算）。
 - CallKit 上的按钮回到 Flutter 时和 Mac 通知的按钮同一个方法：`notificationAction`，`action` 为 `answer`、`hangup` 或 `dtmf`（键在 `text`），`info.call` 是通话 id；Flutter 照旧调 `call.answer`、`call.hangup`、`call.dtmf`。静音和保持在 CallKit 里拒绝（网关没有静音，见上文“电话”）。被拒绝或已结束的通话不再报给 CallKit，以免系统结束后又报一遍、再挂一遍。
-- 声音：CallKit 管音频会话的激活。接管声音时引擎先等 `didActivate`（最多 3 秒，超时自己 `setActive`），没有 CallKit 通话时（麦克风测试）自己激活。会话类别 `playAndRecord`，模式 `voiceChat`（系统的回声消除），允许蓝牙免提。
+- 声音：CallKit 管音频会话的激活。接管声音时引擎先等 `didActivate`（最多 3 秒，超时自己 `setActive`），没有 CallKit 通话时（麦克风测试）自己激活。会话类别 `playAndRecord`，模式 `voiceChat`（系统的回声消除），允许蓝牙免提。电话页的“扬声器”（`audioSpeaker`）用 `overrideOutputAudioPort`，每次开始通话声音时回到听筒。
 
 ### 权限与配置（`ios/Runner/Info.plist`）
 

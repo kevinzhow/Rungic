@@ -75,6 +75,16 @@ public final class RungicLinkCore: NSObject, FlutterStreamHandler {
       result(audio.play((args["pcm"] as? FlutterStandardTypedData)?.data ?? Data()))
     case "audioStats":
       result(audio.stats())
+    #if os(iOS)
+    case "audioSpeaker":
+      let on = args["on"] as? Bool ?? false
+      do {
+        try AudioRoute.setSpeaker(on)
+        result(on)
+      } catch {
+        result(FlutterError(code: "audio", message: error.localizedDescription, details: nil))
+      }
+    #endif
     case "audioStop":
       audio.stop()
       #if os(iOS)
