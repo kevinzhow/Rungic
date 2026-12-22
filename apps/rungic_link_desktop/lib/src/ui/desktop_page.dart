@@ -257,7 +257,7 @@ class _DesktopPageState extends State<DesktopPage> {
     if (device == null) return;
     switch (command) {
       case AndroidCommand.rotate:
-        unawaited(device.rotate().catchError((Object _) => const <String, Object?>{}));
+        unawaited(device.rotate().catchError((Object _) {}));   // not on view any more: nothing to turn
       case AndroidCommand.paste:
         unawaited(_paste());
     }

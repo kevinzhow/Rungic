@@ -231,7 +231,12 @@ class ClipboardSync {
     if (running) return;
     _timer = Timer.periodic(every, (_) => unawaited(poll()));
     _phone = device.clipboard.listen((text) => unawaited(_fromPhone(text)));
-    _seen = await _count();
+    _busy = true;                                  // no look before the starting count is known
+    try {
+      _seen = await _count();
+    } finally {
+      _busy = false;
+    }
   }
 
   Future<void> stop() async {
@@ -258,7 +263,9 @@ class ClipboardSync {
     try {
       final count = await _count();
       if (count == null || count == _seen) return;
+      final first = _seen == null;
       _seen = count;
+      if (first) return;                           // the starting count was unknown: not a change
       final text = await pasteboard.readText();
       if (text == null || text.isEmpty || text == _last || !fits(text)) return;
       _last = text;
