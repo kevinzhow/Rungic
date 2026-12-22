@@ -2,6 +2,7 @@ package com.rungic.plasma;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ContentValues;
 import android.content.Context;
 import android.app.PendingIntent;
 import android.content.pm.PackageManager;
@@ -16,10 +17,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.ArrayList;
 
-/** Text messages through Android's SIM for the Linux side (op sms): send and list. Android keeps
- * the messages (the system SMS provider; a message sent here is saved to its sent box). SEND_SMS
- * and READ_SMS are checked against the backend identity, never a foreground Activity. Answered on
- * its own thread: a send waits for the radio's result. */
+/** Text messages through Android's SIM for the Linux side (op sms): send, list, and marking received
+ * ones read. Android keeps the messages (the system SMS provider; a message sent here is saved to
+ * its sent box). SEND_SMS and READ_SMS are checked against the backend identity, never a foreground
+ * Activity. Answered on its own thread: a send waits for the radio's result. */
 final class AndroidSmsBridge {
     static final int MAX_TEXT=SmsState.MAX_TEXT;
     private static final long SENT_WAIT_MS=45000, DELIVERED_WAIT_MS=15000;
@@ -38,6 +39,7 @@ final class AndroidSmsBridge {
         String action=request.optString("action");
         if(action.equals("send"))return send(request);
         if(action.equals("list"))return list(request);
+        if(action.equals("read"))return read(request);
         throw new IllegalArgumentException("Unknown sms action");
     }
 
@@ -127,5 +129,31 @@ final class AndroidSmsBridge {
             }
         }
         return new JSONObject().put("messages",messages).put("truncated",scan.truncated);
+    }
+
+    /** Marks received messages read, as the messaging app does when its conversation is opened:
+     * {"ids":[<list's id>...]}, 1 to 100. Only inbox rows still unread change (read and seen become
+     * 1); other ids are left alone. The provider drops a write without an error when the writer's
+     * WRITE_SMS app-op is not allowed (only the default SMS app's is, and on Android 15+ root's), so
+     * the rows are read back: any still unread is an error, never a success. */
+    private JSONObject read(JSONObject request) throws Exception {
+        grant(Manifest.permission.READ_SMS);
+        JSONArray given=request.getJSONArray("ids");
+        long[] ids=new long[given.length()];
+        for(int i=0;i<ids.length;i++)ids[i]=given.getLong(i);
+        String[] args=SmsState.readArgs(ids);
+        String where=Telephony.Sms._ID+" IN ("+String.join(",",java.util.Collections.nCopies(args.length,"?"))+") AND "
+                +Telephony.Sms.READ+"=0 AND "+Telephony.Sms.TYPE+"="+Telephony.Sms.MESSAGE_TYPE_INBOX;
+        ContentValues values=new ContentValues();
+        values.put(Telephony.Sms.READ,1);
+        values.put(Telephony.Sms.SEEN,1);
+        try(SystemProvider provider=new SystemProvider(context,"sms")) {
+            int changed=provider.update(Telephony.Sms.CONTENT_URI,values,where,args);
+            try(Cursor c=provider.query(Telephony.Sms.CONTENT_URI,new String[]{Telephony.Sms._ID},where,args,null)) {
+                if(c==null)throw new IllegalStateException("SMS provider unavailable");
+                if(c.getCount()>0)throw new IllegalStateException("Android did not mark "+c.getCount()+" messages read");
+            }
+            return new JSONObject().put("read",changed);
+        }
     }
 }

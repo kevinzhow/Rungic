@@ -92,7 +92,7 @@ def test_invalid_arguments_do_not_reach_android(args, capsys):
     assert 'error' in json.loads(capsys.readouterr().out)
 
 
-# covers: desktop.sms/E1 desktop.sms/E2 desktop.sms/E3
+# covers: desktop.sms/E1 desktop.sms/E2 desktop.sms/E3 desktop.sms/E5
 def test_real_java_validation_and_multipart_state(tmp_path):
     javac, java = shutil.which('javac'), shutil.which('java')
     if not (javac and java):

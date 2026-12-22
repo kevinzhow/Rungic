@@ -3,6 +3,7 @@ package com.rungic.plasma;
 
 import android.content.ContentProviderClient;
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
@@ -11,8 +12,8 @@ import android.os.IBinder;
 
 /** One of Android's own content providers (the SMS provider, the contacts provider) for the device
  * backend. app_process has no AMS application record: acquire only that provider via the
- * framework's external-provider API, with a bounded token lifetime. No Binder transaction numbers
- * or writes. */
+ * framework's external-provider API, with a bounded token lifetime. No Binder transaction numbers.
+ * The one write is AndroidSmsBridge's read flag. */
 final class SystemProvider implements AutoCloseable {
     private final ContentResolver resolver;
     private final String authority;
@@ -37,6 +38,9 @@ final class SystemProvider implements AutoCloseable {
     }
     Cursor query(Uri uri,String[] columns,String selection,String[] args,String order) throws Exception {
         return client==null?resolver.query(uri,columns,selection,args,order):client.query(uri,columns,selection,args,order);
+    }
+    int update(Uri uri,ContentValues values,String selection,String[] args) throws Exception {
+        return client==null?resolver.update(uri,values,selection,args):client.update(uri,values,selection,args);
     }
     @Override public void close() throws Exception {
         try {if(client!=null) {client.close();client=null;}}

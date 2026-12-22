@@ -25,6 +25,15 @@ final class SmsState {
         if(value==null || value.isEmpty() || value.codePointCount(0,value.length())>MAX_TEXT)
             throw new IllegalArgumentException("Text must be 1 to "+MAX_TEXT+" characters");
     }
+    /** The row ids `read` marks (1 to 100 of `list`'s ids, a repeat counted once) as the provider's
+     * selection arguments. */
+    static String[] readArgs(long[] ids) {
+        if(ids==null)throw new IllegalArgumentException("Invalid ids");
+        long[] unique=Arrays.stream(ids).distinct().toArray();
+        if(unique.length<1 || unique.length>100 || Arrays.stream(unique).anyMatch(id -> id<0))
+            throw new IllegalArgumentException("Invalid ids: 1 to 100 message ids");
+        return Arrays.stream(unique).mapToObj(Long::toString).toArray(String[]::new);
+    }
     private final int[] sent, receipt;
     SmsState(int parts) {
         if(parts<1)throw new IllegalArgumentException("No SMS parts");

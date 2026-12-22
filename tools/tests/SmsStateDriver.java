@@ -62,6 +62,14 @@ public class SmsStateDriver {
         for(int i=0;i<2000;i++)check(!capped.accept(false));
         check(!capped.truncated && !capped.stopped);
         check(!capped.accept(false) && capped.truncated && capped.stopped);
+        // covers: desktop.sms/E5
+        // Marking read names 1 to 100 row ids, each once at most; the ids go to the provider as arguments.
+        check(java.util.Arrays.equals(SmsState.readArgs(new long[]{9,0,9,12}),new String[]{"9","0","12"}));
+        long[] many=new long[101];for(int i=0;i<many.length;i++)many[i]=i;
+        for(long[] bad:new long[][]{{},{-1},many,null}) {
+            try { SmsState.readArgs(bad);throw new AssertionError(); }
+            catch(IllegalArgumentException expected) { check(expected.getMessage().startsWith("Invalid")); }
+        }
         System.out.println("SMS state: validation, multipart failures, duplicate callbacks and receipts passed");
     }
 }
