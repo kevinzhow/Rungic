@@ -18,6 +18,7 @@ class LinkCapabilities {
     required this.here,
     required this.saveTo,
     required this.reveal,
+    this.systemCallUi = false,
   });
 
   /// macOS: the menu-bar app (macos/Runner).
@@ -50,8 +51,27 @@ class LinkCapabilities {
     reveal: '打开',
   );
 
+  /// iOS: an iPhone or iPad (ios/Runner). Calls ring and are answered on the system's call screen
+  /// (CallKit); there is no menu bar, no window to drop files on and no file manager. The Android
+  /// screen and the remote desktop need RemoteSurfaceKit's engine, which has no iOS build yet: those
+  /// pages say the engine is not in this app.
+  static const ios = LinkCapabilities(
+    platform: 'ios',
+    menuBar: false,
+    fileDrop: false,
+    keyCapture: false,
+    revealFiles: false,
+    touchFirst: true,
+    speakerChoice: true,
+    videoBelow: false,
+    here: '这台设备',
+    saveTo: '存到这台设备',
+    reveal: '打开',
+    systemCallUi: true,
+  );
+
   /// The one place the running platform is read.
-  static LinkCapabilities current() => Platform.isAndroid ? android : macos;
+  static LinkCapabilities current() => Platform.isIOS ? ios : Platform.isAndroid ? android : macos;
 
   /// pair.begin's `platform` (docs/123 §4).
   final String platform;
@@ -92,4 +112,8 @@ class LinkCapabilities {
 
   /// The action that shows a file brought from the phone.
   final String reveal;
+
+  /// The system shows calls itself (iOS: CallKit): a ringing call is reported there instead of
+  /// notified, and its buttons (answer, hang up, keys) come back like a notification's.
+  final bool systemCallUi;
 }

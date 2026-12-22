@@ -17,7 +17,8 @@ class CallCenter extends ChangeNotifier {
   /// [statsLog]: where a call's audio writes its latency counters, a JSON line a second (docs/123
   /// 通话延迟); started afresh once it passes 4 MB. No sound and no numbers go into it.
   /// [recents]: the calls this computer saw end, for the calls page (the protocol has no log).
-  CallCenter(this.link, this.native, {this.statsLog, this.recents}) {
+  /// [systemCallUi]: the system shows the calls (iOS CallKit, LinkCapabilities.systemCallUi).
+  CallCenter(this.link, this.native, {this.statsLog, this.recents, this.systemCallUi = false}) {
     _events = link.events.listen(_event);
     _actions = native.notificationActions.listen(_action);
     link.addListener(_linkChanged);
@@ -27,6 +28,7 @@ class CallCenter extends ChangeNotifier {
   final NativeBridge native;
   final File? statsLog;
   final RecentCalls? recents;
+  final bool systemCallUi;
   late final StreamSubscription<Event> _events;
   late final StreamSubscription<NotificationAction> _actions;
   LinkStatus? _seen;
@@ -185,7 +187,8 @@ class CallCenter extends ChangeNotifier {
   void _update(List<Call> next) {
     calls = next;
     recents?.update(next);
-    for (final call in next) {
+    // With the system's call screen (CallKit) a ringing call is reported there, not notified.
+    for (final call in systemCallUi ? const <Call>[] : next) {
       final ringing = call.state == CallState.ringing;
       if (ringing && _ringing.add(call.id)) {
         unawaited(native.notify(id: 'call-${call.id}', kind: 'call', title: '来电', body: call.number.isEmpty ? '未知号码' : call.number,
@@ -215,6 +218,8 @@ class CallCenter extends ChangeNotifier {
         await answer(call);
       case 'hangup':
         await hangUp(call);
+      case 'dtmf' when action.text != null:
+        await key(call, action.text!);
     }
   }
 
@@ -236,10 +241,13 @@ class CallCenter extends ChangeNotifier {
 
   bool _disposed = false;
 
-  /// A reply can land after the page or the app let go of this.
+  /// A reply can land after the page or the app let go of this. Every change also goes to the
+  /// system's call screen where there is one (CallKit), with the calls whose sound is here.
   @override
   void notifyListeners() {
-    if (!_disposed) super.notifyListeners();
+    if (_disposed) return;
+    super.notifyListeners();
+    if (systemCallUi) unawaited(native.reportCalls(calls, here: {?audio?.callId, ..._wanted}).catchError((Object _) {}));
   }
 
   @override

@@ -17,6 +17,7 @@ import 'src/ui/app.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final native = NativeBridge();
+  final can = LinkCapabilities.current();
   final identity = await loadIdentity(native.keychain);
   final support = await getApplicationSupportDirectory();
   final discovery = LanDiscovery();
@@ -28,8 +29,8 @@ Future<void> main() async {
     discovery: discovery,
     sms: SmsCenter(link, native),
     calls: CallCenter(link, native, statsLog: File('${support.path}/call-audio.log'),
-                      recents: RecentCalls(File('${support.path}/recent-calls.json'))),
-    capabilities: LinkCapabilities.current(),
+                      recents: RecentCalls(File('${support.path}/recent-calls.json')), systemCallUi: can.systemCallUi),
+    capabilities: can,
   );
   await discovery.start();
   await link.start();

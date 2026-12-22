@@ -1,6 +1,8 @@
 /// The platform half (docs/123 “电脑端”): on macOS the menu-bar item, notifications, the keychain and
-/// call audio of macos/Runner/RungicLinkNative.swift. Windows and Linux will answer the same
-/// channel with their own tray, notifications, secret store and echo canceller.
+/// call audio of macos/Runner/RungicLinkNative.swift; on iOS ios/Runner/RungicLinkNative.swift with
+/// CallKit. The keychain, notifications and call audio are Swift both share
+/// (packages/rungic_link_native). Windows and Linux will answer the same channel with their own
+/// tray, notifications, secret store and echo canceller.
 library;
 
 import 'dart:async';
@@ -11,6 +13,7 @@ import 'package:flutter/services.dart';
 import '../app/audio_debug.dart';
 import '../app/android_device.dart';
 import '../protocol/identity.dart';
+import '../protocol/models.dart';
 import '../protocol/streams.dart';
 
 /// A press on a notification: [action] is `reply` (with [text]), `answer`, `hangup`, or the
@@ -96,6 +99,22 @@ class NativeBridge {
   }) => _channel.invokeMethod('notify', {'id': id, 'kind': kind, 'title': title, 'body': body, 'info': info});
 
   Future<void> withdraw(String id) => _channel.invokeMethod('unnotify', {'id': id});
+
+  /// The phone's live calls for the system's call screen (iOS CallKit, LinkCapabilities.systemCallUi);
+  /// [here]: the calls whose sound is on this device. Its buttons come back as [notificationActions]
+  /// (`answer`, `hangup`, `dtmf` with the key in `text`).
+  Future<void> reportCalls(List<Call> calls, {required Set<String> here}) => _channel.invokeMethod('calls', {
+    'calls': [
+      for (final call in calls.where((c) => c.live))
+        {
+          'id': call.id,
+          'number': call.number,
+          'state': call.state.name,
+          'incoming': call.direction != CallDirection.outgoing,
+          'here': here.contains(call.id),
+        },
+    ],
+  });
 
   late final SecretStore keychain = _Keychain();
 

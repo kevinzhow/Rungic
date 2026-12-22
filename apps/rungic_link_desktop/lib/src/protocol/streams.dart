@@ -208,7 +208,7 @@ class CallAudio {
   /// This computer's side of the call's latency now (see [start]'s onStats).
   Future<Map<String, Object?>> stats() async {
     int? unsent;
-    if (Platform.isMacOS) {
+    if (Platform.isMacOS || Platform.isIOS) {
       try {
         // SO_NWRITE (SOL_SOCKET 0xffff, 0x1024): bytes in the TCP send buffer not yet acknowledged.
         final value = link.connection.socket.getRawOption(RawSocketOption(0xffff, 0x1024, Uint8List(4)));
