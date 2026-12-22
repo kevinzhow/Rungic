@@ -8,7 +8,15 @@ viewer), reached on its abstract socket; the RDP side is the installed Host's ow
 ABI, `rsh_server_*`), loaded from the Host executable (a copy with the PIE flag cleared). Nothing is decoded or re-encoded here: scrcpy's H.264 access units go to the viewer
 as they are (keyframes get the stream's SPS/PPS in front), and the viewer's mouse and keys become
 scrcpy control messages (left button = finger, right = Back, middle = Home, wheel = scroll; F1 Home,
-F2 Back, F3 recent apps, Esc Back).
+F2 Back, F3 recent apps, Esc Back; the PC multimedia keys Browser Back/Home, Apps, Volume, Mute and
+Power are the Android keys of the same name, docs/124 §7.1). Text the viewer types (its IME's
+committed text, RDP Unicode events) goes in as scrcpy text when it is ASCII and through the phone's
+clipboard with a paste otherwise (scrcpy injects only characters of the virtual key map).
+
+A local control socket ($XDG_RUNTIME_DIR/rungic-android-host.sock, 0600, the same uid only) serves the
+gateway (docs/124 §7.3): `clipboard-set {text, paste}` and `rotate` for the viewer's session, and
+`watch`, after which the phone's clipboard changes (scrcpy's CLIPBOARD device messages) are pushed as
+`{"event":"clipboard","text"}` lines. Nothing here logs clipboard or typed text.
 
 Same login and certificate as rungic-remote's Host (`~/.config/rungic-remote/host.json`), so
 `desktop.session {screen:"android"}` gives the viewer what it already knows how to use.
@@ -19,6 +27,7 @@ import ctypes as C
 import json
 import logging
 import os
+import select
 import socket
 import struct
 import threading
@@ -30,6 +39,10 @@ HOST = Path.home() / '.local/share/remote-surface-host/current'
 CONFIG = Path.home() / '.config/rungic-remote/host.json'
 SOCKET = 'scrcpy_72756e67'      # AndroidScreen.SOCKET (docs/124)
 PORT = 3391
+CONTROL = 'rungic-android-host.sock'   # in $XDG_RUNTIME_DIR: the gateway's way in (docs/124 §7.3)
+CLIPBOARD_MAX = (1 << 18) - 14         # scrcpy's ControlMessageReader.CLIPBOARD_TEXT_MAX_LENGTH, UTF-8 bytes
+TEXT_MAX = 300                         # ControlMessageReader.INJECT_TEXT_MAX_LENGTH
+TEXT_SETTLE_S = 0.03                   # Unicode events this close together are one piece of text
 # Bound queued frames inside RDPServer before dropping to a fresh keyframe: RemoteSurface's
 # server caps at 32 frames (~355-533 ms), which lets Wi-Fi bursts build standing latency.
 MAX_QUEUED_FRAMES = 4
@@ -51,6 +64,17 @@ KEYS.update({(0, 0x0B): 7, (0, 0x1C): 66, (1, 0x1C): 66, (0, 0x0E): 67, (0, 0x0F
              (0, 0x27): 74, (0, 0x28): 75, (0, 0x29): 68, (0, 0x33): 55, (0, 0x34): 56, (0, 0x35): 76,
              (1, 0x53): 112, (1, 0x47): 122, (1, 0x4F): 123, (1, 0x49): 92, (1, 0x51): 93,
              (0, 0x3B): 3, (0, 0x3C): 4, (0, 0x3D): 187})          # F1 Home, F2 Back, F3 recent apps
+KEYS.update({(0, c): 134 + i for i, c in enumerate(range(0x3E, 0x45))})                              # F4..F10
+KEYS.update({(0, 0x57): 141, (0, 0x58): 142, (0, 0x3A): 115, (1, 0x52): 124, (0, 0x46): 116,           # F11 F12 Caps Insert ScrLk
+             (1, 0x37): 120,                                                                           # Print Screen: SYSRQ
+             # the keypad: Num Lock, / * - +, digits 0..9, decimal point, equals
+             (0, 0x45): 143, (1, 0x35): 154, (0, 0x37): 155, (0, 0x4A): 156, (0, 0x4E): 157,
+             (0, 0x52): 144, (0, 0x4F): 145, (0, 0x50): 146, (0, 0x51): 147, (0, 0x4B): 148, (0, 0x4C): 149,
+             (0, 0x4D): 150, (0, 0x47): 151, (0, 0x48): 152, (0, 0x49): 153, (0, 0x53): 158, (0, 0x59): 161,
+             # PC multimedia keys meaning the same Android keys (docs/124 §7.1): the viewer's toolbar and
+             # its emulator shortcuts send these. Browser Back/Home, Apps (menu), Volume up/down, Mute, Power.
+             (1, 0x6A): 4, (1, 0x32): 3, (1, 0x5D): 82, (1, 0x30): 24, (1, 0x2E): 25, (1, 0x20): 164,
+             (1, 0x5E): 26})
 META = {59: 0x41, 60: 0x81, 113: 0x3000, 114: 0x5000, 57: 0x12, 58: 0x22, 117: 0x30000, 118: 0x50000}
 
 
@@ -479,12 +503,44 @@ class Scrcpy:
         self.send(struct.pack('>BBqiiHHHii', 2, action, -2, x, y, self.width, self.height,
                               pressure if action != 1 else 0, 0, 0))
 
-    def key(self, action, keycode):
-        self.send(struct.pack('>BBiii', 0, action, keycode, 0, self.meta))
+    def key(self, action, keycode, repeat=0):
+        self.send(struct.pack('>BBiii', 0, action, keycode, repeat, self.meta))
 
     def text(self, value):
         data = value.encode()
         self.send(struct.pack('>BI', 1, len(data)) + data)
+
+    def set_clipboard(self, value, paste=False, sequence=0):
+        """TYPE_SET_CLIPBOARD: the phone's clipboard becomes `value`; `paste` then presses
+        KEYCODE_PASTE (Android 7+). scrcpy does not report this change back as a CLIPBOARD message."""
+        data = value.encode()
+        if len(data) > CLIPBOARD_MAX:
+            raise ValueError('clipboard text too large')
+        self.send(struct.pack('>BqBI', 9, sequence, 1 if paste else 0, len(data)) + data)
+
+    def rotate(self):
+        self.send(b'\x0b')                                   # TYPE_ROTATE_DEVICE
+
+    def device_messages(self, clipboard):
+        """scrcpy's device messages on the control socket until it closes: the phone's clipboard
+        (TYPE_CLIPBOARD, whenever it changes, clipboard_autosync) goes to `clipboard(text)`;
+        acknowledgements and UHID output are read past, so scrcpy never blocks on them."""
+        try:
+            while True:
+                select.select([self.control], [], [])          # idle for as long as the phone's clipboard is
+                kind = exactly(self.control, 1)[0]
+                if kind == 0:
+                    size = struct.unpack('>I', exactly(self.control, 4))[0]
+                    clipboard(exactly(self.control, size).decode('utf-8', errors='replace'))
+                elif kind == 1:
+                    exactly(self.control, 8)
+                elif kind == 2:
+                    _, size = struct.unpack('>HH', exactly(self.control, 4))
+                    exactly(self.control, size)
+                else:
+                    return                                   # unknown: the stream cannot be followed
+        except (EOFError, OSError):
+            pass
 
     def scroll(self, x, y, h, v):
         fixed = lambda f: max(-0x8000, min(0x7fff, int(f / 16 * 0x8000)))
@@ -496,9 +552,61 @@ class Scrcpy:
     def close(self):
         for s in (self.video, self.control):
             try:
+                s.shutdown(socket.SHUT_RDWR)                 # wakes the device-message reader's select
+            except OSError:
+                pass
+            try:
                 s.close()
             except OSError:
                 pass
+
+
+def is_text_key(text):
+    """Whether scrcpy's INJECT_TEXT can type all of `text`: printable ASCII (the virtual key map's)."""
+    return all(' ' <= c <= '~' for c in text)
+
+
+class Typing:
+    """The viewer's text, from RDP Unicode events (UTF-16 code units, one event each), to the phone.
+    Units arriving within TEXT_SETTLE_S of each other are one piece (an IME commit arrives as a burst);
+    surrogate pairs are joined. ASCII goes as scrcpy text (in pieces of TEXT_MAX); anything else through
+    the phone's clipboard and a paste, the only way scrcpy can put it there."""
+
+    def __init__(self, deliver, settle=TEXT_SETTLE_S):
+        self.deliver, self.settle = deliver, settle
+        self.units, self.lock, self.timer = [], threading.Lock(), None
+
+    def unit(self, code):
+        with self.lock:
+            self.units.append(code & 0xFFFF)
+            if self.timer is not None:
+                self.timer.cancel()
+            self.timer = threading.Timer(self.settle, self.flush)
+            self.timer.daemon = True
+            self.timer.start()
+
+    def flush(self):
+        with self.lock:
+            units, self.units, self.timer = self.units, [], None
+        if not units:
+            return
+        text = b''.join(struct.pack('<H', u) for u in units).decode('utf-16-le', errors='replace')
+        self.deliver(text)
+
+    def cancel(self):
+        with self.lock:
+            if self.timer is not None:
+                self.timer.cancel()
+            self.units, self.timer = [], None
+
+
+def type_into(session, text):
+    """One piece of typed text into `session` (see Typing)."""
+    if is_text_key(text):
+        for at in range(0, len(text), TEXT_MAX):
+            session.text(text[at:at + TEXT_MAX])
+    else:
+        session.set_clipboard(text, paste=True)
 
 
 class AndroidHost:
@@ -512,8 +620,12 @@ class AndroidHost:
                 or not self.rsh.rsh_server_start(self.server):
             raise SystemExit('the RDP server did not start: ' + self.error())
         self.session, self.generation, self.buttons = None, 0, 0
+        self.held = {}                                       # keycode -> repeat count while held
+        self.typing = Typing(self.type_text)
+        self.watchers, self.watch_lock = set(), threading.Lock()
         log.info('Android screen on 127.0.0.1:%d', port)
         threading.Thread(target=self.report, daemon=True).start()
+        self.control = ControlServer(self)
 
     def report(self, every=10):
         """Every 10 s while frames flow: the RDP server's own numbers. ack = sent to the viewer's frame
@@ -561,6 +673,7 @@ class AndroidHost:
                 return
             log.info('viewer connected: Android %dx%d', self.session.width, self.session.height)
             threading.Thread(target=self.pump, args=(self.session, e.generation), daemon=True).start()
+            threading.Thread(target=self.session.device_messages, args=(self.clipboard_changed,), daemon=True).start()
         elif e.kind == 2:
             if e.generation == self.generation:
                 log.info('viewer gone')
@@ -571,13 +684,59 @@ class AndroidHost:
             elif e.kind == 3:
                 self.keyboard(e.flags, e.code)
             elif e.kind == 4 and not e.flags & KBD_RELEASE:
-                self.session.text(chr(e.code))
+                self.typing.unit(e.code)
 
     def stop(self):
+        self.typing.cancel()
         if self.session:
             self.session.close()
             self.session = None
         self.buttons = 0
+        self.held = {}
+
+    def type_text(self, text):
+        session = self.session
+        if session is None:
+            return
+        try:
+            type_into(session, text)
+        except (OSError, ValueError) as e:
+            log.warning('typed text not delivered: %s', e.__class__.__name__)     # never the text
+
+    # ---- the gateway's control socket (docs/124 §7.3) ------------------------------------------
+    def clipboard_changed(self, text):
+        """scrcpy says the phone's clipboard changed: to every watcher (the gateway)."""
+        line = json.dumps({'event': 'clipboard', 'text': text}, ensure_ascii=False).encode() + b'\n'
+        with self.watch_lock:
+            watchers = list(self.watchers)
+        for conn in watchers:
+            try:
+                conn.sendall(line)
+            except OSError:
+                with self.watch_lock:
+                    self.watchers.discard(conn)
+
+    def command(self, request):
+        """One control request -> its answer (a dict). clipboard-set and rotate need a viewer."""
+        op = request.get('op')
+        if op not in ('clipboard-set', 'rotate'):
+            return {'ok': False, 'error': f'unknown op {op!r}'}
+        session = self.session
+        if session is None:
+            return {'ok': False, 'error': 'no viewer'}
+        try:
+            if op == 'rotate':
+                session.rotate()
+            else:
+                text = request.get('text')
+                if not isinstance(text, str):
+                    return {'ok': False, 'error': 'text must be a string'}
+                session.set_clipboard(text, paste=request.get('paste') is True)
+        except ValueError as e:
+            return {'ok': False, 'error': str(e)}
+        except OSError as e:
+            return {'ok': False, 'error': f'scrcpy: {e.__class__.__name__}'}
+        return {'ok': True}
 
     def pump(self, s, generation):
         config, awaiting_keyframe, frames = b'', False, 0
@@ -657,7 +816,75 @@ class AndroidHost:
         if keycode in META:
             s = self.session
             s.meta = s.meta & ~META[keycode] if release else s.meta | META[keycode]
-        self.session.key(1 if release else 0, keycode)
+        if release:
+            self.held.pop(keycode, None)
+            repeat = 0
+        else:
+            # A key held on the computer arrives as more presses: Android tells a long press by the count.
+            repeat = self.held[keycode] = self.held[keycode] + 1 if keycode in self.held else 0
+        self.session.key(1 if release else 0, keycode, repeat)
+
+
+class ControlServer:
+    """$XDG_RUNTIME_DIR/rungic-android-host.sock: one JSON object a line. Only this uid (SO_PEERCRED)."""
+
+    def __init__(self, host, path=None):
+        self.host = host
+        self.path = Path(path) if path else Path(os.environ.get('XDG_RUNTIME_DIR', '/tmp')) / CONTROL
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old = os.umask(0o077)
+        try:
+            self.server.bind(str(self.path))
+        finally:
+            os.umask(old)
+        os.chmod(self.path, 0o600)
+        self.server.listen(8)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+
+    def serve(self, conn):
+        _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid():
+            conn.close()
+            return
+        watching = False
+        try:
+            for line in conn.makefile('rb'):
+                try:
+                    request = json.loads(line)
+                    if not isinstance(request, dict):
+                        raise ValueError
+                except ValueError:
+                    conn.sendall(b'{"ok":false,"error":"not a JSON object"}\n')
+                    continue
+                if request.get('op') == 'watch':
+                    conn.sendall(b'{"ok":true}\n')
+                    with self.host.watch_lock:
+                        self.host.watchers.add(conn)
+                    watching = True
+                    continue
+                conn.sendall(json.dumps(self.host.command(request)).encode() + b'\n')
+        except OSError:
+            pass
+        finally:
+            if watching:
+                with self.host.watch_lock:
+                    self.host.watchers.discard(conn)
+            conn.close()
+
+    def close(self):
+        self.server.close()
 
 
 def main():
