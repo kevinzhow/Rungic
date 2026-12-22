@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What revealFile may hand to a viewer app (AndroidScreenNative): files the remote desktop
+     brought from the phone, which path_provider places in the app's own directories (its
+     downloads directory is the app-specific external one). Read-only, per file, by a temporary grant. -->
+<paths>
+    <external-files-path name="external" path="." />
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+</paths>

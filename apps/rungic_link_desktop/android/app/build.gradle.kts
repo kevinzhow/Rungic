@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.rungic.rungic_link_desktop"
+    namespace = "com.rungic.link"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -15,25 +15,27 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.rungic.rungic_link_desktop"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        applicationId = "com.rungic.link"
+        // RemoteSurface's floor (its android/app/build.gradle.kts at ef31d89): WinPR in
+        // librdpbridge.so needs API 29.
+        minSdk = 29
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    // The remote desktop's native libraries (librdpbridge.so and what it needs) come from
+    // RemoteSurface's native/build-android.sh, staged into src/main/jniLibs/<abi>/ by
+    // tool/build-android.sh (gitignored). Packaged as RemoteSurface's app packages them: the
+    // default jniLibs source set and AGP's default packaging, no extra settings.
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // Signed with the debug key for now (no release key for Rungic Link yet): installable
+            // for testing, not for a store. Replace with a real signing config before publishing.
             signingConfig = signingConfigs.getByName("debug")
+            // R8 must keep what librdpbridge.so reaches by JNI name (RemoteSurface's rules).
+            proguardFiles("proguard-rules.pro")
         }
     }
 }
@@ -42,6 +44,12 @@ kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
+}
+
+dependencies {
+    // FileProvider for revealFile (androidx.core is already in the app through Flutter's embedding).
+    implementation("androidx.core:core:1.13.1")
+    testImplementation("junit:junit:4.13.2")
 }
 
 flutter {

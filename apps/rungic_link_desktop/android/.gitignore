@@ -12,3 +12,7 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+
+# The remote desktop's native libraries, staged by tool/build-android.sh from RemoteSurface's
+# native/build-android.sh output (RUNGIC_RDP_NATIVE); never committed.
+/app/src/main/jniLibs/
