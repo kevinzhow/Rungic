@@ -916,7 +916,7 @@ features:
         docs: [docs/107-android-sms.md]
     code:
       - android/app/src/com/rungic/plasma/SmsCallbacks.java
-      - android/app/src/com/rungic/plasma/SmsProvider.java
+      - android/app/src/com/rungic/plasma/SystemProvider.java
       - tools/tests/android_device/
       - android/app/src/com/rungic/plasma/AndroidSmsBridge.java
       - android/app/src/com/rungic/plasma/SmsState.java

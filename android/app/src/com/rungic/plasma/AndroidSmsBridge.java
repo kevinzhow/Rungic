@@ -111,7 +111,7 @@ final class AndroidSmsBridge {
         if(!from.isEmpty())SmsState.number(from);
         JSONArray messages=new JSONArray();
         SmsState.Scan scan=new SmsState.Scan(limit);
-        try(SmsProvider provider=new SmsProvider(context);Cursor c=provider.query(uri,
+        try(SystemProvider provider=new SystemProvider(context,"sms");Cursor c=provider.query(uri,
                 new String[]{Telephony.Sms._ID,Telephony.Sms.ADDRESS,Telephony.Sms.BODY,Telephony.Sms.DATE,Telephony.Sms.TYPE,Telephony.Sms.READ,
                         Telephony.Sms.SUBSCRIPTION_ID},
                 where.length()==0?null:where.toString(),args.toArray(new String[0]),Telephony.Sms.DATE+" DESC")) {

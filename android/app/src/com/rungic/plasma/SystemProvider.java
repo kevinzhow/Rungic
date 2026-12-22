@@ -9,22 +9,26 @@ import android.net.Uri;
 import android.os.Binder;
 import android.os.IBinder;
 
-/** app_process has no AMS application record: acquire only the SMS provider via the framework's
- * external-provider API, with a bounded token lifetime. No Binder transaction numbers or writes. */
-final class SmsProvider implements AutoCloseable {
+/** One of Android's own content providers (the SMS provider, the contacts provider) for the device
+ * backend. app_process has no AMS application record: acquire only that provider via the
+ * framework's external-provider API, with a bounded token lifetime. No Binder transaction numbers
+ * or writes. */
+final class SystemProvider implements AutoCloseable {
     private final ContentResolver resolver;
+    private final String authority;
     private ContentProviderClient client;
     private Object manager;
     private IBinder token;
-    SmsProvider(Context context) throws Exception {
+    SystemProvider(Context context,String authority) throws Exception {
         resolver=context.getContentResolver();
+        this.authority=authority;
         if(android.os.Process.myUid()!=0)return;
         manager=Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
         token=new Binder();
         try {
             Object holder=manager.getClass().getMethod("getContentProviderExternal",String.class,int.class,IBinder.class,String.class)
-                    .invoke(manager,"sms",0,token,"rungic-device-sms");
-            if(holder==null)throw new IllegalStateException("SMS provider unavailable");
+                    .invoke(manager,authority,0,token,"rungic-device-"+authority);
+            if(holder==null)throw new IllegalStateException("Provider "+authority+" unavailable");
             Object provider=holder.getClass().getField("provider").get(holder);
             Class<?> type=Class.forName("android.content.IContentProvider");
             client=ContentProviderClient.class.getConstructor(ContentResolver.class,type,boolean.class)
@@ -40,7 +44,7 @@ final class SmsProvider implements AutoCloseable {
             if(token!=null) {
                 IBinder acquired=token;token=null;
                 manager.getClass().getMethod("removeContentProviderExternal",String.class,IBinder.class)
-                        .invoke(manager,"sms",acquired);
+                        .invoke(manager,authority,acquired);
             }
         }
     }
