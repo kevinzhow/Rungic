@@ -1202,6 +1202,43 @@ features:
       - apps/rungic_link_desktop/
     docs: [docs/123-rungic-link.md]
 
+  - id: desktop.rungic-link-ios-client
+    title: iPhone 上的 Rungic Link（第一阶段：应用在前台时）
+    scenario: desktop.companion
+    status: experimental
+    platform: linux
+    interfaces: []
+    summary: 同一个 Flutter 应用的 iOS 运行器：和 Rungic 手机配对后在 iPhone 上看和发短信、接打电话（来电与通话界面交给 CallKit，通话声音转到 iPhone），应用活着时弹通知。钥匙串、通知和通话音频的 Swift 与 Mac 共用（packages/rungic_link_native），通道名和参数不变。只管应用在前台时；后台来电和短信靠推送，是第二阶段（docs/125，未实现）。
+    experience:
+      - id: E1
+        text: iPhone 上没有菜单栏小窗、窗口模式、拖放、按键捕获和“在 Finder 中显示”，应用直接打开到各页，按窗口宽度排；称这台设备为“这台设备”；配对时报 platform ios 和系统给的设备名。
+      - id: E2
+        text: 来电不发通知，报给 CallKit（系统的来电界面）；CallKit 上的接听、按键、挂断经和 Mac 通知按钮相同的 notificationAction 到手机（call.answer、call.dtmf、call.hangup）；在手机上已经结束的通话从 CallKit 消失，在手机上接了而声音不在这里的以“在别处接听”结束；被拒绝或已结束的通话不再报一遍。静音和保持在 CallKit 里拒绝（网关没有静音）。
+        device: CallKit 的来电界面和按钮只能在真机上看：iOS 模拟器没有来电界面应用，callservicesd 在约 0.2 秒后以 disconnect reason 55 结束每通 CallKit 通话（docs/123“电脑端：iPhone”）；离线测试覆盖 Flutter 一侧的报告和按钮。
+      - id: E3
+        text: 通话声音转到 iPhone 时，音频会话为 playAndRecord / voiceChat（系统回声消除，允许蓝牙免提），由 CallKit 激活（最多等 3 秒）；没有可用的输入（权限拒绝、输入格式无效）时上行发静音并说明原因，下行照常播放，不崩溃。身份私钥在钥匙串，仅本机、开机解锁过一次后可读（AfterFirstUnlockThisDeviceOnly）。
+        device: AVAudioSession、CallKit 激活的会话、真实麦克风与语音处理只在真机上有；模拟器上只验证了下行播放和输入无效时的静音上行（docs/123“电脑端：iPhone”）。
+        gap: 这几条都在 Swift 原生层（packages/rungic_link_native、ios/Runner），仓库里没有能在 Linux 上跑的 Swift 测试；iOS 的 RunnerTests 还是模板。
+      - id: E4
+        text: 应用到后台后不假装还连着：连接随系统挂起断开，回到前台再连。后台来电与短信的推送（网关 → dmit-gia 上的推送中继 → APNs，VoIP 推送经 PushKit 报给 CallKit，短信提醒不带正文）只有设计，见 docs/125。
+        device: 挂起与重连的时机由 iOS 决定，只能在真机上看。
+        gap: iPhone 没有为此写代码：断开后沿用 PhoneLink 的重连（desktop.rungic-link-mac/E3 的测试）；推送是第二阶段。
+      - id: E5
+        text: 手机的桌面和 Android 画面要 RemoteSurfaceKit 的 RDP 引擎，它没有 iOS 版本；在 iPhone 上打开时页面说“远程桌面引擎没有打包进这个应用”，不崩溃。
+        gap: 页面文字只在模拟器集成测试里看过（docs/123“电脑端：iPhone”）；离线测试里 RDP 控制器由测试替身提供，走不到“没有引擎”这条路。
+    pitfalls:
+      - text: CallKit 要求 Info.plist 的 UIBackgroundModes 含 voip，否则 callservicesd 拒绝建立 CallKit 来源（日志 hasVoIPBackgroundMode=0），请求 CXTransaction 也被拒绝。
+        docs: [docs/123-rungic-link.md]
+      - text: iOS 模拟器的音频输入是 0 Hz：AVAudioEngine 打开语音处理或装采集点会抛 ObjC 异常让应用崩溃；装之前先看 inputNode 的 inputFormat 是否有效。
+        docs: [docs/123-rungic-link.md]
+      - text: 模拟器通知权限的系统提示框 simctl 授不了，Flutter 集成测试也点不到，截图里会一直挡着中间。
+        docs: [docs/123-rungic-link.md]
+    code:
+      - apps/rungic_link_desktop/ios/
+      - apps/rungic_link_desktop/packages/rungic_link_native/
+      - apps/rungic_link_desktop/test/capabilities_test.dart
+    docs: [docs/123-rungic-link.md, docs/125-rungic-link-push.md]
+
   # ---------------------------------------------------------------- desktop.manage
   - id: desktop.power
     title: 亮屏、息屏与电池

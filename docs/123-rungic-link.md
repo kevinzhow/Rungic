@@ -506,3 +506,49 @@ Kevin：“我们的界面要响应式”。界面按**窗口宽度**分三档�
 替身是 `test/fixtures/demo_gateway.py`：真的网关代码加一部假手机（短信、两张卡、来电、通话声音下行 440 Hz 并统计上行字节），控制口可发 `sms`、`ring`、`end`、`status`；远程桌面接到本机的 Weston 14 RDP。看过：启动、窄屏布局、按地址配对（两端 6 位数字一致）、短信列表 / 会话 / 返回、发短信、通知里回复、复制验证码（系统剪贴板预览是那串数字）、打开会话后未读数减少、新短信通知、拨号、去电和来电的通话声音双向有字节（24 kHz × 2 字节 = 每秒约 48 KB）、麦克风权限在用时才问、扬声器切换、来电通知接听 / 拒接、息屏时来电亮屏显示电话页、远程桌面的引擎加载、经 `rl-rdp/1` 连上并建出视频 Surface。
 
 没有验证（要真手机或别的服务端）：Android 屏（要手机上的 scrcpy）；回声消除和降噪的实际效果（模拟器麦克风全是零，开关自动关掉）；局域网 NSD 发现（替身不广播）；有锁屏密码时的来电界面；arm64 包在真手机上；短信、电话对真实网关在 Android 客户端上。
+
+## 电脑端：iPhone（第一阶段，2026-12-22）
+
+同一个 Flutter 应用（`apps/rungic_link_desktop/`）加 iOS 运行器，页面和 Mac、Android 共用、按窗口宽度排（宽度类见 `lib/src/ui/shell.dart`）。**第一阶段只管应用在前台时**：配对、短信、电话（来电与通话界面交给 CallKit，声音转到 iPhone）、应用活着时的通知。应用到后台后不假装还连着：连接随系统挂起断开，回到前台再连；后台来电和短信靠推送，是第二阶段，设计见 [125](125-rungic-link-push.md)。只在模拟器上跑过，**没在真机上试过**。
+
+### 代码位置
+
+- `packages/rungic_link_native/`：Mac 和 iPhone 共用的 Swift（Flutter 插件，`sharedDarwinSource`，Swift Package Manager）。`RungicLinkCore` 接 `rungic_link/native` 上两边相同的方法（`keychainRead/Write`、`notify/unnotify`、`audio*`、`micInfo`、`micRequestAccess`）和 `rungic_link/microphone` 事件通道；`Keychain`、`LinkNotifications`（UNUserNotificationCenter，短信可回复，来电可接听挂断）、`CallAudioEngine`（原 `macos/Runner/CallAudioEngine.swift` 搬来，CoreAudio 的设备绑定只在 macOS）、`AudioInputs`（只 macOS）、`AudioRoute`（只 iOS：AVAudioSession）。两个运行器各留自己的处理器，先问 `RungicLinkCore.handle`，再处理本平台的方法；通道名和参数与以前一样，Dart 不用分平台。
+- `ios/Runner/RungicLinkNative.swift`：iPhone 的通道处理。菜单栏、窗口、拖放、按键捕获、在 Finder 中显示没有对应，回空（和 Android 一样）；`deviceName` 回 `UIDevice.current.name`（iOS 16 起没有专门授权时是机型名“iPhone”）。
+- `ios/Runner/CallKitCalls.swift`：CallKit。
+- Dart：`LinkCapabilities.ios`（`lib/src/platform/capabilities.dart`：没有菜单栏、拖放、按键捕获、文件管理器，触屏优先，`systemCallUi`）；`CallCenter(systemCallUi: true)` 时响铃的来电不发通知，改用 `NativeBridge.reportCalls`（方法 `calls`）报给 CallKit。
+
+### 电话：CallKit
+
+- Flutter 每次通话变化都发 `calls`：`{calls: [{id, number, state, incoming, here}]}`，只含未结束的通话，`here` 是声音在这台设备上（或已要求接管）的通话。
+- 原生一侧按这份清单对 CallKit：新的响铃来电 `reportNewIncomingCall`；本机发起或接管声音的去电走 `CXStartCallAction`，接通时 `reportOutgoingCall(connectedAt:)`；手机上已经没有的通话以 `remoteEnded` 结束，在手机上接了、声音不在这里的以 `answeredElsewhere` 结束（接听后 5 秒内不算）。
+- CallKit 上的按钮回到 Flutter 时和 Mac 通知的按钮同一个方法：`notificationAction`，`action` 为 `answer`、`hangup` 或 `dtmf`（键在 `text`），`info.call` 是通话 id；Flutter 照旧调 `call.answer`、`call.hangup`、`call.dtmf`。静音和保持在 CallKit 里拒绝（网关没有静音，见上文“电话”）。被拒绝或已结束的通话不再报给 CallKit，以免系统结束后又报一遍、再挂一遍。
+- 声音：CallKit 管音频会话的激活。接管声音时引擎先等 `didActivate`（最多 3 秒，超时自己 `setActive`），没有 CallKit 通话时（麦克风测试）自己激活。会话类别 `playAndRecord`，模式 `voiceChat`（系统的回声消除），允许蓝牙免提。
+
+### 权限与配置（`ios/Runner/Info.plist`）
+
+- `NSLocalNetworkUsageDescription` 与 `NSBonjourServices: _rungic-link._tcp`：局域网里找手机（§2）。
+- `NSMicrophoneUsageDescription`：通话声音转到 iPhone 时用麦克风。
+- `UIBackgroundModes: audio, voip`：CallKit 要求 `voip`（没有它 callservicesd 拒绝建立 CallKit 来源，模拟器日志 `hasVoIPBackgroundMode=0`）；`audio` 是为了通话中切到后台时声音不断（没在真机上验证）。两者都只在 Info.plist，不用在开发者后台开能力。
+- 钥匙串：服务 `com.rungic.link`，在 iOS 上加 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`（开机解锁过一次后可读，不进备份、不迁到别的设备）。
+- Bundle id `com.kevinzhow.rungiclink`，团队 ZF6B5F34CY，自动签名。第一阶段不需要推送能力。
+
+### 远程桌面与 Android 画面
+
+RemoteSurfaceKit 的 RDP 引擎（librdpbridge 与纹理插件）没有 iOS 版本，iPhone 上打开手机的桌面时页面说“远程桌面引擎没有打包进这个应用”（模拟器上看到）。Android 画面（[124](124-android-screen.md)）走同一个引擎，同样打不开（没在模拟器上点过）。
+
+### 模拟器上看到的限制（iOS 27.3 模拟器，Xcode 27）
+
+- 模拟器没有来电界面应用：CallKit 接受了来电，约 0.2 秒后 callservicesd 以 `disconnect reason: 55` 结束它（日志里打不开 `facetime://?launchForIncomingCall=1`，找不到 `com.apple.facetime`），去电同样。CallKit 的界面和按钮只能在真机上看。
+- 模拟器的输入是 0 Hz：`AVAudioEngine` 的输入格式无效，打开语音处理或装采集点都会抛 ObjC 异常让应用崩溃。现在先检查输入格式，无效时按“没有麦克风”处理（上行发静音，`reason: noDevice`），下行照常播放。
+- 通知权限的系统提示框 simctl 授不了、Flutter 点不到，模拟器截图里一直在。
+
+### 检查
+
+`test/capabilities_test.dart`（iPhone 的能力；来电走 CallKit 不发通知，CallKit 的接听、按键、挂断到手机；Mac 上照旧是通知）。模拟器上的整段（真网关 + 契约替身，配对、短信、来电报给 CallKit、经 `rl-audio/1` 的声音、远程桌面页）是不提交的集成测试，证据在 Mac mini `/Volumes/Data/tmp/Alice/rl-ios/evidence/run12/`。
+
+### 实机验收（未做）
+
+- CallKit 的来电界面、锁屏上接听、按键、挂断；CallKit 激活的音频会话里真实麦克风的采集和语音处理，对方听得到、没有回声。
+- 局域网发现（本地网络权限提示后找到 G100）；通知的回复、接听、挂断。
+- 应用切到后台、锁屏时连接断开，回到前台后重连。
