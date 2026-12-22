@@ -8,8 +8,9 @@ import '../protocol/phone_link.dart';
 import '../protocol/wire.dart';
 import 'sms_text.dart';
 
-/// SMS on this computer (docs/123 §5.2): the conversations, one conversation's messages, who each
-/// conversation is with, sending, and a notification for each new message (with 回复 in it).
+/// SMS on this computer (docs/123 §5.2): the conversations, one conversation's messages (marked read
+/// on the phone when opened), who each conversation is with, sending, and a notification for each new
+/// message (with 回复 in it).
 class SmsCenter extends ChangeNotifier {
   SmsCenter(this.link, this.native) {
     _events = link.events.listen(_event);
@@ -26,6 +27,8 @@ class SmsCenter extends ChangeNotifier {
   List<SmsThread> threads = const [];
   final conversations = <String, List<SmsMessage>>{};
 
+  /// Why the phone did not mark a conversation's texts read, by address (they stay unread here too).
+  final readProblems = <String, LinkError>{};
   LinkError? error;
   bool loading = false;
 
@@ -56,10 +59,34 @@ class SmsCenter extends ChangeNotifier {
         ..sort((a, b) => a.date.compareTo(b.date));
       conversations[address] = messages;
       error = null;
+      // Not awaited: a reply sent from here (send) does not wait for it.
+      unawaited(_markRead(address, messages));
     } on LinkError catch (e) {
       error = e;
     }
     notifyListeners();
+  }
+
+  /// The person opened [address]: the received texts it shows that are unread become read on the phone
+  /// (§5.2 sms.read), then here. When the phone does not write them they stay unread here as well, and
+  /// [readProblems] says why.
+  Future<void> _markRead(String address, List<SmsMessage> shown) async {
+    final ids = [for (final m in shown) if (m.incoming && !m.read) m.id];
+    if (ids.isEmpty) return;
+    try {
+      await link.request('sms.read', {'ids': ids});
+    } on LinkError catch (e) {
+      readProblems[address] = e;
+      notifyListeners();
+      return;
+    }
+    readProblems.remove(address);
+    threads = [
+      for (final t in threads)
+        t.address == address ? SmsThread(address: t.address, last: t.last, count: t.count, contact: t.contact) : t,
+    ];
+    notifyListeners();
+    unawaited(refresh());
   }
 
   /// Who [address] is, as the list, the conversation's header, the menu-bar panel and the
@@ -131,6 +158,7 @@ class SmsCenter extends ChangeNotifier {
       case LinkStatus.unpaired:            // the phone was removed: its messages go with it
         threads = const [];
         conversations.clear();
+        readProblems.clear();
         error = null;
         notifyListeners();
       case LinkStatus.connecting || LinkStatus.offline:

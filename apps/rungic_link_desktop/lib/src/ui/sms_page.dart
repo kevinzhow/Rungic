@@ -206,6 +206,14 @@ class _SmsPageState extends State<SmsPage> {
         else if (_sender(address!) case final sender)
           // 华为, and under it the number it came from.
           RPageHeader(title: sender.title, subtitle: sender.named ? sender.number : null),
+        if (_composing ? null : s.sms.readProblems[address] case final problem?)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(RungicTokens.gutter, 0, RungicTokens.gutter, RungicTokens.spaceS),
+            child: RNote(switch (problem.code) {
+              'unavailable' => '手机上的 Rungic 要更新后，才能把这里的短信标为已读',
+              _ => '没能在手机上标为已读：${problem.message.isEmpty ? problem : problem.message}',
+            }),
+          ),
         Container(height: RungicTokens.hairline, color: t.colors.line),
         Expanded(
           child: _composing

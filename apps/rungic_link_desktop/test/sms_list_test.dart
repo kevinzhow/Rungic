@@ -11,6 +11,7 @@ import 'package:rungic_link_desktop/src/protocol/models.dart';
 import 'package:rungic_link_desktop/src/protocol/wire.dart';
 import 'package:rungic_link_desktop/src/ui/app.dart';
 import 'package:rungic_link_desktop/src/ui/rungic/rungic.dart';
+import 'package:rungic_link_desktop/src/ui/shell.dart';
 import 'package:rungic_link_desktop/src/ui/sms_page.dart';
 
 import 'support/fake_services.dart';
@@ -191,6 +192,73 @@ void main() {
     await mouse.removePointer();
     await tester.pumpWidget(const SizedBox());
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  /// The main window at 短信, with the sidebar and its count.
+  Future<(Services, FakeLink, Map<String, Map<String, Object?>>)> openWindow(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final fixtures = _fixtures();
+    final services = fakeServices(device: _twoSims, fixtures: fixtures);
+    await tester.pumpWidget(RungicLinkApp(services: services, home: LinkShell(services: services, initial: Section.sms)));
+    await services.sms.refresh();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    return (services, services.link as FakeLink, fixtures);
+  }
+
+  Finder sidebarCount(String count) => find.descendant(of: find.widgetWithText(RNavItem, '短信'), matching: find.text(count));
+
+  Future<void> openHuawei(WidgetTester tester) async {
+    await tester.tap(find.text('华为'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  // covers: desktop.rungic-link-mac/E9
+  testWidgets('opening a conversation marks its unread texts read on the phone: the dot and the count go', (tester) async {
+    final (services, link, fixtures) = await openWindow(tester);
+    link.answer = (op, params) {
+      if (op != 'sms.read') return null;
+      // The phone writes the flags: from now on it lists them read.
+      final threads = fixtures['sms.threads']!['threads']! as List;
+      fixtures['sms.threads'] = {'threads': [for (final t in threads) {...t as Map<String, Object?>, 'unread': 0}]};
+      return {'read': (params['ids']! as List).length};
+    };
+    expect(_hasDot(_row('华为')), isTrue);
+    expect(sidebarCount('1'), findsOneWidget);
+    await openHuawei(tester);
+    // Only the received ones that were unread (not the sent one, not the read one), once.
+    expect([for (final r in link.requests) if (r.$1 == 'sms.read') r.$2], [
+      {'ids': [4, 9]},
+    ]);
+    expect(_hasDot(_row('华为')), isFalse);
+    expect(sidebarCount('1'), findsNothing);
+    expect(services.sms.unread, 0);
+    expect(find.textContaining('标为已读'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  // covers: desktop.rungic-link-mac/E9
+  testWidgets('a phone that cannot mark them read: they stay unread and the conversation says why', (tester) async {
+    final (services, link, _) = await openWindow(tester);
+    link.answer = (op, params) =>
+        op == 'sms.read' ? throw const LinkError('unavailable', "the phone's Rungic app cannot mark messages read yet (update it)") : null;
+    await openHuawei(tester);
+    expect(link.requests.where((r) => r.$1 == 'sms.read'), hasLength(1));
+    expect(_hasDot(_row('华为')), isTrue);
+    expect(sidebarCount('1'), findsOneWidget);
+    expect(services.sms.unread, 1);
+    expect(find.text('手机上的 Rungic 要更新后，才能把这里的短信标为已读'), findsOneWidget);
+
+    // Dropped by Android: its words.
+    link.answer = (op, params) => op == 'sms.read' ? throw const LinkError('failed', 'Android did not mark 2 messages read') : null;
+    await tester.tap(find.text('中国移动'));
+    await tester.pump();
+    await openHuawei(tester);
+    expect(find.text('没能在手机上标为已读：Android did not mark 2 messages read'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   // covers: desktop.rungic-link-mac/E9
   testWidgets('the menu-bar panel names the latest sender as the list does', (tester) async {
