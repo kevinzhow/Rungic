@@ -5,7 +5,8 @@ identity/  key.pem and cert.pem (0600, directory 0700), made once by the openssl
            never re-issued: the id is the SHA-256 of the certificate's DER, so a new certificate is a
            new phone to every paired computer.
 peers.json the paired computers (0600): id, name, platform, grants, pairedAt, lastSeen, lastPath, and
-           the certificate itself (base64 DER), which the TLS server trusts as an anchor (§3).
+           the certificate itself (base64 DER), which the TLS server trusts as an anchor (§3); an iPhone
+           that registered for push also has `push` (tokens, topic, environment, sealing key: docs/125).
 """
 import base64
 import hashlib
@@ -177,6 +178,29 @@ class PeerStore:
         peer = self.peers.get(peer_id)
         if peer:
             peer['grants'] = list(grants)
+            self.save()
+        return peer
+
+    def set_push(self, peer_id, push):
+        """An iPhone's push registration (docs/125 §5): its tokens, topic, environment and sealing key;
+        None removes it."""
+        peer = self.peers.get(peer_id)
+        if peer:
+            if push:
+                peer['push'] = dict(push, registeredAt=now_ms())
+            else:
+                peer.pop('push', None)
+            self.save()
+        return peer
+
+    def drop_push_token(self, peer_id, kind):
+        """A token Apple no longer accepts (`voipToken` or `alertToken`); the registration goes with
+        its last token."""
+        peer = self.peers.get(peer_id)
+        if peer and peer.get('push'):
+            peer['push'][kind] = None
+            if not peer['push'].get('voipToken') and not peer['push'].get('alertToken'):
+                peer.pop('push')
             self.save()
         return peer
 

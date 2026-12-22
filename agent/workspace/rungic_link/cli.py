@@ -140,7 +140,8 @@ def peers(paths):
     found = control.request('peers')['peers'] if control else PeerStore(paths.peers).all()
     for p in found:
         print(f'{p["id"][:16]}  {p["name"]}  {p["platform"]}  {",".join(p["grants"])}  '
-              f'配对 {when(p["pairedAt"])}  最近 {when(p.get("lastSeen"))} {p.get("lastPath") or ""}')
+              f'配对 {when(p["pairedAt"])}  最近 {when(p.get("lastSeen"))} {p.get("lastPath") or ""}'
+              + ('  推送' if p.get('push') else ''))
     if not found:
         print('没有已配对的电脑')
     return 0

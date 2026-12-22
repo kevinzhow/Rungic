@@ -16,8 +16,11 @@ grants are read again for every request, so a change applies at once.
 A local control socket ($XDG_RUNTIME_DIR/rungic-link.sock, 0600, the same user only) serves the
 `rungic-link` command: pairing mode with its Confirmer, the peer list, forgetting a computer.
 
+An iPhone that registered for push is pushed to through the relay while it is away (push.py,
+docs/125): the call and SMS sources then run with no computer connected.
+
 Logs carry operations and computer names, never message text, numbers' content beyond actions.log,
-call audio or the RDP password; actions.log (§8) records sms.send and call.dial with time, computer and
+call audio, the RDP password or push tokens and keys; actions.log (§8) records sms.send and call.dial with time, computer and
 number, and pairing, forgetting and remote-desktop sessions.
 """
 import asyncio
@@ -39,6 +42,7 @@ from .backends import (ANDROID_HOST, FILE_MAX, NO_VIEW, UNLOCK_KEYS, AndroidBack
 from .discovery import Advertiser
 from .events import CallPoller, DevicePoller, ScreenWatcher, SmsPoller
 from .identity import PeerStore, Paths, cert_id, ensure_identity, private_dir
+from .push import Pusher, check_registration, relay_settings
 from .protocol import (ALPN_AUDIO, ALPN_CTL, ALPN_FILE, ALPN_PAIR, ALPN_RDP, ALPNS, AUDIO_FORMAT, GRANTS, MAX_LINE, PORT,
                        STREAM_GRANT, FramingError, LinkError, check_request, encode, error, error_line,
                        grant_for, ok, read_frame)
@@ -92,7 +96,7 @@ class Writer:
 class Gateway:
     def __init__(self, paths=None, backends=None, *, name=None, host=None, port=PORT, rdp=RDP_TARGET,
                  android_rdp=ANDROID_HOST, sources=None, pair_timeout=pairing.TIMEOUT_S, ping_after=30.0, dead_after=90.0,
-                 handshake_timeout=15.0, control=True, advertiser=None):
+                 handshake_timeout=15.0, control=True, advertiser=None, push=None, push_client=None):
         self.paths = paths or Paths.from_env()
         self.backends = backends or Backends()
         self.identity = ensure_identity(self.paths.identity)
@@ -114,7 +118,9 @@ class Gateway:
         self.sources = sources if sources is not None else [
             SmsPoller(self.backends.sms), CallPoller(self.backends.calls), DevicePoller(self.backends.device),
             ScreenWatcher(self.backends.desktop)]
-        self.source_tasks = []
+        self.source_tasks = {}           # source -> its task (refresh_sources)
+        self.closing = False
+        self.pusher = Pusher(self, push, client=push_client)     # docs/125; push=None: off
         self.advertiser = advertiser or Advertiser()          # NSD through the app (§2, discovery.py)
         self._context = self._trust = None
         self.server = self.control_server = None
@@ -141,10 +147,15 @@ class Gateway:
             await self.start_control()
         log.info('listening on %s:%d as %s (%s)', self.host, self.port, self.name, self.identity.id[:16])
         self.advertiser.start(self.name, self.port, self.phone_id, self.host)
+        self.refresh_sources()
 
     async def close(self):
+        self.closing = True              # connections closing below must not restart the sources
         await self.advertiser.stop()
-        for task in self.source_tasks:
+        for task in self.source_tasks.values():
+            task.cancel()
+        self.source_tasks = {}
+        for task in list(self.pusher.tasks):
             task.cancel()
         for server in (self.server, self.control_server):
             if server:
@@ -239,6 +250,9 @@ class Gateway:
         if peer:
             self.action(peer, 'forget', by=by)
             log.info('forgot %s (%s)', peer['name'], peer_id[:16])
+            if peer.get('push'):                 # the relay forgets its tokens too (docs/125 §4)
+                self.pusher.spawn(self.pusher.unregister(peer_id, peer['name']))
+                self.refresh_sources()
         for w in list(self.by_peer.pop(peer_id, ())):
             w.close()
         return peer
@@ -277,19 +291,38 @@ class Gateway:
     # ---- events ------------------------------------------------------------------------------
     def attach(self, session):
         self.sessions.add(session)
-        if len(self.sessions) == 1:
-            self.source_tasks = [asyncio.ensure_future(s.run(self.broadcast)) for s in self.sources]
+        self.refresh_sources()
 
     def detach(self, session):
         self.sessions.discard(session)
-        if not self.sessions:
-            for task in self.source_tasks:
-                task.cancel()
-            self.source_tasks = []
+        self.refresh_sources()
+
+    def refresh_sources(self):
+        """The event sources run while a computer is connected. The call and SMS ones also run while
+        an iPhone is registered for push (docs/125), so a call or a text reaches it while it is away."""
+        if self.closing:
+            wanted = []
+        elif self.sessions:
+            wanted = list(self.sources)
+        elif self.pusher.wanted():
+            wanted = [s for s in self.sources if isinstance(s, (SmsPoller, CallPoller))]
+        else:
+            wanted = []
+        for source in list(self.source_tasks):
+            if source not in wanted:
+                self.source_tasks.pop(source).cancel()
+        for source in wanted:
+            if source not in self.source_tasks:
+                self.source_tasks[source] = asyncio.ensure_future(source.run(self.broadcast))
+
+    def reachable(self, peer_id):
+        """A live control connection of this computer that is not away (an iPhone in the background)."""
+        return any(s.peer_id == peer_id and not s.away for s in self.sessions)
 
     def broadcast(self, event):
         for session in list(self.sessions):
             session.push(event)
+        self.pusher.offer(event)
 
     def push_to(self, peer_id, event):
         """An event for one computer's control connections only (the Android viewer's clipboard)."""
@@ -531,7 +564,7 @@ class Gateway:
                                        pairing=self.confirmer is not None, connected=len(self.sessions),
                                        audio=[a.snapshot() for a in self.audio]))
                     elif op == 'peers':
-                        await write(ok(request_id, peers=[{k: v for k, v in p.items() if k != 'cert'} for p in self.store.all()]))
+                        await write(ok(request_id, peers=[shown_peer(p) for p in self.store.all()]))
                     elif op == 'forget':
                         found = self.store.find(str(frame.get('peer') or ''))
                         if not found:
@@ -564,6 +597,16 @@ class Gateway:
                     self.confirmer = None
                 confirmer.close()
             write.close()
+
+
+def shown_peer(peer):
+    """A peers.json entry for the local command: not the certificate, and of a push registration only
+    which kinds it has (never the tokens or the sealing key)."""
+    shown = {k: v for k, v in peer.items() if k not in ('cert', 'push')}
+    if peer.get('push'):
+        shown['push'] = {'voip': bool(peer['push'].get('voipToken')), 'alert': bool(peer['push'].get('alertToken')),
+                         'environment': peer['push'].get('environment')}
+    return shown
 
 
 def release(holder):
@@ -721,6 +764,7 @@ class CtlSession:
     def __init__(self, gateway, peer_id, reader, write):
         self.gateway, self.peer_id, self.reader, self.write = gateway, peer_id, reader, write
         self.received = time.monotonic()
+        self.away = False                # an iPhone in the background: pushed to although connected
         self.tasks = set()
         self.handlers = {
             'device.status': self.device_status,
@@ -733,6 +777,8 @@ class CtlSession:
             'android.rotate': self.android_rotate, 'android.clipboard.set': self.android_clipboard_set,
             'android.files.list': self.android_files_list,
             'peer.forget': self.peer_forget,
+            'push.register': self.push_register, 'push.unregister': self.push_unregister,
+            'push.away': self.push_away,
         }
 
     @property
@@ -982,6 +1028,36 @@ class CtlSession:
     async def peer_forget(self, frame, peer):
         return {}                          # respond() forgets once the answer is out
 
+    # ---- push (docs/125) ----------------------------------------------------------------------
+    async def push_register(self, frame, peer):
+        """An iPhone's tokens and sealing key, kept in peers.json and told to the relay. Sent on every
+        connection (tokens change); `relay` says whether the relay took them."""
+        if not {'calls', 'sms'} & set(peer['grants']):
+            raise LinkError('not_granted', 'push needs the calls or sms grant')
+        try:
+            push = check_registration(frame)
+        except ValueError as e:
+            raise LinkError('invalid', str(e)) from None
+        self.away = frame.get('away') is True
+        peer = self.gateway.store.set_push(self.peer_id, push)
+        self.gateway.refresh_sources()
+        return {'relay': await self.gateway.pusher.register(peer)}
+
+    async def push_unregister(self, frame, peer):
+        if peer.get('push'):
+            self.gateway.store.set_push(self.peer_id, None)
+            self.gateway.refresh_sources()
+            await self.gateway.pusher.unregister(self.peer_id, peer['name'])
+        return {}
+
+    async def push_away(self, frame, peer):
+        """The iPhone went to the background (true) or came back (false): while away it is pushed to."""
+        away = frame.get('away')
+        if not isinstance(away, bool):
+            raise LinkError('invalid', 'away must be true or false')
+        self.away = away
+        return {}
+
 
 def settings(paths):
     try:
@@ -1009,6 +1085,7 @@ def from_settings(paths, name=None, host=None, port=None, **kwargs):
     port = port if port is not None else config_port(config)
     if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
         raise ValueError('port must be an integer from 0 to 65535')
+    kwargs.setdefault('push', relay_settings(config.get('push')))
     return Gateway(paths, name=name or config.get('name'), host=host or config.get('listen'), port=port, **kwargs)
 
 
