@@ -2543,7 +2543,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - **E1** 配对用数字比较：两端显示同一个 6 位数字，手机和电脑都点“一致”才记住电脑，并只给勾选的能力。承诺不符、手机拒绝、120 秒超时都不配对；手机不在配对模式时拒绝；同一来源 10 分钟内失败 3 次后暂停配对 10 分钟。（单元测试）
 - **E2** 只有配对过的电脑能用控制、音频和远程桌面连接：未配对的证书在 TLS 握手时被拒，不带证书的连接收到 not_paired；每个请求和每条流都按允许的能力检查；在手机上移除一台电脑，它的所有连接立刻断开。默认只在容器自己的网络里监听。（单元测试）
 - **E3** 控制连接一行一个 JSON：连上先收到 hello（名称、端口、能力、设备状态）；坏行回 invalid 不断开，超过 1 MiB 的行断开；30 秒无数据发 ping，90 秒无数据断开。端口来自配置，默认 47390。（单元测试）
-- **E4** 在电脑上看短信会话、读某个号码的短信、发短信。发送结果与 rungic-sms 相同，不自动重试；日志和 actions.log 不记短信正文，只记时间、电脑和号码。（单元测试）
+- **E4** 在电脑上看短信会话、读某个号码的短信、发短信；短信和会话带手机通讯录里的名字，电脑把打开的会话里收到的未读短信在手机上标为已读，手机没标上就报错。发送结果与 rungic-sms 相同，不自动重试；日志和 actions.log 不记短信正文，只记时间、电脑和号码。（单元测试）
 - **E5** 在电脑上看通话、拨号、接听、挂断和按键，紧急号码被拒绝；新短信、通话状态和设备状态推送到已允许的电脑，每条只推一次。（单元测试）
 - **E6** 电脑开远程桌面时拿到 RDP 账号、密码、证书指纹和手机屏幕此刻的尺寸与缩放（读不到时不给、不猜），rl-rdp 原样转发到本机 3390；rl-audio 把一路通话的 24 kHz PCM 与 CallDaemon 双向转接。开之前手机亮屏、收起不需验证的锁屏并把 Rungic 调到前台，锁屏要 PIN 时电脑提示直接在键盘上输 PIN，逐键转给手机锁屏（不存、不记日志），解开后直接进桌面；其他原因到不了前台时说明原因而不给冻住的画面；再结束 KWin 里残留的触摸点，不点到任何东西，电脑的点击不会被残留的触摸挡住；连接期间手机屏幕保持常亮。（单元测试、系统测试）
 - **E7** 从局域网和 SwiftWire 组网连到手机网关，真实来电时电脑在 1 秒左右收到 call.state，接管通话声音后对方听得清。（缺口：还没有电脑端应用，尚无实机验收场景；离线只测了经替身的同一条路径（E2–E6）和两条入站各自的部件（E8、E9）。；只能在手机上看：入站经安卓侧 pasta 的端口转发（E8）和 rungic-link-mesh（E9）；来电、通话音频与短信推送的时延依赖真实蜂窝网络和 CallDaemon，替身测不到。）
@@ -3232,7 +3232,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 | `clipboard` 剪贴板 | Android ClipboardDaemon 与 Wayland 剪贴板双向同步。 | `desktop-mode.clipboard`、`desktop.clipboard`、`desktop.clipboard-history` | 3 | 1 |
 | `network` 网络 | Android 提供 Wi-Fi 和网络状态。Linux 通过 NetworkManager D-Bus 接口将这些能力提供给桌面。 | `desktop.network` | 4 | 2 |
 | `bluetooth` 蓝牙 | Android 提供蓝牙能力。Linux 通过 BlueZ D-Bus 接口将这些能力提供给桌面。 | `desktop.bluetooth` | 3 | 2 |
-| `telephony` 蜂窝与通话 | 接口提供 ModemManager 使用的蜂窝网络状态，以及来电、去电和通话控制。 | `agent.cellular-call`、`desktop.cellular`、`desktop.sms`、`desktop.rungic-link` | 14 | 2 |
+| `telephony` 蜂窝与通话 | 接口提供 ModemManager 使用的蜂窝网络状态，以及来电、去电和通话控制。 | `agent.cellular-call`、`desktop.cellular`、`desktop.sms`、`desktop.rungic-link` | 15 | 2 |
 | `ocr` 文字识别 | PP-OCR 在手机 GPU 上识别文字，供目标式电脑操作使用。 | `agent.plan-two` | 2 | 1 |
 | `wifi-display` 无线投屏 | 接口通过 Android 的高通 Wi-Fi Display 栈将输出投到电视，支持扫描、连接、断开和重连。 | `desktop-mode.cast-connect`、`desktop-mode.tv-shows-linux`、`desktop-mode.cast-video-modes`、`desktop-mode.cast-install`、`desktop-mode.tv-director` | 4 | 1 |
 | `shared-storage` 共享存储 | Android 通过 MediaProvider FUSE 提供 /storage/emulated/0/Plasma。该目录挂载到容器的 /mnt/android-shared，承载用户目录和 ~/Shared。 | `desktop.screen-recording` | 3 | 1 |

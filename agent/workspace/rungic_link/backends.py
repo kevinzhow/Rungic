@@ -158,12 +158,17 @@ def message(raw):
     subscription = raw.get('subscription')
     if isinstance(subscription, int) and not isinstance(subscription, bool) and subscription >= 0:
         out['subscription'] = subscription
+    # The name the phone's contacts give the address (the bridge's PhoneLookup); none from an older APK.
+    contact = raw.get('contact')
+    if isinstance(contact, str) and contact.strip():
+        out['contact'] = contact.strip()
     return out
 
 
 def group_threads(rows, limit=50, before=None):
     """§5.2 sms.threads from the newest-first rows of one bridge list: a thread per address
-    (same_number), newest last message first; count and unread are within the rows given."""
+    (same_number), newest last message first; count and unread are within the rows given; contact
+    is that of its newest message that has one."""
     threads = []
     for raw in rows:
         m = message(raw)
@@ -177,6 +182,8 @@ def group_threads(rows, limit=50, before=None):
             thread['last'], thread['address'] = m, m['address']
         thread['count'] += 1
         thread['unread'] += m['box'] == 'inbox' and not m['read']
+        if 'contact' in m and 'contact' not in thread:          # rows are newest first
+            thread['contact'] = m['contact']
     threads.sort(key=lambda t: t['last']['date'], reverse=True)
     if before is not None:
         threads = [t for t in threads if t['last']['date'] < before]
@@ -231,6 +238,18 @@ class SmsBackend:
         if before is not None:
             rows = [m for m in rows if m['date'] < before]
         return {'messages': rows[:limit], 'truncated': len(rows) > limit or bool(result.get('truncated'))}
+
+    def read(self, ids):
+        """§5.2 sms.read: the bridge's `read` marks those received messages read on the phone. An APK
+        without it, or a write Android dropped, is an error: the computer then keeps them unread."""
+        result = self.request({'op': 'sms', 'action': 'read', 'ids': ids}, 15)
+        if 'error' in result:
+            if result['error'] == 'Unknown sms action':
+                raise LinkError('unavailable', "the phone's Rungic app cannot mark messages read yet (update it)")
+            raise bridge_error(str(result['error']))
+        if not isinstance(result.get('read'), int):
+            raise LinkError('failed', 'invalid SMS read response')
+        return {'read': result['read']}
 
     def send(self, to, text, subscription=None):
         data = {'op': 'sms', 'action': 'send', 'to': to, 'text': text}

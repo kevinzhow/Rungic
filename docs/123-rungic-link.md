@@ -88,11 +88,12 @@
 
 ### 5.2 短信（需要 `sms`）
 
-- `sms.threads {limit?=50, before?}` → `threads: [{"address","last":{消息},"count","unread"}]`，按最后一条时间倒序；`before` 为毫秒时间戳，用于翻页。
+- `sms.threads {limit?=50, before?}` → `threads: [{"address","last":{消息},"count","unread","contact"?}]`，按最后一条时间倒序；`before` 为毫秒时间戳，用于翻页。`contact` 是会话里最新一条带名字的消息的 `contact`。
 - `sms.list {address, before?, limit?=50}` → `messages: [消息]`、`truncated`。
-- **消息**：`{"id","address","text","date"(毫秒),"box":"inbox"|"sent","read","subscription"?}`，字段含义同 [107](107-android-sms.md) 的 `list`。`subscription` 是收到或发出这条的 SIM（安卓短信库的 `sub_id`，与 `sims` 和 `sms.send` 的 `subscription` 同一个编号）；安卓没记、或网关和 APK 早于它时不带。`sms.threads` 的 `last`、`sms.received`、`sms.sent` 里的消息也一样。
+- **消息**：`{"id","address","text","date"(毫秒),"box":"inbox"|"sent","read","subscription"?,"contact"?}`，字段含义同 [107](107-android-sms.md) 的 `list`。`subscription` 是收到或发出这条的 SIM（安卓短信库的 `sub_id`，与 `sims` 和 `sms.send` 的 `subscription` 同一个编号）；安卓没记、或网关和 APK 早于它时不带。`contact` 是手机通讯录给这个号码的名字（107 的 `list`，安卓 PhoneLookup，每个号码一分钟内最多查一次）；没存的号码、发件人名字、或网关和 APK 早于它时不带。`sms.threads` 的 `last`、`sms.received`、`sms.sent` 里的消息也一样。
+- `sms.read {ids}` → `{"read": n}`（2026-12-22）：把这些收到的短信在手机上标为已读（107 的 `read`），`ids` 是 `sms.list` 给的 1 到 100 个 id。电脑打开一个会话时，对其中它显示出来的未读收件调用一次。手机没写进去（旧 APK 回 `unavailable`，安卓丢掉了写入回 `failed`）就报错，电脑那边照旧算未读，不假装已读。不推送：别的电脑下次 `sms.threads` 时看到。
 - `sms.send {to, text, subscription?}` → 结果字段同 107 的 `send`（`status`、`parts`、`sentParts`、`subscription`、`submittedAt`、`delivery`）。网关**不重试**；电脑端只在用户点“发送”时调用，不提供批量发送。
-- 推送 `sms.received {message}`：新收到的短信。实现在安卓侧监听短信库变化（ContentObserver），不新增 RECEIVE_SMS，不改默认短信应用，不标已读。
+- 推送 `sms.received {message}`：新收到的短信。实现在安卓侧监听短信库变化（ContentObserver），不新增 RECEIVE_SMS，不改默认短信应用；收到时不标已读（只有 `sms.read` 标）。
 - 推送 `sms.sent {message}`：手机上（或任一电脑上）新发出的短信，便于多端同步。
 
 ### 5.3 电话（需要 `calls`）
