@@ -92,7 +92,7 @@ class _LinkShellState extends State<LinkShell> {
     final battery = link.device?.battery;
     unawaited(s.native.setStatus(
       title: online && battery != null ? '$battery%' : '',
-      tooltip: '${link.phone?.name ?? 'Rungic'} · ${statusLine(link)}',
+      tooltip: '${phoneName(link.phone?.name)} · ${statusLine(link)}',
       online: online,
     ));
   }
@@ -157,7 +157,7 @@ class PhoneHeader extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(link.phone?.name ?? 'Rungic', maxLines: 1, overflow: TextOverflow.ellipsis, style: t.text(RungicTokens.title)),
+              Text(phoneName(link.phone?.name), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.text(RungicTokens.title)),
               Row(
                 children: [
                   Container(

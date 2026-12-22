@@ -75,7 +75,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     const RSectionLabel('手机', inset: RungicTokens.spaceXs),
                     RListGroup(children: [
                       RListRow(
-                        title: phone.name,
+                        title: phoneName(phone.name),
                         subtitle: statusLine(link),
                         dot: link.status == LinkStatus.online ? RDot.positive : RDot.none,
                       ),
@@ -169,6 +169,15 @@ class _SettingsPageState extends State<SettingsPage> {
             valueMono: true,
           ),
           for (final address in phone.addresses) RListRow(title: address.host, subtitle: routeLabel(address.route)),
+        ]),
+        const RSectionLabel('这台手机', inset: RungicTokens.spaceXs),
+        RListGroup(children: [
+          RListRow(
+            title: '编号',
+            subtitle: phone.name.trim().isEmpty || phoneName(phone.name) == phone.name.trim() ? null : '手机报的名字：${phone.name.trim()}',
+            value: phone.id.substring(0, 16),
+            valueMono: true,
+          ),
         ]),
         const RSectionLabel('手动添加手机地址', inset: RungicTokens.spaceXs),
         Row(

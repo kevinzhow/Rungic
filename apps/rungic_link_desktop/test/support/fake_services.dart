@@ -31,7 +31,8 @@ void muteNativeChannels() {
 
 /// Online (or [status]) with fixtures instead of a gateway.
 class FakeLink extends PhoneLink {
-  FakeLink({required super.identity, this.fixtures = const {}, this.statusNow = LinkStatus.online, this.deviceNow, this.grantsNow})
+  FakeLink({required super.identity, this.fixtures = const {}, this.statusNow = LinkStatus.online, this.deviceNow, this.grantsNow,
+           this.nameNow = 'G100'})
       : super(store: PhoneStore(File('${Directory.systemTemp.path}/rl-ui-fake-phones.json')));
 
   /// op → its reply.
@@ -39,6 +40,9 @@ class FakeLink extends PhoneLink {
   LinkStatus statusNow;
   DeviceStatus? deviceNow;
   List<String>? grantsNow;
+
+  /// What the gateway calls itself (its hostname when nothing is configured).
+  final String nameNow;
   final _events = StreamController<Event>.broadcast();
 
   @override
@@ -47,9 +51,9 @@ class FakeLink extends PhoneLink {
   @override
   PhoneRecord? get phone => statusNow == LinkStatus.unpaired
       ? null
-      : const PhoneRecord(
+      : PhoneRecord(
           id: '7c41f09a2be8d3550a1c9e4f6b2d8a17c41f09a2be8d3550a1c9e4f6b2d8a1',
-          name: 'G100',
+          name: nameNow,
           port: 47390,
           grants: ['sms', 'calls', 'desktop', 'android'],
           addresses: [PhoneAddress('192.168.31.86', LinkRoute.lan), PhoneAddress('g100.wire.net', LinkRoute.mesh)],
@@ -128,10 +132,11 @@ Services fakeServices({
   DeviceStatus? device,
   List<String>? grants,
   RecentCalls? recents,
+  String phoneName = 'G100',
 }) {
   muteNativeChannels();
   final identity = testIdentity();
-  final link = FakeLink(identity: identity, fixtures: fixtures, statusNow: status, deviceNow: device, grantsNow: grants);
+  final link = FakeLink(identity: identity, fixtures: fixtures, statusNow: status, deviceNow: device, grantsNow: grants, nameNow: phoneName);
   final native = QuietNative();
   final recent = recents ?? RecentCalls(null);
   return Services(

@@ -154,7 +154,7 @@ class _PairPageState extends State<PairPage> {
             RListGroup(children: [
               for (final advert in adverts)
                 RListRow(
-                  title: advert.name,
+                  title: phoneName(advert.name),
                   subtitle: advert.hosts.firstOrNull ?? '',
                   leading: const RIcon('phone', size: RungicTokens.iconL),
                   accessory: RAccessory.chevron,
@@ -213,7 +213,7 @@ class _PairPageState extends State<PairPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SizedBox(height: RungicTokens.spaceL),
-        Text(pending.info.name, textAlign: TextAlign.center, style: t.text(RungicTokens.title)),
+        Text(phoneName(pending.info.name), textAlign: TextAlign.center, style: t.text(RungicTokens.title)),
         Text(pending.endpoint.host, textAlign: TextAlign.center, style: t.text(RungicTokens.label, color: t.colors.dim)),
         const SizedBox(height: RungicTokens.space3xl),
         Semantics(
