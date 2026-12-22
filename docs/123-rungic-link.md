@@ -40,6 +40,7 @@
 | `rl-ctl/1` | 请求、响应与推送 | 是 |
 | `rl-audio/1` | 一路通话音频 | 是，且允许“电话” |
 | `rl-rdp/1` | 一路远程桌面 RDP 字节流 | 是，且允许“远程桌面” |
+| `rl-file/1` | 一次文件传输：电脑上的文件放进手机（存入下载或安装 APK），或取回手机共享存储里的一个文件（§7a，docs/124 §7） | 是，且允许 `android` |
 | `rl-media/1` | 相册（第二期，本篇只占位） | 是，且允许“相册” |
 
 - 客户端证书：`rl-pair/1` 连接**不出示**客户端证书（证书放在 `pair.begin` 里）；其余连接**必须出示**。网关的 TLS 设置为“可选客户端证书”，信任锚就是已配对电脑的证书本身（自签名证书可直接作信任锚，`peers.json` 变化时重建 TLS 设置）：出示了未配对证书的连接在握手时即失败。握手后网关再核对：非 `rl-pair/1` 必须带证书、该能力已被允许；不满足时发一行错误（§5 格式，`code: not_paired` 或 `not_granted`）后关闭。12-20 已用 Python 3 `ssl` 与 openssl 生成的证书验证这一组合（已配对通过，未配对和无证书分别在握手时拒绝）。
@@ -107,6 +108,7 @@
 
 - `desktop.screens` → `screens: [{"id":"desktop","name":"我的桌面"}, ...]`。第一期只有 `desktop`；助理屏 `ws-N` 等 RemoteSurface 的按屏切换协议合并后再加入。
 - Android 自己的屏幕（能力 `android`，配对时不默认勾选）：`desktop.screens` 多一项 `android` 及其 `state`，`screens.state` 推送，`desktop.session`/`rl-rdp/1` 的 `{"screen":"android","profile"}`，`android.wake`，`rungic-link allow/deny`：见 [docs/124](124-android-screen.md)。
+- Android 屏上的输入与数据（能力 `android`，docs/124 §7）：`android.rotate`、`android.clipboard.set {text, paste?}` 与推送 `android.clipboard {text}` 只对**此刻正在看 Android 的那台电脑**（它的 `rl-rdp/1 {"screen":"android"}` 开着）有效，别的电脑回 `unavailable`；`android.files.list {path?}` 列手机共享存储的一层目录；文件的字节走 `rl-file/1`（§7a）。返回、主屏幕、最近任务、菜单、音量、电源这些键不走 rl-ctl，走 RDP 自己的按键（docs/124 §7.1）。
 - `desktop.session {screen?="desktop"}` → `{"username","password","certSha256","width","height","scalePercent"}`。网关按需执行 `rungic-remote on`（只绑 `127.0.0.1`），密码只经这条加密连接交给电脑。`certSha256` 是 RDP 服务证书指纹，电脑端交给 RemoteSurfaceKit 固定，不再询问用户。
 - `width`、`height`（像素）和 `scalePercent`（桌面缩放，300 即 3 倍）是手机屏幕此刻的尺寸与缩放，网关读得到时才给。电脑端**必须**正好按这个尺寸和缩放（RDP 的桌面尺寸与 desktop scale factor）请求画面，不得改变手机输出的尺寸或缩放：RemoteSurface Host 会把请求的尺寸和缩放直接用到手机的真实屏幕上。回复里没有这三个字段时（网关日志写明原因），任何请求都可能改动手机屏幕，电脑端不要自己猜一个尺寸。
 - 手机桌面只有在 Rungic 应用位于前台时才有画面（KWin 画进这个应用的窗口；被别的应用、锁屏或黑屏盖住时安卓不再给它出帧，docs/research/97 §5）。所以 `desktop.session` 先把桌面请到屏幕上：设备后端（root）点亮屏幕、收起不需要验证的锁屏（滑动或无）、把 Rungic 调到前台，最多等 6 秒，等到 Rungic 报告在前台。锁屏要 PIN、图案或密码时，设备后端仍点亮屏幕并调出锁屏的输入界面，网关立刻回 `unavailable`，`reason` 为 `locked`，`message` 为“手机已锁屏，直接在键盘上输 PIN”；其他原因没到前台时 `reason` 为 `background`，`message` 为“手机桌面不在前台，先在手机上打开 Rungic 再试”。电脑端不连接，也就不会给出一张冻住的画面。
@@ -131,6 +133,15 @@
 4. 电脑端在 `127.0.0.1` 上开一个临时端口接这条连接，RemoteSurfaceKit 连接该本地端口。
 
 RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
+
+## 7a. 文件（`rl-file/1`）
+
+一条连接一次传输，需要能力 `android`（docs/124 §7.4）。路径都相对手机的共享存储（`/storage/emulated/0`），不收 `..`、绝对路径，也不进 `Android/data`、`Android/obb`（Android 的 Shell 也进不去）。
+
+- **放进手机**：电脑发 `{"op":"push","name":"<文件名>","size":<字节数>,"target":"download"|"install"}`；网关回 `{"ok":true}` 后电脑正好发 `size` 个字节；网关等手机处理完再回一行结果后关闭：`download` 回 `{"ok":true,"target":"download","path":"Download/<实际文件名>"}`（重名时手机加 ` (1)` 这样的后缀，不覆盖），`install` 回 `{"ok":true,"target":"install","message":"Success"}`；失败回 §5 的错误行（`failed` 带 `pm` 的原因，例如 `INSTALL_FAILED_VERSION_DOWNGRADE`）。`install` 只收 `.apk`。字节数上限 16 GiB；少发了字节就断开，手机删掉不完整的文件。
+- **取回**：电脑发 `{"op":"pull","path":"DCIM/Camera/a.jpg"}`；网关回 `{"ok":true,"name":"a.jpg","size":<字节数>}`，随后正好 `size` 个字节，然后关闭。只取普通文件；目录、不存在回 `not_found`。
+- 列目录在控制连接上：`android.files.list {path?=""}` → `{"path","entries":[{"name","dir","size","mtime"(毫秒)}],"truncated"}`，按目录在前、名称排序，最多 2000 项。
+- `actions.log` 记 `android.push`（`target`、字节数）和 `android.pull`（字节数），不记文件名和路径。
 
 ## 8. 安全要求
 
