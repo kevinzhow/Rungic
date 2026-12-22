@@ -25,7 +25,7 @@ Future<void> main() async {
     native: native,
     discovery: discovery,
     sms: SmsCenter(link, native),
-    calls: CallCenter(link, native),
+    calls: CallCenter(link, native, statsLog: File('${support.path}/call-audio.log')),
   );
   await discovery.start();
   await link.start();

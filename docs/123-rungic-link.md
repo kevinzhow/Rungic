@@ -326,3 +326,28 @@ cd apps/rungic_link_desktop && flutter analyze && flutter test
 - 短信：收一条真实短信时弹通知，在通知里回复；新短信发出。
 - 电话：来电通知、在电脑上接听、接管声音后双方能听见且没有回声。
 - 远程桌面：G100 上 Host 1.4.3，经 rl-rdp/1 打开，手机屏幕的缩放不变（300%），证书指纹对不上时拒绝。
+
+## 通话延迟（2026-12-22）
+
+用户在通话中反映：对着 Mac 说话，对方很久才听到（他先从电脑上听到对方手机麦克风收进去的自己的声音，再听到自己上行的声音）；下行感觉正常。目标：我们自己这一段（Mac 采集 → 手机 AudioTrack 输出）≤ 约 100 ms，长时间通话不增长。
+
+### 链路与排队的地方
+
+Mac 采集（AVAudioEngine，tap）→ 主线程切成 20 ms 块 → Dart → TLS/TCP（`rl-audio/1`）→ 网关 `relay()`（asyncio，64 KiB 读）→ unix socket（独立网络模式下再经 own-network.py 的中继，两段 socket）→ CallDaemon → AudioTrack（VOICE_COMMUNICATION + 显式 TELEPHONY 输出，即 INCALL_MUSIC）→ 基带。
+
+改动前（读代码，未实测）：CallDaemon 读满 960 字节就阻塞地 `track.write`，消费速度就是实时；每一跳都只是转发，没有上限也不追赶。所以 Mac 一端的任何突发（采集一次交 100 ms、Wi-Fi 卡顿后一次到达的积压、时钟比手机快）都会停在上游的缓冲里（unix socket、网关 asyncio 缓冲（64 KiB 高水位，约 1.3 秒）、TCP 收发缓冲、Dart 的 IOSink 无上限），此后整通电话都晚这么多，再卡一次再加。两端的 TCP_NODELAY 早已设置（网关 `accept()` 的 `set_tcp_nodelay`，电脑 `connection.dart` 的 `tcpNoDelay`），不是 Nagle。
+
+下行（手机 → 电脑）结构相同：电脑的 `AVAudioPlayerNode` 排队没有上限。
+
+### 改动
+
+- **手机（CallDaemon）**：socket 随到随读，进有界队列 `JitterBuffer`，另一个线程送 AudioTrack。上游任何一跳因此都不再积压。队列的规则：一个 1 秒窗口内的最低水位（持续排队）超过 40 ms 时，丢掉最旧的超出部分；任何时刻超过 160 ms 时立刻砍回 40 ms。自己会排空的突发（采集一次交 100 ms）不丢。丢弃按整样本，计数可查。AudioTrack 的缓冲用 `setBufferSizeInFrames` 申请 40 ms（框架会按混音器需要上调，实际值见诊断）。`PERFORMANCE_MODE_LOW_LATENCY` 默认不开：它可能让 AudioPolicy 选到别的输出，要先在通话里核对路由和对方实际听到。
+- **网关**：`relay()` 记两个方向的字节数；`rungic-link status` 的 `audio` 列出每路通话音频的字节数和此刻各处排队，每 30 秒和结束时记一行日志。字段：`upTcpUnread` 指电脑发来、内核里还没读的部分；`upBuffered` 指 asyncio 待写往手机的部分；`upSocketQueued` 指写进 unix socket、对方还没取走的部分（TIOCOUTQ，含缓冲开销，是上限）。`down*` 为反方向。
+- **电脑**：下行在 `CallAudio` 里有同样的上限（`PlayoutBound`：持续排队超过 60 ms 或任何时刻超过 200 ms 时开始丢新来的声音，直到回到 60 ms）。已交给播放器的声音收不回，所以丢新来的，之后的延迟和丢最旧的一样。奇数字节跨读取保持对齐。`audioPlay` 返回播放器里还在排队的字节（按 `.dataPlayedBack` 计）。通话中每秒在应用支持目录写一行 `call-audio.log`（JSON）。
+- **采集**：Swift 记采集缓冲的帧数，以及缓冲第一个样本到达主线程时已过去多久（`captureAgeMs`）。Apple 文档写明 `installTap` 的缓冲为 100–400 ms；`defaults write … captureNode sink` 改用 `AVAudioSinkNode` 拿 I/O 周期自己的缓冲，实测前不作默认。
+
+### 怎么量
+
+- 手机：`rungic-link audio`（容器里、网关的用户）每秒一行，包括网关各路的字节数和排队，以及 CallDaemon 的 `audioDiagnostics`。`audioDiagnostics` 的字段：`readBytes` 从 socket 读到，`writtenBytes` 写进 AudioTrack，`socketQueuedBytes` socket 里还没读，`uplinkQueuedBytes`/`uplinkQueuedPeak`/`droppedBytes`/`drops` 有界队列，`trackQueuedFrames` 已写未播（`playedFrames` 之差），`trackBufferFrames`/`trackCapacityFrames`/`trackLatencyMs` AudioTrack 的缓冲和框架报的延迟，`uplinkPresentLagMs` 按 AudioTrack 时间戳算出的已写未出，`downlinkCaptureLagMs` 下行最新读到的样本采集于多久之前。
+- 同一台手机上 `gateway.upBytes − phone.writtenBytes` 就是手机这边收下、还没进 AudioTrack 的字节，不需要对时。
+- 电脑：`~/Library/Containers/<应用>/Data/Library/Application Support/<应用>/call-audio.log`。`sentBytes − 网关 upBytes` 是还在路上或电脑缓冲里的部分（两台机器的采样时刻不同，只作粗估）；`tcpUnsent`（SO_NWRITE）是电脑内核里还没确认的部分。

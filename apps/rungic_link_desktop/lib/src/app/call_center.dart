@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -11,7 +13,9 @@ import '../protocol/wire.dart';
 /// Calls on this computer (docs/123 §5.3, §6): the phone's calls, a notification while one rings,
 /// answering, hanging up, dialling, keys, and taking the call's sound onto this computer.
 class CallCenter extends ChangeNotifier {
-  CallCenter(this.link, this.native) {
+  /// [statsLog]: where a call's audio writes its latency counters, a JSON line a second (docs/123
+  /// 通话延迟); started afresh once it passes 4 MB. No sound and no numbers go into it.
+  CallCenter(this.link, this.native, {this.statsLog}) {
     _events = link.events.listen(_event);
     _actions = native.notificationActions.listen(_action);
     link.addListener(_linkChanged);
@@ -19,6 +23,7 @@ class CallCenter extends ChangeNotifier {
 
   final PhoneLink link;
   final NativeBridge native;
+  final File? statsLog;
   late final StreamSubscription<Event> _events;
   late final StreamSubscription<NotificationAction> _actions;
   LinkStatus? _seen;
@@ -84,7 +89,7 @@ class CallCenter extends ChangeNotifier {
       return;
     }
     try {
-      final started = audio = await CallAudio.start(link.openStream, native.callAudio, callId);
+      final started = audio = await CallAudio.start(link.openStream, native.callAudio, callId, onStats: _logStats());
       unawaited(started.done.whenComplete(() {
         if (identical(audio, started)) {
           audio = null;
@@ -97,6 +102,23 @@ class CallCenter extends ChangeNotifier {
       error = e is LinkError ? e : LinkError('failed', '$e');
     }
     notifyListeners();
+  }
+
+  void Function(Map<String, Object?>)? _logStats() {
+    final file = statsLog;
+    if (file == null) return null;
+    try {
+      if (file.existsSync() && file.lengthSync() > 4 << 20) file.deleteSync();
+    } on FileSystemException {
+      return null;
+    }
+    return (stats) {
+      try {
+        file.writeAsStringSync('${jsonEncode(stats)}\n', mode: FileMode.append, flush: true);
+      } on FileSystemException {
+        // the log is for measurement only; the call goes on
+      }
+    };
   }
 
   Future<void> release() async {

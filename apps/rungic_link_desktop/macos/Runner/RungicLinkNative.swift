@@ -111,8 +111,9 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
       }
       result(nil)
     case "audioPlay":
-      if let pcm = args["pcm"] as? FlutterStandardTypedData { audio.play(pcm.data) }
-      result(nil)
+      result(audio.play((args["pcm"] as? FlutterStandardTypedData)?.data ?? Data()))
+    case "audioStats":
+      result(audio.stats())
     case "audioStop":
       audio.stop()
       result(nil)

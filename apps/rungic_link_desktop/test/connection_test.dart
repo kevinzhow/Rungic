@@ -211,7 +211,10 @@ class _FailingDevice implements CallAudioDevice {
   Stream<Uint8List> start() => Stream.error(const LinkError('audio', 'no device'));
 
   @override
-  void play(Uint8List pcm) {}
+  Future<int?> play(Uint8List pcm) async => null;
+
+  @override
+  Future<Map<String, Object?>> stats() async => const {};
 
   @override
   Future<void> stop() async => stopped = true;

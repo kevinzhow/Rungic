@@ -208,7 +208,11 @@ class NativeCallAudio extends ChangeNotifier implements CallAudioDevice {
   }
 
   @override
-  void play(Uint8List pcm) => _channel.invokeMethod('audioPlay', {'pcm': pcm});
+  Future<int?> play(Uint8List pcm) => _channel.invokeMethod<int>('audioPlay', {'pcm': pcm});
+
+  @override
+  Future<Map<String, Object?>> stats() async =>
+      await _channel.invokeMapMethod<String, Object?>('audioStats') ?? const {};
 
   @override
   Future<void> stop() async {
