@@ -201,27 +201,49 @@ void main() {
   });
 
   // covers: desktop.rungic-link-mac/E8
-  testWidgets('the SIM choice names the default SIM when the phone says which it is', (tester) async {
+  testWidgets('the SIM choice: one row, a ChoiceSheet with the default SIM by name', (tester) async {
+    tester.view.physicalSize = const Size(1100, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     const accounts = [VoiceAccount(id: '1', label: '中国电信'), VoiceAccount(id: '3', label: '中国移动')];
-    await tester.pumpWidget(
-      _host(
-        SimChoice(
-          accounts: accounts,
-          sims: const [
-            Sim(subscription: 1, label: '中国电信'),
-            Sim(subscription: 3, label: '中国移动', defaultVoice: true),
-          ],
-          value: null,
-          onChanged: (_) {},
-        ),
-      ),
-    );
+    final chosen = <String?>[];
+    Widget choice(List<Sim> sims, String? value) {
+      final services = fakeServices();
+      return RungicLinkApp(
+        services: services,
+        home: Center(child: SizedBox(width: 320, child: SimChoice(accounts: accounts, sims: sims, value: value, onChanged: chosen.add))),
+      );
+    }
+
+    await tester.pumpWidget(choice(const [Sim(subscription: 1, label: '中国电信'), Sim(subscription: 3, label: '中国移动', defaultVoice: true)], null));
+    expect(find.byType(RChoiceRow), findsNothing);
+    expect(find.widgetWithText(RListRow, '用哪张卡'), findsOneWidget);
     expect(find.text('默认（中国移动）'), findsOneWidget);
-    // The gateway sends no sims yet: the phone's own setting decides, and the row says so.
-    await tester.pumpWidget(_host(SimChoice(accounts: accounts, sims: const [], value: '3', onChanged: (_) {})));
+    await tester.tap(find.text('用哪张卡'));
+    await tester.pumpAndSettle();
+    expect(find.text('用哪张卡打'), findsOneWidget);
+    expect(find.byType(RChoiceRow), findsNWidgets(3));
+    expect(tester.widget<RChoiceRow>(find.widgetWithText(RChoiceRow, '默认（中国移动）')).checked, isTrue);
+    await tester.tap(find.widgetWithText(RChoiceRow, '中国电信'));
+    await tester.pump();
+    expect(chosen, ['1']);
+    // Marked at once, closed normal + quick later (ChoiceSheet.qml).
+    expect(tester.widget<RChoiceRow>(find.widgetWithText(RChoiceRow, '中国电信')).checked, isTrue);
+    await tester.pumpAndSettle();
+    expect(find.byType(RChoiceRow), findsNothing);
+
+    // The gateway sends no sims yet: the phone's own setting decides, and the sheet says so.
+    await tester.pumpWidget(choice(const [], '3'));
+    expect(find.text('中国移动'), findsOneWidget);
+    await tester.tap(find.text('用哪张卡'));
+    await tester.pumpAndSettle();
     expect(find.text('手机的默认卡'), findsOneWidget);
     expect(find.text('按手机设置里选的卡'), findsOneWidget);
-    expect(find.text('默认卡'), findsNothing);
+    // Esc closes it without choosing.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(RChoiceRow), findsNothing);
+    expect(chosen, ['1']);
   });
 
   // covers: desktop.rungic-link-mac/E8
@@ -295,7 +317,7 @@ void main() {
     await tester.tap(find.text('高级'));
     await tester.pump();
     expect(find.text('连接端口'), findsOneWidget);
-    expect(find.text('编号'), findsOneWidget);
+    expect(find.text('编号'), findsNWidgets(2));            // the phone's and this computer's
     await tester.tap(find.text('调试'));
     await tester.pump();
     expect(find.text('麦克风测试'), findsOneWidget);

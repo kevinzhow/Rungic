@@ -12,7 +12,9 @@ String defaultSimLabel(List<Sim> sims, {required bool sms}) {
 }
 
 /// Which of the phone's SIMs to use, shown only when it has more than one: the default (null) or
-/// one of [accounts] by its name. Rows of ChoiceRow (docs/102).
+/// one of [accounts] by its name. One row with the choice as its value; tapping it opens Rungic's
+/// ChoiceSheet (the pattern of SettingsPage.qml's 主题 row), so the dialler keeps its height
+/// however many SIMs there are.
 class SimChoice extends StatelessWidget {
   const SimChoice({
     required this.accounts,
@@ -33,15 +35,24 @@ class SimChoice extends StatelessWidget {
   Widget build(BuildContext context) {
     if (accounts.length < 2) return const SizedBox.shrink();
     final known = sims.any((s) => sms ? s.defaultSms : s.defaultVoice);
+    final choices = [
+      RChoice<String?>(null, defaultSimLabel(sims, sms: sms), subtitle: known ? null : '按手机设置里选的卡'),
+      for (final account in accounts) RChoice<String?>(account.id, account.label),
+    ];
+    final current = choices.where((c) => c.value == value).firstOrNull ?? choices.first;
     return RListGroup(children: [
-      RChoiceRow(
-        title: defaultSimLabel(sims, sms: sms),
-        subtitle: known ? null : '按手机设置里选的卡',
-        checked: value == null,
-        onTap: () => onChanged(null),
+      RListRow(
+        title: '用哪张卡',
+        value: current.title,
+        accessory: RAccessory.chevron,
+        onTap: () => showRChoiceSheet<String?>(
+          context,
+          title: sms ? '用哪张卡发' : '用哪张卡打',
+          choices: choices,
+          current: current.value,
+          onChosen: onChanged,
+        ),
       ),
-      for (final account in accounts)
-        RChoiceRow(title: account.label, checked: value == account.id, onTap: () => onChanged(account.id)),
     ]);
   }
 }

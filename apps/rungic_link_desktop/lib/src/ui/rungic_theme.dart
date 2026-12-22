@@ -303,6 +303,10 @@ class RungicTokens {
   static const rowSubtitleGap = 1.0;            // ListRow.qml's spacing under the title
   static const bubblePadding = 9.0;             // UserBubble.qml: (height − text) / 2
   static const bubbleWidth = 420.0;             // Link: a message's widest (UserBubble's maxWidth is the phone's 300)
+  static const sheetHandleWidth = 36.0;         // ChoiceSheet.qml's handle
+  static const sheetHandleHeight = 4.0;
+  static const sheetHandleTop = 10.0;
+  static const sheetMaxHeight = 0.8;            // of the window (ChoiceSheet: parent.height * 0.8)
 
   /// A colour at an opacity (Theme.alpha).
   static Color alpha(Color c, double a) => c.withValues(alpha: a);

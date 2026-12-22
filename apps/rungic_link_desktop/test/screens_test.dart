@@ -128,13 +128,15 @@ void main() {
       LinkStatus status = LinkStatus.online,
       List<Map<String, Object?>> calls = const [],
       DeviceStatus? device = _online,
+      String phoneName = 'G100',
     }) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       tester.platformDispatcher.platformBrightnessTestValue = brightness;
       addTearDown(tester.view.reset);
       addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
-      final services = fakeServices(fixtures: _fixtures(calls: calls), status: status, device: device, recents: _recents(tmp));
+      final services = fakeServices(fixtures: _fixtures(calls: calls), status: status, device: device, recents: _recents(tmp),
+                                  phoneName: phoneName);
       await tester.pumpWidget(RepaintBoundary(key: _frame, child: RungicLinkApp(services: services, home: LinkShell(services: services, initial: section))));
       // The real centres load when the link comes online; this one is online from the start.
       await services.calls.refresh();
@@ -168,6 +170,12 @@ void main() {
       testWidgets('menu-bar panel', (tester) async {
         await show(tester, _panel);
         await _shot(tester, 'panel-$look');
+        await close(tester);
+      }, skip: skip);
+
+      testWidgets('menu-bar panel, the gateway named by its hex hostname', (tester) async {
+        await show(tester, _panel, device: null, phoneName: '875835dc9f84');
+        await _shot(tester, 'panel-hexname-$look');
         await close(tester);
       }, skip: skip);
 
@@ -207,6 +215,19 @@ void main() {
         }
         await settle(tester);
         await _shot(tester, 'calls-$look');
+        await close(tester);
+      }, skip: skip);
+
+      // The Mac mini on 2026-12-22 (real-1..3.png): the window's default size (1100×752 with the title
+      // bar, 1100×720 inside), two SIMs and no SIM list, the gateway named by its hex hostname.
+      testWidgets('电话 at the default window, as on the Mac mini', (tester) async {
+        await show(tester, _window, section: Section.calls, device: null, phoneName: '875835dc9f84');
+        await _shot(tester, 'calls-default-$look');
+        if (find.text('用哪张卡').evaluate().isNotEmpty) {
+          await tester.tap(find.text('用哪张卡'));
+          await settle(tester);
+          await _shot(tester, 'calls-default-sheet-$look');
+        }
         await close(tester);
       }, skip: skip);
 

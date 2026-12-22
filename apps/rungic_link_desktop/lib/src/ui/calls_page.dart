@@ -133,6 +133,7 @@ class _CallsPageState extends State<CallsPage> {
                   Expanded(child: _history(center.recents?.calls ?? const [], canDial: live.isEmpty)),
                   Container(width: RungicTokens.hairline, color: c.line),
                   SizedBox(
+                    key: const ValueKey('calls-side'),
                     width: RungicTokens.drawerWidth,
                     child: live.isEmpty
                         // 拨打 stays in view at the smallest window; the pad and the SIMs scroll.
@@ -264,7 +265,7 @@ class _CallsPageState extends State<CallsPage> {
         const SizedBox(height: RungicTokens.spaceXl),
         Center(child: RDialPad(onKey: _type)),
         if (s.calls.accounts.length > 1) ...[
-          const RSectionLabel('用哪张卡打', inset: RungicTokens.spaceXs),
+          const SizedBox(height: RungicTokens.spaceXl),
           SimChoice(
             accounts: s.calls.accounts,
             sims: s.link.device?.sims ?? const [],
