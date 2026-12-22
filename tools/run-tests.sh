@@ -31,6 +31,7 @@ if javac -encoding UTF-8 -d "$java_out" android/app/src/com/rungic/plasma/FirstB
         android/app/src/com/rungic/plasma/ControlException.java android/app/src/com/rungic/plasma/RemovalState.java \
         android/app/src/com/rungic/plasma/RootAccess.java android/app/src/com/rungic/plasma/ComposingText.java \
         android/app/src/com/rungic/plasma/MirrorRefreshRestore.java \
+        android/app/src/com/rungic/plasma/SharedPaths.java \
         android/app/tests/*.java; then
     java -cp "$java_out" com.rungic.plasma.FirstBootStateTest "$java_out/tmp" || failed="$failed FirstBootStateTest"
     java -cp "$java_out" com.rungic.plasma.ControlExceptionTest system/account/setup.py || failed="$failed ControlExceptionTest"
@@ -38,6 +39,7 @@ if javac -encoding UTF-8 -d "$java_out" android/app/src/com/rungic/plasma/FirstB
     java -cp "$java_out" com.rungic.plasma.ComposingTextTest || failed="$failed ComposingTextTest"
     java -cp "$java_out" com.rungic.plasma.RootAccessTest "$java_out/tmp" || failed="$failed RootAccessTest"
     java -cp "$java_out" com.rungic.plasma.MirrorRefreshRestoreTest "$java_out/tmp" || failed="$failed MirrorRefreshRestoreTest"
+    java -cp "$java_out" com.rungic.plasma.SharedPathsTest "$java_out/tmp" || failed="$failed SharedPathsTest"
 else
     failed="$failed javac"
 fi

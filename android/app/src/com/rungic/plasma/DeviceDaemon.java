@@ -28,6 +28,7 @@ public final class DeviceDaemon {
     private final AndroidTelephonyBridge telephony;
     private final AndroidSmsBridge sms;
     private final AndroidScreen screen;
+    private final SharedFiles files=new SharedFiles();
     private final ExecutorService clients=pool(8), watches=pool(4);
     private static ExecutorService pool(int size) {
         return new ThreadPoolExecutor(0,size,30,TimeUnit.SECONDS,new SynchronousQueue<Runnable>(),
@@ -63,6 +64,8 @@ public final class DeviceDaemon {
             case "screen-stop": return screen.stop();
             case "display-state": return screen.state();
             case "display-wake": return screen.wake();
+            // A paired computer's files in shared storage (docs/124 §7.4); files-read/-write stream (answer).
+            case "files-list": return files.list(request);
             case "device-status":
                 return new JSONObject().put("protocol",1).put("uid",android.os.Process.myUid())
                         .put("pid",android.os.Process.myPid()).put("epoch",HostEvents.EPOCH)
@@ -142,6 +145,15 @@ public final class DeviceDaemon {
     }
     private void answer(LocalSocket socket,JSONObject request) {
         try(LocalSocket client=socket) {
+            String op=request.optString("op");
+            if(op.equals("files-read") || op.equals("files-write")) {
+                try {
+                    if(op.equals("files-read"))files.read(client,request);else files.write(client,request);
+                } catch(Exception e) {
+                    write(client,new JSONObject().put("error",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));
+                }
+                return;
+            }
             JSONObject result;
             try { result=handle(request); }
             catch(Exception e) { result=new JSONObject().put("error",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()); }
