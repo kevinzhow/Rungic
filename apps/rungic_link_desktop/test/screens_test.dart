@@ -11,6 +11,8 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart' show DefaultMaterialLocalizations;
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -50,26 +52,26 @@ Future<void> _shot(WidgetTester tester, String name, {Finder? of}) async {
 
 DateTime _ago(Duration d) => DateTime.now().subtract(d);
 
-Map<String, Object?> _sms(Object id, String address, String text, Duration ago, {String box = 'inbox', bool read = true}) =>
-    {'id': id, 'address': address, 'text': text, 'date': _ago(ago).millisecondsSinceEpoch, 'box': box, 'read': read};
+Map<String, Object?> _sms(Object id, String address, String text, Duration ago, {String box = 'inbox', bool read = true, int? sub}) =>
+    {'id': id, 'address': address, 'text': text, 'date': _ago(ago).millisecondsSinceEpoch, 'box': box, 'read': read, 'subscription': ?sub};
 
 const _accounts = [{'id': '1', 'label': '中国电信'}, {'id': '3', 'label': '中国移动'}];
 
 Map<String, Map<String, Object?>> _fixtures({List<Map<String, Object?>> calls = const []}) => {
   'sms.threads': {
     'threads': [
-      {'address': '10086', 'last': _sms(41, '10086', '【中国移动】您本月套餐内通用流量已使用 80%，剩余 4.1 GB。', const Duration(minutes: 12), read: false), 'count': 14, 'unread': 2},
-      {'address': '+86 138 0013 8000', 'last': _sms(40, '+86 138 0013 8000', '好的，晚上七点楼下见。', const Duration(hours: 3), box: 'sent'), 'count': 6, 'unread': 0},
-      {'address': '95588', 'last': _sms(37, '95588', '您尾号 4521 的卡 12月21日 18:02 消费 86.00 元。', const Duration(days: 1)), 'count': 31, 'unread': 0},
-      {'address': '106980095188', 'last': _sms(30, '106980095188', '【顺丰速运】您的快件已到达丰巢柜，取件码 528114。', const Duration(days: 3)), 'count': 3, 'unread': 0},
+      {'address': '10086', 'last': _sms(41, '10086', '【中国移动】您本月套餐内通用流量已使用 80%，剩余 4.1 GB。', const Duration(minutes: 12), read: false, sub: 3), 'count': 14, 'unread': 2},
+      {'address': '+86 138 0013 8000', 'last': _sms(40, '+86 138 0013 8000', '好的，晚上七点楼下见。', const Duration(hours: 3), box: 'sent', sub: 3), 'count': 6, 'unread': 0},
+      {'address': '95588', 'last': _sms(37, '95588', '您尾号 4521 的卡 12月21日 18:02 消费 86.00 元。', const Duration(days: 1), sub: 1), 'count': 31, 'unread': 0},
+      {'address': '106980095188', 'last': _sms(30, '106980095188', '【顺丰速运】您的快件已到达丰巢柜，取件码 528114。', const Duration(days: 3), sub: 3), 'count': 3, 'unread': 0},
     ],
   },
   'sms.list': {
     'messages': [
-      _sms(36, '+86 138 0013 8000', '今天还去吃饭吗？', const Duration(hours: 5)),
-      _sms(38, '+86 138 0013 8000', '去，我六点半下班。你订哪家？', const Duration(hours: 4, minutes: 40), box: 'sent'),
-      _sms(39, '+86 138 0013 8000', '楼下新开的那家湘菜，七点在门口等你。', const Duration(hours: 3, minutes: 10)),
-      _sms(40, '+86 138 0013 8000', '好的，晚上七点楼下见。', const Duration(hours: 3), box: 'sent'),
+      _sms(36, '+86 138 0013 8000', '今天还去吃饭吗？', const Duration(hours: 5), sub: 1),
+      _sms(38, '+86 138 0013 8000', '去，我六点半下班。你订哪家？', const Duration(hours: 4, minutes: 40), box: 'sent', sub: 1),
+      _sms(39, '+86 138 0013 8000', '楼下新开的那家湘菜，七点在门口等你。', const Duration(hours: 3, minutes: 10), sub: 3),
+      _sms(40, '+86 138 0013 8000', '好的，晚上七点楼下见。', const Duration(hours: 3), box: 'sent', sub: 3),
     ],
   },
   'call.status': {'calls': calls, 'accounts': _accounts},
@@ -78,7 +80,11 @@ Map<String, Map<String, Object?>> _fixtures({List<Map<String, Object?>> calls = 
   },
 };
 
-const _online = DeviceStatus(battery: 82, charging: false, network: 'wifi');
+// A gateway with `sims` (docs/123 §5.1): the SMS default is 中国电信.
+const _online = DeviceStatus(battery: 82, charging: false, network: 'wifi', sims: [
+  Sim(subscription: 1, label: '中国电信', defaultSms: true, defaultVoice: true),
+  Sim(subscription: 3, label: '中国移动'),
+]);
 
 RecentCalls _recents(Directory dir) {
   final file = File('${dir.path}/recent-calls.json');
@@ -203,7 +209,30 @@ void main() {
         await tester.tap(find.text('+86 138 0013 8000'));
         await settle(tester);
         await _shot(tester, 'sms-$look');
+        // The reply's SIM: one row, the ChoiceSheet as on 电话.
+        await tester.tap(find.text('用哪张卡'));
+        await settle(tester);
+        await _shot(tester, 'sms-sim-sheet-$look');
         await close(tester);
+      }, skip: skip);
+
+      // A pointer that has just come onto 电话: the frame 40 ms into its 100 ms fade, where the
+      // fade from transparent black showed a grey darker than the hover fill (the flicker).
+      testWidgets('sidebar hover, mid-fade', (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;     // hover highlights: a mouse platform
+        await show(tester, _window, section: Section.sms);
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: const Offset(1000, 700));
+        await tester.pump();
+        await mouse.moveTo(tester.getCenter(find.text('电话')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 40));
+        await _shot(tester, 'sidebar-hover-mid-$look');
+        await tester.pump(const Duration(milliseconds: 200));
+        await _shot(tester, 'sidebar-hover-end-$look');
+        await mouse.removePointer();
+        await close(tester);
+        debugDefaultTargetPlatformOverride = null;
       }, skip: skip);
 
       testWidgets('电话: recent calls and the dial pad', (tester) async {

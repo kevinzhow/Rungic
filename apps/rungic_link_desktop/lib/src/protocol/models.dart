@@ -93,6 +93,7 @@ class SmsMessage {
     required this.date,
     required this.box,
     this.read = true,
+    this.subscription,
   });
 
   factory SmsMessage.fromJson(Map<String, Object?> json) => SmsMessage(
@@ -102,6 +103,7 @@ class SmsMessage {
     date: DateTime.fromMillisecondsSinceEpoch(json['date'] as int? ?? 0),
     box: json['box'] as String? ?? 'inbox',
     read: json['read'] as bool? ?? true,
+    subscription: json['subscription'] as int?,
   );
 
   /// The phone's row id: unique together with [box].
@@ -113,6 +115,10 @@ class SmsMessage {
   /// `inbox` or `sent`.
   final String box;
   final bool read;
+
+  /// The SIM it came in or went out on (Android's sub_id); null from a gateway before it, or when
+  /// Android recorded none.
+  final int? subscription;
 
   bool get incoming => box == 'inbox';
 }
@@ -215,8 +221,8 @@ class VoiceAccount {
   final String id;
   final String label;
 
-  /// The same SIM for `sms.send`. The gateway has no SIM list of its own yet (`device.status` has
-  /// no `sims`, docs/123 实现); Android names a SIM's phone account by its subscription id
-  /// (G100, 2026-12-21: 1 中国电信, 3 中国移动 in both `dumpsys isub` and `dumpsys telecom`).
+  /// The same SIM for `sms.send`: Android names a SIM's phone account by its subscription id (G100,
+  /// 2026-12-21: 1 中国电信, 3 中国移动 in both `dumpsys isub` and `dumpsys telecom`). What a gateway
+  /// without `device.status` sims has to go on (smsSims).
   int? get subscription => int.tryParse(id);
 }

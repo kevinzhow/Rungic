@@ -43,6 +43,9 @@ class FakeLink extends PhoneLink {
 
   /// What the gateway calls itself (its hostname when nothing is configured).
   final String nameNow;
+
+  /// Every request asked, in order: (op, params).
+  final requests = <(String, Map<String, Object?>)>[];
   final _events = StreamController<Event>.broadcast();
 
   @override
@@ -77,6 +80,7 @@ class FakeLink extends PhoneLink {
   @override
   Future<Map<String, Object?>> request(String op, [Map<String, Object?> params = const {}]) async {
     if (statusNow != LinkStatus.online) throw const LinkError('unavailable', '手机不在线');
+    requests.add((op, params));
     return fixtures[op] ?? const {};
   }
 

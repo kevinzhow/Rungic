@@ -29,7 +29,11 @@ class _SmsPageState extends State<SmsPage> {
   /// Writing to a number that has no conversation yet: the 收件人 field shows.
   bool _composing = false;
   bool _sending = false;
+
+  /// The SIM the person chose for this conversation (null: the phone's default). Until they choose,
+  /// a reply goes out on the SIM the latest received text came in on ([_replySim]).
   String? _account;
+  bool _accountChosen = false;
   String? _sendProblem;
 
   @override
@@ -55,6 +59,8 @@ class _SmsPageState extends State<SmsPage> {
       _address = address;
       _composing = false;
       _sendProblem = null;
+      _account = null;
+      _accountChosen = false;
     });
     unawaited(widget.services.sms.open(address));
   }
@@ -64,14 +70,28 @@ class _SmsPageState extends State<SmsPage> {
     _address = null;
     _to.clear();
     _sendProblem = null;
+    _account = null;
+    _accountChosen = false;
   });
+
+  List<VoiceAccount> get _sims => smsSims(widget.services.link.device?.sims ?? const [], widget.services.calls.accounts);
+
+  /// The SIM a reply goes out on: the person's choice, else the one the latest received text in this
+  /// conversation came in on (when the phone still has it), else the phone's default.
+  String? _replySim(List<SmsMessage>? messages) {
+    if (_accountChosen || _composing) return _account;
+    final received = messages?.where((m) => m.incoming && m.subscription != null).lastOrNull;
+    if (received == null) return null;
+    return _sims.where((s) => s.subscription == received.subscription).firstOrNull?.id;
+  }
 
   Future<void> _send() async {
     final to = _composing ? _to.text.trim() : _address;
     final text = _text.text.trim();
     if (to == null || to.isEmpty || text.isEmpty || _sending) return;
     setState(() => _sending = true);
-    final sim = widget.services.calls.accounts.where((a) => a.id == _account).firstOrNull;
+    final account = _replySim(_address == null ? null : widget.services.sms.conversations[_address]);
+    final sim = _sims.where((a) => a.id == account).firstOrNull;
     final problem = await widget.services.sms.send(to, text, subscription: sim?.subscription);
     if (!mounted) return;
     setState(() {
@@ -130,7 +150,7 @@ class _SmsPageState extends State<SmsPage> {
           for (final thread in threads) ...[
             _ThreadRow(
               thread: thread,
-              when: _when(thread.last.date),
+              when: [?simName(thread.last.subscription, _sims), _when(thread.last.date)].join(' · '),
               current: thread.address == _address && !_composing,
               onTap: () => _select(thread.address),
             ),
@@ -152,6 +172,7 @@ class _SmsPageState extends State<SmsPage> {
       );
     }
     final s = widget.services;
+    final sims = _sims;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -183,7 +204,12 @@ class _SmsPageState extends State<SmsPage> {
                     for (final message in messages.reversed)
                       Padding(
                         padding: const EdgeInsets.only(top: RungicTokens.spaceS),
-                        child: RBubble(text: message.text, mine: !message.incoming, time: _when(message.date)),
+                        child: RBubble(
+                          text: message.text,
+                          mine: !message.incoming,
+                          // Which SIM it came in on, when the phone has more than one: 「中国移动 · 00:40」.
+                          time: [if (message.incoming) ?simName(message.subscription, sims), _when(message.date)].join(' · '),
+                        ),
                       ),
                   ],
                 ),
@@ -193,14 +219,18 @@ class _SmsPageState extends State<SmsPage> {
             padding: const EdgeInsets.symmetric(horizontal: RungicTokens.gutter),
             child: RNote(problem, tone: RTone.negative),
           ),
-        if (s.calls.accounts.length > 1)
+        if (sims.length > 1)
           Padding(
             padding: const EdgeInsets.fromLTRB(RungicTokens.gutter, RungicTokens.spaceS, RungicTokens.gutter, 0),
-            child: SimPills(
-              accounts: s.calls.accounts,
+            child: SimChoice(
+              accounts: sims,
               sims: s.link.device?.sims ?? const [],
-              value: _account,
-              onChanged: (id) => setState(() => _account = id),
+              value: _replySim(messages),
+              sms: true,
+              onChanged: (id) => setState(() {
+                _account = id;
+                _accountChosen = true;
+              }),
             ),
           ),
         Padding(

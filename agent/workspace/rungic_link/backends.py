@@ -60,9 +60,24 @@ def cellular():
 TRANSPORTS = {'Wi-Fi': 'wifi', '移动网络': 'cellular'}     # PlatformBridge.status()'s network.transport
 
 
+def sims(telephony):
+    """§5.1 sims from the telephony state's (AndroidTelephonyBridge, APK with the SIM list), or None
+    when the bridge gives none (an older APK, no modem)."""
+    raw = telephony.get('sims') if isinstance(telephony, dict) else None
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for sim in raw:
+        if isinstance(sim, dict) and isinstance(sim.get('subscription'), int) and not isinstance(sim['subscription'], bool) \
+                and sim['subscription'] >= 0:
+            out.append({'subscription': sim['subscription'], 'label': str(sim.get('label') or ''),
+                        'defaultSms': sim.get('defaultSms') is True, 'defaultVoice': sim.get('defaultVoice') is True})
+    return out
+
+
 def device_status(status, telephony):
-    """§5.1 from what the bridges give; fields they cannot give are left out (sims: no SIM list with
-    subscription ids and default SMS/voice flags exists on the Linux side yet)."""
+    """§5.1 from what the bridges give; fields they cannot give are left out (sims from an APK that
+    does not list them)."""
     out = {}
     battery = status.get('battery') if isinstance(status, dict) else None
     if isinstance(battery, dict) and isinstance(battery.get('percent'), (int, float)):
@@ -78,6 +93,8 @@ def device_status(status, telephony):
     if isinstance(telephony, dict) and telephony.get('modem') and telephony.get('sim') == 'ready' \
             and isinstance(telephony.get('level'), int):
         out['signal'] = max(0, min(4, telephony['level']))
+    if (found := sims(telephony)) is not None:
+        out['sims'] = found
     return out
 
 
@@ -134,8 +151,14 @@ def message(raw):
     messages of the protocol: None."""
     if raw.get('box') not in ('inbox', 'sent'):
         return None
-    return {'id': raw.get('id'), 'address': raw.get('address') or '', 'text': raw.get('text') or '',
-            'date': raw.get('date') or 0, 'box': raw['box'], 'read': bool(raw.get('read'))}
+    out = {'id': raw.get('id'), 'address': raw.get('address') or '', 'text': raw.get('text') or '',
+           'date': raw.get('date') or 0, 'box': raw['box'], 'read': bool(raw.get('read'))}
+    # The SIM it came in or went out on (Android's sub_id); the bridge says -1 when Android has none,
+    # an older APK says nothing: then the message has no subscription.
+    subscription = raw.get('subscription')
+    if isinstance(subscription, int) and not isinstance(subscription, bool) and subscription >= 0:
+        out['subscription'] = subscription
+    return out
 
 
 def group_threads(rows, limit=50, before=None):

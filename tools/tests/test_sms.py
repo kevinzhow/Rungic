@@ -50,7 +50,7 @@ def test_partial_failure_or_unknown_outcome_never_retries(status, capsys):
 # covers[consumer]: iface:telephony
 # covers: desktop.sms/E3
 def test_early_reply_is_not_lost_when_wait_starts_later(capsys):
-    reply = {'messages': [{'id': 1, 'address': '10000', 'text': 'response', 'date': 1235, 'box': 'inbox', 'read': False}], 'truncated': False}
+    reply = {'messages': [{'id': 1, 'address': '10000', 'text': 'response', 'date': 1235, 'box': 'inbox', 'read': False, 'subscription': 1}], 'truncated': False}
     with contracts.StandIn('telephony', {'sms-list': reply}) as bridge:
         assert load(bridge.path).main(['list', '--from', '10000', '--after', '1234', '--wait', '60']) == 0
     assert json.loads(capsys.readouterr().out) == reply

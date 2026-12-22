@@ -4,8 +4,8 @@ import '../protocol/models.dart';
 import 'rungic/rungic.dart';
 
 /// The phone's default SIM by name when the phone says which it is (`device.status` `sims`,
-/// docs/123 §5.1): 「默认（中国移动）」. The gateway does not send `sims` yet (docs/123 实现), so
-/// until it does the choice says the phone's own setting decides.
+/// docs/123 §5.1): 「默认（中国移动）」. A gateway before `sims` does not say, and the choice says
+/// the phone's own setting decides; so does a phone set to ask every time.
 String defaultSimLabel(List<Sim> sims, {required bool sms}) {
   final chosen = sims.where((s) => sms ? s.defaultSms : s.defaultVoice).firstOrNull;
   return chosen == null || chosen.label.isEmpty ? '手机的默认卡' : '默认（${chosen.label}）';
@@ -57,26 +57,13 @@ class SimChoice extends StatelessWidget {
   }
 }
 
-/// The same choice in one line of pills (the SMS composer): the chosen one is checked.
-class SimPills extends StatelessWidget {
-  const SimPills({required this.accounts, required this.sims, required this.value, required this.onChanged, super.key});
+/// The SIMs a text can go out on, as choices: `device.status` sims when the gateway sends them (by
+/// the names Android's settings show), else the call accounts (their id is the subscription id).
+List<VoiceAccount> smsSims(List<Sim> sims, List<VoiceAccount> accounts) => sims.isEmpty
+    ? accounts
+    : [for (final sim in sims) VoiceAccount(id: '${sim.subscription}', label: sim.label.isEmpty ? '卡 ${sim.subscription}' : sim.label)];
 
-  final List<VoiceAccount> accounts;
-  final List<Sim> sims;
-  final String? value;
-  final ValueChanged<String?> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    if (accounts.length < 2) return const SizedBox.shrink();
-    return Wrap(
-      spacing: RungicTokens.spaceS,
-      runSpacing: RungicTokens.spaceS,
-      children: [
-        RPillButton(label: defaultSimLabel(sims, sms: true), compact: true, checked: value == null, onPressed: () => onChanged(null)),
-        for (final account in accounts)
-          RPillButton(label: account.label, compact: true, checked: value == account.id, onPressed: () => onChanged(account.id)),
-      ],
-    );
-  }
-}
+/// The name of the SIM a text came in on ([SmsMessage.subscription]), only when the phone has more
+/// than one to tell apart.
+String? simName(int? subscription, List<VoiceAccount> sims) =>
+    subscription == null || sims.length < 2 ? null : sims.where((s) => s.subscription == subscription).firstOrNull?.label;

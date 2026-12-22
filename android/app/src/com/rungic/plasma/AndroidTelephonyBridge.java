@@ -6,9 +6,12 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.telephony.ServiceState;
 import android.telephony.SignalStrength;
+import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
+import java.util.List;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Mobile network for the Linux side's ModemManager and NetworkManager services (docs/73): the SIM,
@@ -91,6 +94,25 @@ final class AndroidTelephonyBridge {
                 .put("roaming",service!=null && service.getRoaming())
                 .put("level",signal==null?0:signal.getLevel()).put("dataType",tm.getDataNetworkType())
                 .put("dataEnabled",tm.isDataEnabled()).put("dataConnected",tm.getDataState()==TelephonyManager.DATA_CONNECTED)
-                .put("dataRoaming",tm.isDataRoamingEnabled());
+                .put("dataRoaming",tm.isDataRoamingEnabled()).put("sims",sims());
+    }
+
+    /** The active SIMs: subscription id (what an SMS's sub_id and sms send's subscription name), the
+     * name Android's settings show for it (else its carrier), its slot, and whether it is the default
+     * for SMS and for calls (neither when Android asks each time). */
+    private JSONArray sims() throws Exception {
+        JSONArray out=new JSONArray();
+        SubscriptionManager subscriptions=context.getSystemService(SubscriptionManager.class);
+        List<SubscriptionInfo> active=subscriptions==null?null:subscriptions.getActiveSubscriptionInfoList();
+        if(active==null)return out;
+        int sms=SubscriptionManager.getDefaultSmsSubscriptionId(), voice=SubscriptionManager.getDefaultVoiceSubscriptionId();
+        for(SubscriptionInfo sim:active) {
+            CharSequence name=sim.getDisplayName(), carrier=sim.getCarrierName();
+            String label=name!=null && name.length()>0?name.toString():carrier!=null?carrier.toString():"";
+            out.put(new JSONObject().put("subscription",sim.getSubscriptionId()).put("slot",sim.getSimSlotIndex())
+                    .put("label",label).put("carrier",carrier==null?"":carrier.toString())
+                    .put("defaultSms",sim.getSubscriptionId()==sms).put("defaultVoice",sim.getSubscriptionId()==voice));
+        }
+        return out;
     }
 }
