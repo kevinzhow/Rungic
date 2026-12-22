@@ -193,6 +193,14 @@ class PeerStore:
             self.save()
         return peer
 
+    def mark_relayed(self, peer_id, relayed):
+        """Whether the relay holds this registration's tokens (it is told again when not)."""
+        peer = self.peers.get(peer_id)
+        if peer and peer.get('push'):
+            peer['push']['relayed'] = relayed
+            self.save()
+        return peer
+
     def drop_push_token(self, peer_id, kind):
         """A token Apple no longer accepts (`voipToken` or `alertToken`); the registration goes with
         its last token."""

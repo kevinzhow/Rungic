@@ -249,8 +249,19 @@ def test_an_iphone_registers_its_tokens_and_key_and_they_never_reach_the_log(hom
         assert stored['sealKey'] == base64.b64encode(KEY).decode() and stored['voipToken'] == VOIP
         assert stat.S_IMODE(os.stat(paths.peers).st_mode) == 0o600
         listed = control(paths, {'id': 1, 'op': 'peers'})[0]['peers']
-        assert listed[0]['push'] == {'voip': True, 'alert': True, 'environment': 'production'}
+        assert listed[0]['push'] == {'voip': True, 'alert': True, 'environment': 'production', 'relayed': True}
         assert 'sealKey' not in json.dumps(listed) and VOIP not in json.dumps(listed)
+        # Every connection registers again; the relay hears only of a change (or of what it lost).
+        other_key = base64.b64encode(b'k' * 32).decode()
+        assert iphone.request(connection, 8, 'push.register', **registration(sealKey=other_key))['relay'] is True
+        assert len(relay.calls) == 1
+        assert iphone.request(connection, 9, 'push.register', **registration(voipToken='ef' * 32))['relay'] is True
+        assert [c[0] for c in relay.calls] == ['register'] * 2
+        relay.fail['register'] = push.RelayError(503, 'unavailable')
+        assert iphone.request(connection, 10, 'push.register', **registration())['relay'] is False
+        del relay.fail['register']
+        assert iphone.request(connection, 11, 'push.register', **registration())['relay'] is True
+        assert [c[0] for c in relay.calls] == ['register'] * 4
         with pytest.raises(LinkFailure) as bad:
             iphone.request(connection, 6, 'push.register', **registration(sealKey='AAAA'))
         assert bad.value.code == 'invalid'
@@ -336,6 +347,10 @@ def test_a_token_apple_refuses_is_dropped_and_forgetting_the_iphone_tells_the_re
         running.call(texts.emit, {'event': 'sms.received', 'message': {'address': '1', 'text': 't', 'date': 1}})
         wait_until(lambda: (PeerStore(paths.peers).get(iphone.id)['push'] or {}).get('alertToken') is None)
         assert PeerStore(paths.peers).get(iphone.id)['push']['voipToken'] == VOIP
+        # The relay lost the registration (404): it is told again at the next push.register.
+        relay.fail['call'] = push.RelayError(404, 'unknown_device')
+        fake.calls.append({'id': 'c5', 'state': 2, 'number': '10086'})
+        wait_until(lambda: PeerStore(paths.peers).get(iphone.id)['push']['relayed'] is False)
         # The phone forgets the iPhone: the relay is told, and with no one left the sources stop.
         running.run(_forget(gateway, iphone.id))
         wait_until(lambda: ('unregister', iphone.id) in relay.calls)

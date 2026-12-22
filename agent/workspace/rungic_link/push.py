@@ -45,6 +45,7 @@ TAG_BYTES = 16
 TEXT_BYTES = 600         # an SMS's text in a push, at most (the full text loads when the app connects)
 TOKEN = re.compile(r'^(?:[0-9a-f]{2}){16,200}$')
 ENVIRONMENTS = ('production', 'sandbox')
+RELAYED = ('voipToken', 'alertToken', 'topic', 'environment')     # what the relay holds of a registration
 TIMEOUT_S = 10.0
 
 
@@ -341,6 +342,8 @@ class Pusher:
             log.info('push %s to %s: %s %s', kind, peer['name'], e.status, e.code)
             if e.status == 410:
                 self.gateway.store.drop_push_token(peer['id'], token)
+            elif e.status == 404:                     # the relay lost it: told again at the next push.register
+                self.gateway.store.mark_relayed(peer['id'], False)
         except (OSError, ssl.SSLError) as e:
             log.info('push %s to %s: relay unreachable (%s)', kind, peer['name'], e.__class__.__name__)
 

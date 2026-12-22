@@ -42,7 +42,7 @@ from .backends import (ANDROID_HOST, FILE_MAX, NO_VIEW, UNLOCK_KEYS, AndroidBack
 from .discovery import Advertiser
 from .events import CallPoller, DevicePoller, ScreenWatcher, SmsPoller
 from .identity import PeerStore, Paths, cert_id, ensure_identity, private_dir
-from .push import Pusher, check_registration, relay_settings
+from .push import RELAYED, Pusher, check_registration, relay_settings
 from .protocol import (ALPN_AUDIO, ALPN_CTL, ALPN_FILE, ALPN_PAIR, ALPN_RDP, ALPNS, AUDIO_FORMAT, GRANTS, MAX_LINE, PORT,
                        STREAM_GRANT, FramingError, LinkError, check_request, encode, error, error_line,
                        grant_for, ok, read_frame)
@@ -605,7 +605,7 @@ def shown_peer(peer):
     shown = {k: v for k, v in peer.items() if k not in ('cert', 'push')}
     if peer.get('push'):
         shown['push'] = {'voip': bool(peer['push'].get('voipToken')), 'alert': bool(peer['push'].get('alertToken')),
-                         'environment': peer['push'].get('environment')}
+                         'environment': peer['push'].get('environment'), 'relayed': bool(peer['push'].get('relayed'))}
     return shown
 
 
@@ -1030,8 +1030,9 @@ class CtlSession:
 
     # ---- push (docs/125) ----------------------------------------------------------------------
     async def push_register(self, frame, peer):
-        """An iPhone's tokens and sealing key, kept in peers.json and told to the relay. Sent on every
-        connection (tokens change); `relay` says whether the relay took them."""
+        """An iPhone's tokens and sealing key, kept in peers.json. Sent on every connection; the relay
+        is told only when what it holds changed or it has not taken it yet (its limit is 30 an hour).
+        `relay` says whether the relay has them."""
         if not {'calls', 'sms'} & set(peer['grants']):
             raise LinkError('not_granted', 'push needs the calls or sms grant')
         try:
@@ -1039,9 +1040,14 @@ class CtlSession:
         except ValueError as e:
             raise LinkError('invalid', str(e)) from None
         self.away = frame.get('away') is True
-        peer = self.gateway.store.set_push(self.peer_id, push)
+        old = peer.get('push') or {}
+        known = old.get('relayed') and all(old.get(k) == push[k] for k in RELAYED)
+        peer = self.gateway.store.set_push(self.peer_id, dict(push, relayed=bool(known)))
         self.gateway.refresh_sources()
-        return {'relay': await self.gateway.pusher.register(peer)}
+        if not known and await self.gateway.pusher.register(peer):
+            self.gateway.store.mark_relayed(self.peer_id, True)
+            known = True
+        return {'relay': bool(known)}
 
     async def push_unregister(self, frame, peer):
         if peer.get('push'):
