@@ -267,5 +267,26 @@ class BuildHostDirectTests(unittest.TestCase):
             self.assertEqual(rungic_release.release_debs(info, '20261008.1'),
                              {'big_1_arm64.deb', 'kwrite_25.1_arm64.deb', 'rungic-release_20261008.1_all.deb'})
 
+
+class EmptyNativeLibsTest(unittest.TestCase):
+    def test_finds_only_empty_shared_libraries(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            apk = Path(d) / 'Rungic-test.apk'
+            with zipfile.ZipFile(apk, 'w') as z:
+                z.writestr('lib/arm64-v8a/libxkbcommon.so', b'')
+                z.writestr('lib/arm64-v8a/libuniffi_winland_core.so', b'\x7fELF')
+                z.writestr('assets/empty.txt', b'')
+            self.assertEqual(rungic_release.empty_native_libs(apk), ['lib/arm64-v8a/libxkbcommon.so'])
+
+    def test_a_good_apk_has_none(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            apk = Path(d) / 'Rungic-test.apk'
+            with zipfile.ZipFile(apk, 'w') as z:
+                z.writestr('lib/arm64-v8a/libxkbcommon.so', b'\x7fELF')
+            self.assertEqual(rungic_release.empty_native_libs(apk), [])
+
+
 if __name__ == '__main__':
     unittest.main()
