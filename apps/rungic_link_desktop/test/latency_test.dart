@@ -18,7 +18,7 @@ void main() {
   group('PlayoutBound', () {
     // covers: desktop.rungic-link-mac/E7
     test('a queue that keeps pace, or bursts that drain by themselves, lose nothing', () {
-      final bound = PlayoutBound();
+      final bound = PlayoutBound(targetBytes: 60 * ms, limitBytes: 200 * ms);
       for (var t = 0; t < 10000; t += 20) {
         expect(bound.admit(20 * ms, 40 * ms, at(t)), 0);          // 40 ms waiting, steady
       }
@@ -31,7 +31,7 @@ void main() {
 
     // covers: desktop.rungic-link-mac/E7
     test('past the limit new sound is dropped until what waits is back at the target', () {
-      final bound = PlayoutBound();
+      final bound = PlayoutBound(targetBytes: 60 * ms, limitBytes: 200 * ms);
       expect(bound.admit(100 * ms, 150 * ms, at(0)), 100 * ms);       // 150 + 100 > 200
       expect(bound.admit(100 * ms, 150 * ms, at(1)), 100 * ms);       // nothing played yet
       expect(bound.admit(20 * ms, 50 * ms, at(100)), 10 * ms);        // 50 + 10 = the target
@@ -39,12 +39,12 @@ void main() {
       expect(bound.dropped, 210 * ms);
       expect(bound.drops, 1);
       // A whole second in one read: the newest 60 ms are kept.
-      expect(PlayoutBound().admit(1000 * ms, 0, at(0)), 940 * ms);
+      expect(PlayoutBound(targetBytes: 60 * ms, limitBytes: 200 * ms).admit(1000 * ms, 0, at(0)), 940 * ms);
     });
 
     // covers: desktop.rungic-link-mac/E7
     test('a standing queue above the target for a whole window is cut once', () {
-      final bound = PlayoutBound();
+      final bound = PlayoutBound(targetBytes: 60 * ms, limitBytes: 200 * ms);
       final dropped = <int>[];
       var queued = 100 * ms;                       // 100 ms wait while sound arrives at the pace it plays
       for (var t = 0; t <= 5000; t += 20) {
@@ -88,7 +88,8 @@ void main() {
     addTearDown(connection.close);
     final device = _QueueDevice();
     final stats = <Map<String, Object?>>[];
-    final audio = await CallAudio.start((alpn, header) => connection.startStream(header), device, 'c1', onStats: stats.add);
+    final audio = await CallAudio.start((alpn, header) => connection.startStream(header), device, 'c1',
+        onStats: stats.add, bound: PlayoutBound(targetBytes: 60 * ms, limitBytes: 200 * ms));
     device.mic.add(Uint8List(960));
     await sent.future.timeout(const Duration(seconds: 5));
     await until(() => stats.isNotEmpty && stats.last['receivedBytes'] == 1000 * ms);

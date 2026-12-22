@@ -343,11 +343,39 @@ Mac 采集（AVAudioEngine，tap）→ 主线程切成 20 ms 块 → Dart → TL
 
 - **手机（CallDaemon）**：socket 随到随读，进有界队列 `JitterBuffer`，另一个线程送 AudioTrack。上游任何一跳因此都不再积压。队列的规则：一个 1 秒窗口内的最低水位（持续排队）超过 40 ms 时，丢掉最旧的超出部分；任何时刻超过 160 ms 时立刻砍回 40 ms。自己会排空的突发（采集一次交 100 ms）不丢。丢弃按整样本，计数可查。AudioTrack 的缓冲用 `setBufferSizeInFrames` 申请 40 ms（框架会按混音器需要上调，实际值见诊断）。`PERFORMANCE_MODE_LOW_LATENCY` 默认不开：它可能让 AudioPolicy 选到别的输出，要先在通话里核对路由和对方实际听到。
 - **网关**：`relay()` 记两个方向的字节数；`rungic-link status` 的 `audio` 列出每路通话音频的字节数和此刻各处排队，每 30 秒和结束时记一行日志。字段：`upTcpUnread` 指电脑发来、内核里还没读的部分；`upBuffered` 指 asyncio 待写往手机的部分；`upSocketQueued` 指写进 unix socket、对方还没取走的部分（TIOCOUTQ，含缓冲开销，是上限）。`down*` 为反方向。
-- **电脑**：下行在 `CallAudio` 里有同样的上限（`PlayoutBound`：持续排队超过 60 ms 或任何时刻超过 200 ms 时开始丢新来的声音，直到回到 60 ms）。已交给播放器的声音收不回，所以丢新来的，之后的延迟和丢最旧的一样。奇数字节跨读取保持对齐。`audioPlay` 返回播放器里还在排队的字节（按 `.dataRendered` 计；`.dataPlayedBack` 会把输出管线自身的延迟也算进去，排队永远降不到目标，实测每几秒就砍一次）。通话中每秒在应用支持目录写一行 `call-audio.log`（JSON）。
-- **采集**：Swift 记采集缓冲的帧数，以及缓冲第一个样本到达主线程时已过去多久（`captureAgeMs`）。Apple 文档写明 `installTap` 的缓冲为 100–400 ms；`defaults write … captureNode sink` 改用 `AVAudioSinkNode` 拿 I/O 周期自己的缓冲，实测前不作默认。
+- **电脑**：下行在 `CallAudio` 里有同样的上限（`PlayoutBound`：持续排队超过 120 ms 或任何时刻超过 300 ms 时开始丢新来的声音，直到回到 120 ms；起初是 60/200 ms，实测播放器自己常排 100–140 ms，每 10–15 秒就砍一次，改高）。已交给播放器的声音收不回，所以丢新来的，之后的延迟和丢最旧的一样。奇数字节跨读取保持对齐。`audioPlay` 返回播放器里还在排队的字节（按 `.dataRendered` 计；`.dataPlayedBack` 会把输出管线自身的延迟也算进去，排队永远降不到目标，实测每几秒就砍一次）。通话中每秒在应用支持目录写一行 `call-audio.log`（JSON）。
+- **采集**：Swift 记采集缓冲的帧数，以及缓冲第一个样本到达主线程时已过去多久（`captureAgeMs`）。Apple 文档写明 `installTap` 的缓冲为 100–400 ms，实测每块 4800 帧（48 kHz 下 100 ms），首样本到主线程时已过 140 ms。`defaults write ~/Library/Containers/com.rungic.link/Data/Library/Preferences/com.rungic.link captureNode sink` 改用 `AVAudioSinkNode`：实测每块 192 帧（4 ms），首样本到主线程时已过 44 ms。这只在“UU远程虚拟音频设备”、语音处理关的情况下验过；语音处理开（真麦克风）时没验，所以代码默认仍是 tap。
 
 ### 怎么量
 
 - 手机：`rungic-link audio`（容器里、网关的用户）每秒一行，包括网关各路的字节数和排队，以及 CallDaemon 的 `audioDiagnostics`。`audioDiagnostics` 的字段：`readBytes` 从 socket 读到，`writtenBytes` 写进 AudioTrack，`socketQueuedBytes` socket 里还没读，`uplinkQueuedBytes`/`uplinkQueuedPeak`/`droppedBytes`/`drops` 有界队列，`trackQueuedFrames` 已写未播（`playedFrames` 之差），`trackBufferFrames`/`trackCapacityFrames`/`trackLatencyMs` AudioTrack 的缓冲和框架报的延迟，`uplinkPresentLagMs` 按 AudioTrack 时间戳算出的已写未出，`downlinkCaptureLagMs` 下行最新读到的样本采集于多久之前。
 - 同一台手机上 `gateway.upBytes − phone.writtenBytes` 就是手机这边收下、还没进 AudioTrack 的字节，不需要对时。
 - 电脑：`~/Library/Containers/<应用>/Data/Library/Application Support/<应用>/call-audio.log`。`sentBytes − 网关 upBytes` 是还在路上或电脑缓冲里的部分（两台机器的采样时刻不同，只作粗估）；`tcpUnsent`（SO_NWRITE）是电脑内核里还没确认的部分。
+
+### 实测（2026-12-22，G100，Mac mini 经 SwiftWire）
+
+条件：Mac mini 经 SwiftWire 连 G100（10.77.0.20 → 10.77.0.26）。G100 在另一个局域网（192.168.8.x，GL 路由器），Mac 在 192.168.5.x。ping 20 次：7 / 66 / 179 ms（最小 / 平均 / 最大，标准差 54）。网关用分支代码临时运行（有计数，有 TCP_NODELAY）；手机上装的网关是更早的版本，网关和 mesh 中继都没有 TCP_NODELAY。CallDaemon 用旧的（APK 2.47）或分支的 dex（`calls-swap.sh`）。上行是循环测试语音。电话共 5 通，都不超过 60 秒，见下表；第 1 通拨的是 10000，其余拨 10086（中国移动卡）。
+
+| 通话（UTC） | 号码 / 卡 | 配置 | 用途 |
+| --- | --- | --- | --- |
+| 1：02:05–02:06 | 10000 / 中国电信 | 旧 CallDaemon，tap | 基线（这一通发了旧测试语音“转接人工…”，之后已换成中性语音） |
+| 2：02:12–02:14 | 10086 / 中国移动 | 新 CallDaemon，tap | 改后 |
+| 3：02:18–02:19 | 10086 / 中国移动 | 新 CallDaemon，sink | 改后 |
+| 4：02:21–02:21 | 10086 / 中国移动 | 新 CallDaemon，sink，网关暂停 2 秒 | 卡顿 |
+| 5：02:22–02:23 | 10086 / 中国移动 | 旧 CallDaemon，sink，网关暂停 2 秒 | 卡顿 |
+
+上行逐跳（中位数）：
+
+| 段 | 改前 | 改后 |
+| --- | --- | --- |
+| Mac 采集（缓冲首样本到主线程） | 140 ms（tap，每块 100 ms） | 44 ms（sink，每块 4 ms） |
+| Mac 切块等待 | ≤ 20 ms | ≤ 20 ms |
+| 网络单程 | 约 RTT/2，3–90 ms，抖动大 | 同左 |
+| 手机：已收下、还没进 AudioTrack（socket / 中继 / 有界队列） | 219 ms（160–300，开局积下，整通不退） | 80 ms（0–110，网络抖动，不是常驻） |
+| 手机：AudioTrack 已写未播 | 59 ms | 20 ms（缓冲 960 帧 = 40 ms，被接受） |
+| 手机：AudioTrack 之下（INCALL_MUSIC 输出，HAL） | 同右（当时没量） | 135 ms（时间戳）；AudioFlinger 报这个输出线程写一次平均 128 ms（109–159） |
+| 手机侧合计（含 HAL） | 约 400 ms | 约 210 ms |
+
+卡顿（网关暂停 2 秒，模拟 Wi-Fi 卡住）：旧 CallDaemon 下，“已收下、没进 AudioTrack”从 0–60 ms 变成 1920–1980 ms，直到挂断都不退，就是用户说的越说越晚。新 CallDaemon 丢掉 2000 ms（13 次），队列马上回到 0–20 ms，只多了 1 次 underrun。卡顿后 AudioTrack 时间戳算出的出声延迟从 129–144 ms 变成 100–207 ms，不再增长；原因没查清。下行同一次卡顿，电脑端丢掉约 2.2 秒积压。
+
+剩下的下限：INCALL_MUSIC 输出约 130 ms，在厂商 HAL 里，`PERFORMANCE_MODE_LOW_LATENCY` 减不了。SwiftWire 跨两个局域网的抖动要靠约 80 ms 的队列吸收；两台机器在同一个局域网直连时应该会小，没量。端到端（Mac 嘴到对方耳朵）没量：G100 S 没插 SIM，不能当对端。

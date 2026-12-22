@@ -86,7 +86,9 @@ abstract interface class CallAudioDevice {
 /// that follows is the same). Bursts that drain by themselves are kept. Bytes are 24 kHz s16le
 /// (48 a ms).
 class PlayoutBound {
-  PlayoutBound({this.targetBytes = 60 * 48, this.limitBytes = 200 * 48, this.window = const Duration(seconds: 1)});
+  /// The defaults sit above what the player itself keeps queued (measured on calls 2026-12-22:
+  /// 100–140 ms counted at .dataRendered over SwiftWire), so only a build-up is cut, not jitter.
+  PlayoutBound({this.targetBytes = 120 * 48, this.limitBytes = 300 * 48, this.window = const Duration(seconds: 1)});
 
   final int targetBytes;
   final int limitBytes;
