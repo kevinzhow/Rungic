@@ -42,3 +42,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    # 麦克风测试's test phrase (lib/src/app/audio_debug.dart): 24 kHz mono s16le, made with macOS say.
+    - assets/test_speech_24k_s16le.pcm

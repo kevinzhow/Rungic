@@ -1,4 +1,6 @@
+import AudioToolbox
 import AVFoundation
+import CoreAudio
 
 /// One call's audio on this Mac (docs/123 §6): the microphone to 24 kHz mono s16le in 20 ms chunks
 /// for the call's uplink, and the phone's downlink played back. Voice processing on the engine's
@@ -17,8 +19,14 @@ final class CallAudioEngine {
   private var silence: DispatchSourceTimer?
   private let chunkBytes = 960
 
-  /// [sink] is called on the main queue with each uplink chunk.
-  func start(microphone: Bool, _ sink: @escaping (Data) -> Void) throws {
+  /// Once started with the microphone: the format the input node delivers and the device it
+  /// reads (with voice processing on, Apple's aggregate device), for 麦克风测试.
+  private(set) var captureFormat: AVAudioFormat?
+  private(set) var captureDevice: AudioDeviceID?
+
+  /// [sink] is called on the main queue with each uplink chunk. A call always has
+  /// [voiceProcessing]; 麦克风测试 turns it off to compare.
+  func start(microphone: Bool, voiceProcessing: Bool = true, _ sink: @escaping (Data) -> Void) throws {
     stop()
     let engine = AVAudioEngine()
     guard let toPlayback = AVAudioConverter(from: wire, to: playback) else {
@@ -28,7 +36,7 @@ final class CallAudioEngine {
     engine.attach(player)
     engine.connect(player, to: engine.mainMixerNode, format: playback)
     if microphone {
-      try tapMicrophone(of: engine, sink)
+      try tapMicrophone(of: engine, voiceProcessing: voiceProcessing, sink)
     } else {
       let timer = DispatchSource.makeTimerSource(queue: .main)
       let chunk = Data(count: chunkBytes)              // 20 ms of silence
@@ -45,10 +53,12 @@ final class CallAudioEngine {
     self.toPlayback = toPlayback
   }
 
-  private func tapMicrophone(of engine: AVAudioEngine, _ sink: @escaping (Data) -> Void) throws {
+  private func tapMicrophone(of engine: AVAudioEngine, voiceProcessing: Bool, _ sink: @escaping (Data) -> Void) throws {
     let input = engine.inputNode
-    try input.setVoiceProcessingEnabled(true)
+    try input.setVoiceProcessingEnabled(voiceProcessing)
     let captured = input.outputFormat(forBus: 0)
+    captureFormat = captured
+    captureDevice = AudioInputs.current(of: input)
     guard let toWire = AVAudioConverter(from: captured, to: wire) else {
       throw NSError(domain: "RungicLink", code: 1, userInfo: [NSLocalizedDescriptionKey: "unsupported audio format \(captured)"])
     }
@@ -90,6 +100,8 @@ final class CallAudioEngine {
     engine.stop()
     if usesMicrophone { try? engine.inputNode.setVoiceProcessingEnabled(false) }
     usesMicrophone = false
+    captureFormat = nil
+    captureDevice = nil
     self.engine = nil
     player = nil
     toPlayback = nil
@@ -112,5 +124,94 @@ final class CallAudioEngine {
       return buffer
     }
     return error == nil && output.frameLength > 0 ? output : nil
+  }
+}
+
+/// The Mac's audio inputs as CoreAudio sees them (麦克风测试).
+enum AudioInputs {
+  private static func address(_ selector: AudioObjectPropertySelector,
+                              _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+  }
+
+  static func defaultInput() -> AudioDeviceID? {
+    var query = address(kAudioHardwarePropertyDefaultInputDevice)
+    var id = AudioDeviceID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &query, 0, nil, &size, &id)
+    return status == noErr && id != kAudioObjectUnknown ? id : nil
+  }
+
+  /// Every device with at least one input channel.
+  static func all() -> [AudioDeviceID] {
+    var query = address(kAudioHardwarePropertyDevices)
+    var size: UInt32 = 0
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    guard AudioObjectGetPropertyDataSize(system, &query, 0, nil, &size) == noErr, size > 0 else { return [] }
+    var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+    guard AudioObjectGetPropertyData(system, &query, 0, nil, &size, &ids) == noErr else { return [] }
+    return ids.filter { inputChannels($0) > 0 }
+  }
+
+  /// The device an engine's input node reads.
+  static func current(of input: AVAudioInputNode) -> AudioDeviceID? {
+    guard let unit = input.audioUnit else { return nil }
+    var id = AudioDeviceID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    let status = AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, &size)
+    return status == noErr && id != kAudioObjectUnknown ? id : nil
+  }
+
+  static func name(_ id: AudioDeviceID) -> String? {
+    var query = address(kAudioObjectPropertyName)
+    var value: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    let status = withUnsafeMutablePointer(to: &value) { AudioObjectGetPropertyData(id, &query, 0, nil, &size, $0) }
+    guard status == noErr, let value else { return nil }
+    return value.takeRetainedValue() as String
+  }
+
+  static func inputChannels(_ id: AudioDeviceID) -> Int {
+    var query = address(kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(id, &query, 0, nil, &size) == noErr, size > 0 else { return 0 }
+    let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { raw.deallocate() }
+    guard AudioObjectGetPropertyData(id, &query, 0, nil, &size, raw) == noErr else { return 0 }
+    let buffers = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+    return buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
+  }
+
+  static func sampleRate(_ id: AudioDeviceID) -> Double {
+    var query = address(kAudioDevicePropertyNominalSampleRate)
+    var rate = Float64(0)
+    var size = UInt32(MemoryLayout<Float64>.size)
+    return AudioObjectGetPropertyData(id, &query, 0, nil, &size, &rate) == noErr ? rate : 0
+  }
+
+  static func transport(_ id: AudioDeviceID) -> String {
+    var query = address(kAudioDevicePropertyTransportType)
+    var type = UInt32(0)
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    guard AudioObjectGetPropertyData(id, &query, 0, nil, &size, &type) == noErr else { return "" }
+    switch type {
+    case kAudioDeviceTransportTypeBuiltIn: return "builtIn"
+    case kAudioDeviceTransportTypeUSB: return "usb"
+    case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return "bluetooth"
+    case kAudioDeviceTransportTypeVirtual: return "virtual"
+    case kAudioDeviceTransportTypeAggregate: return "aggregate"
+    case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: return "display"
+    case kAudioDeviceTransportTypeAirPlay: return "airplay"
+    case kAudioDeviceTransportTypeContinuityCaptureWired, kAudioDeviceTransportTypeContinuityCaptureWireless: return "continuity"
+    case 0: return ""
+    default:
+      let bytes = withUnsafeBytes(of: type.bigEndian) { Array($0) }
+      return String(bytes: bytes, encoding: .ascii) ?? "\(type)"
+    }
+  }
+
+  static func describe(_ id: AudioDeviceID) -> [String: Any] {
+    ["id": Int(id), "name": name(id) ?? "\(id)", "sampleRate": sampleRate(id), "channels": inputChannels(id),
+     "transport": transport(id)]
   }
 }

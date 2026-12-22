@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../protocol/models.dart';
 import 'app.dart';
+import 'mic_test_page.dart';
 import 'sim_choice.dart';
 
 String callStateLabel(CallState state) => switch (state) {
@@ -29,6 +30,7 @@ class _CallsPageState extends State<CallsPage> {
   final _number = TextEditingController();
   String? _account;
   bool _keypad = false;
+  bool _debug = false;
 
   @override
   void initState() {
@@ -141,9 +143,14 @@ class _CallsPageState extends State<CallsPage> {
                     ? '接通后声音转到这台电脑上'
                     : !here
                     ? '声音在手机上'
+                    : widget.services.native.callAudio.debug.loop
+                    ? '正在用测试语音代替麦克风（调试）'
                     : widget.services.native.callAudio.microphone
                         ? '回声消除已打开'
-                        : '这台电脑没有可用的麦克风：你听得到对方，对方听不到你',
+                        : switch (widget.services.native.callAudio.started['reason']) {
+                            'denied' => '没有麦克风权限：你听得到对方，对方听不到你（设置 › 麦克风测试）',
+                            _ => '这台电脑没有可用的麦克风：你听得到对方，对方听不到你',
+                          },
                 value: here || waiting,
                 onChanged: (on) => on ? calls.takeOver(call.id) : calls.release(),
               ),
@@ -158,6 +165,14 @@ class _CallsPageState extends State<CallsPage> {
                       CharcoalButton(size: CharcoalButtonSize.small, onPressed: () => calls.key(call, digit), child: Text(digit)),
                   ],
                 ),
+              if (here) ...[
+                CharcoalLinkButton(onPressed: () => setState(() => _debug = !_debug), child: Text(_debug ? '收起调试' : '调试：电平与测试语音')),
+                if (_debug) ...[
+                  UplinkLevel(debug: widget.services.native.callAudio.debug),
+                  const CharcoalGap(CharcoalSpace.sm),
+                  TestSpeechControls(debug: widget.services.native.callAudio.debug),
+                ],
+              ],
             ],
           ],
         ),

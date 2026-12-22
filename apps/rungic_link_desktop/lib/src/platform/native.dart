@@ -7,6 +7,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../app/audio_debug.dart';
 import '../protocol/identity.dart';
 import '../protocol/streams.dart';
 
@@ -66,7 +67,17 @@ class NativeBridge {
 
   late final SecretStore keychain = _Keychain();
 
-  late final CallAudioDevice callAudio = _CallAudio();
+  late final NativeCallAudio callAudio = NativeCallAudio();
+
+  /// 麦克风测试: the microphone permission, AVCaptureDevice's default and CoreAudio's inputs.
+  Future<MicrophoneInfo> microphoneInfo() async =>
+      MicrophoneInfo.fromMap(await _channel.invokeMapMethod<Object?, Object?>('micInfo') ?? const {});
+
+  /// Asks for the microphone (the system asks only while it is `notDetermined`); true if allowed.
+  Future<bool> requestMicrophone() async => await _channel.invokeMethod<bool>('micRequestAccess') ?? false;
+
+  /// System Settings › Privacy & Security › Microphone.
+  Future<void> openMicrophoneSettings() => _channel.invokeMethod('micOpenSettings');
 }
 
 class _Keychain implements SecretStore {
@@ -79,23 +90,48 @@ class _Keychain implements SecretStore {
   Future<void> write(String key, String value) => _channel.invokeMethod('keychainWrite', {'key': key, 'value': value});
 }
 
-/// AVAudioEngine with voice processing (macos/Runner/CallAudioEngine.swift).
-class _CallAudio implements CallAudioDevice {
+/// AVAudioEngine with voice processing (macos/Runner/CallAudioEngine.swift). Every uplink chunk
+/// passes through [debug] (the test phrase, the level meter), for a call and 麦克风测试 alike.
+class NativeCallAudio implements CallAudioDevice {
   static const _channel = NativeBridge._channel;
   StreamSubscription<Object?>? _microphone;
+  StreamController<Uint8List>? _chunks;
+
+  final debug = UplinkDebug(loadSpeech: () async {
+    final data = await rootBundle.load(testSpeechAsset);
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  });
 
   @override
   bool microphone = true;
 
+  /// What the last start reported: `reason` (`noDevice`, `denied`) when there is no microphone,
+  /// the `device` and `format` the engine captures from, `voiceProcessing`.
+  Map<String, Object?> started = const {};
+
   @override
-  Stream<Uint8List> start() {
+  Stream<Uint8List> start() => capture();
+
+  /// [start], the call's own capture path; 麦克风测试 can turn [voiceProcessing] (Apple's echo
+  /// canceller) off to compare.
+  ///
+  /// One capture at a time (one engine, one event channel): a new one ends the previous one's
+  /// stream first, so a call taking over from 麦克风测试 keeps its microphone.
+  Stream<Uint8List> capture({bool voiceProcessing = true}) {
     final chunks = StreamController<Uint8List>();
     chunks.onListen = () async {
+      final previous = _chunks;
+      _chunks = chunks;
+      await _microphone?.cancel();
+      _microphone = null;
+      if (previous != null && !previous.isClosed) unawaited(previous.close());
+      started = const {};
       try {
-        final started = await _channel.invokeMapMethod<String, Object?>('audioStart');
-        microphone = started?['microphone'] != false;
+        started = await _channel.invokeMapMethod<String, Object?>('audioStart', {'voiceProcessing': voiceProcessing}) ?? const {};
+        microphone = started['microphone'] != false;
+        debug.restart();
         _microphone = NativeBridge._microphone.receiveBroadcastStream().listen(
-          (chunk) => chunks.add(chunk as Uint8List),
+          (chunk) => chunks.add(debug.process(chunk as Uint8List)),
           onError: chunks.addError,
         );
       } on PlatformException catch (e) {
@@ -103,7 +139,12 @@ class _CallAudio implements CallAudioDevice {
         await chunks.close();
       }
     };
-    chunks.onCancel = () => _microphone?.cancel();
+    chunks.onCancel = () async {
+      if (!identical(_chunks, chunks)) return;       // already replaced by a newer capture
+      _chunks = null;
+      await _microphone?.cancel();
+      _microphone = null;
+    };
     return chunks.stream;
   }
 
@@ -112,6 +153,7 @@ class _CallAudio implements CallAudioDevice {
 
   @override
   Future<void> stop() async {
+    _chunks = null;
     await _microphone?.cancel();
     _microphone = null;
     await _channel.invokeMethod('audioStop');
