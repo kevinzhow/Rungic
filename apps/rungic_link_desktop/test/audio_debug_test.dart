@@ -157,11 +157,13 @@ void main() {
     late List<String> calls;
     late MockStreamHandlerEventSink? sink;
     late String transport;                              // of the default input micInfo reports
+    late bool switchFails;
 
     setUp(() {
       calls = [];
       sink = null;
       transport = 'builtIn';
+      switchFails = false;
       final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(native, (call) async {
         calls.add('${call.method} ${call.arguments ?? ''}'.trim());
@@ -171,7 +173,12 @@ void main() {
             'defaultInput': {'name': 'input', 'sampleRate': 48000.0, 'channels': 2, 'transport': transport},
           },
           'audioStart' => {'microphone': true, 'voiceProcessing': (call.arguments as Map)['voiceProcessing'], 'device': 'Mac mini Speakers'},
-          'audioDropVoiceProcessing' => {'microphone': true, 'voiceProcessing': false, 'device': 'CADefaultDeviceAggregate'},
+          'audioSetVoiceProcessing' when switchFails => throw PlatformException(code: 'audio', message: 'VPIO failed'),
+          'audioSetVoiceProcessing' => {
+            'microphone': true,
+            'voiceProcessing': (call.arguments as Map)['on'],
+            'device': (call.arguments as Map)['on'] == true ? 'Mac mini Speakers' : 'CADefaultDeviceAggregate',
+          },
           _ => null,
         };
       });
@@ -232,7 +239,7 @@ void main() {
         sink!.success(constant(0));
       }
       await pumpEventQueue();
-      expect(calls, isNot(contains('audioDropVoiceProcessing')));
+      expect(calls, isNot(contains('audioSetVoiceProcessing {on: false}')));
     });
 
     // covers: desktop.rungic-link-mac/E5
@@ -249,10 +256,10 @@ void main() {
         sink!.success(constant(0));
       }
       await pumpEventQueue();
-      expect(calls, isNot(contains('audioDropVoiceProcessing')));
+      expect(calls, isNot(contains('audioSetVoiceProcessing {on: false}')));
       sink!.success(constant(0));
       await pumpEventQueue();
-      expect(calls.where((c) => c == 'audioDropVoiceProcessing'), hasLength(1));
+      expect(calls.where((c) => c == 'audioSetVoiceProcessing {on: false}'), hasLength(1));
       expect(audio.started, containsPair('fallback', true));
       expect(audio.started, containsPair('voiceProcessing', false));
       expect(audio.started, containsPair('device', 'CADefaultDeviceAggregate'));
@@ -261,8 +268,54 @@ void main() {
         sink!.success(constant(0));                      // still silent: no flapping
       }
       await pumpEventQueue();
-      expect(calls.where((c) => c == 'audioDropVoiceProcessing'), hasLength(1));
+      expect(calls.where((c) => c == 'audioSetVoiceProcessing {on: false}'), hasLength(1));
       expect(got, hasLength(275));                       // no chunk lost on the way
+    });
+
+    // covers: desktop.rungic-link-mac/E5
+    test('the call card switch flips voice processing mid-call; the safety net still fires at most once', () async {
+      transport = 'virtual';
+      final audio = NativeCallAudio();
+      final got = <Uint8List>[];
+      var done = false;
+      audio.start().listen(got.add, onDone: () => done = true);
+      await pumpEventQueue();
+      expect(audio.started['voiceProcessing'], isFalse);
+      expect(echoCancellationHint(audio.started), '输入是虚拟或聚合设备，默认不开');
+
+      await audio.setVoiceProcessing(true);
+      expect(calls.last, 'audioSetVoiceProcessing {on: true}');
+      expect(audio.started, containsPair('voiceProcessing', true));
+      expect(echoCancellationHint(audio.started), isNull);
+      for (var i = 0; i < 75; i++) {
+        sink!.success(constant(0));
+      }
+      await pumpEventQueue();
+      expect(calls.last, 'audioSetVoiceProcessing {on: false}');
+      expect(echoCancellationHint(audio.started), '回声消除输出静音，已关闭');
+
+      await audio.setVoiceProcessing(true);             // the user insists: no flapping back
+      for (var i = 0; i < 200; i++) {
+        sink!.success(constant(0));
+      }
+      await pumpEventQueue();
+      expect(calls.last, 'audioSetVoiceProcessing {on: true}');
+      expect(audio.started['voiceProcessing'], isTrue);
+      expect((got.length, done), (275, false));         // the call's stream went on throughout
+      expect(calls.where((c) => c == 'audioStop'), isEmpty);
+    });
+
+    // covers: desktop.rungic-link-mac/E5
+    test('a switch the engine cannot make keeps the old setting and the call', () async {
+      final audio = NativeCallAudio();
+      Object? error;
+      audio.start().listen((_) {}, onError: (Object e) => error = e);
+      await pumpEventQueue();
+      switchFails = true;
+      await audio.setVoiceProcessing(false);
+      expect(error, isNull);
+      expect(audio.started['voiceProcessing'], isTrue);
+      expect(echoCancellationHint(audio.started), '切换失败，保持原样：VPIO failed');
     });
 
     // covers: desktop.rungic-link-mac/E6
@@ -276,7 +329,7 @@ void main() {
         sink!.success(constant(0));
       }
       await pumpEventQueue();
-      expect(calls, isNot(contains('audioDropVoiceProcessing')));
+      expect(calls, isNot(contains('audioSetVoiceProcessing {on: false}')));
       expect(audio.started['auto'], isFalse);
     });
   });

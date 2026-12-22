@@ -85,12 +85,18 @@ final class CallAudioEngine {
   /// Whether the microphone is tapped with voice processing on.
   var voiceProcessing: Bool { usesMicrophone && (engine?.inputNode.isVoiceProcessingEnabled ?? false) }
 
-  /// Voice processing delivered nothing but zeros (measured on a virtual input device): the same
-  /// capture again without it, to the same sink, for the rest of the call. Sound of the phone's
-  /// already queued for playback is dropped.
-  func dropVoiceProcessing() throws {
-    guard let sink, voiceProcessing else { return }
-    try start(microphone: true, voiceProcessing: false, sink)
+  /// The call card's 回声消除 switch, and the safety net when voice processing delivers nothing
+  /// but zeros (measured on a virtual input device): the same capture again with [on], to the
+  /// same sink, the call going on. Sound of the phone's already queued for playback is dropped.
+  /// If the new setting cannot start, the old one comes back and the error is thrown.
+  func setVoiceProcessing(_ on: Bool) throws {
+    guard let sink, usesMicrophone, on != voiceProcessing else { return }
+    do {
+      try start(microphone: true, voiceProcessing: on, sink)
+    } catch {
+      try? start(microphone: true, voiceProcessing: !on, sink)
+      throw error
+    }
   }
 
   func play(_ pcm: Data) {

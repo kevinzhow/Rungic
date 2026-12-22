@@ -98,6 +98,9 @@ class NativeCallAudio extends ChangeNotifier implements CallAudioDevice {
   StreamSubscription<Object?>? _microphone;
   StreamController<Uint8List>? _chunks;
 
+  /// The current capture's safety net (automatic captures only, see [capture]).
+  SilenceWatch? _watch;
+
   final debug = UplinkDebug(loadSpeech: () async {
     final data = await rootBundle.load(testSpeechAsset);
     return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
@@ -119,9 +122,10 @@ class NativeCallAudio extends ChangeNotifier implements CallAudioDevice {
   Stream<Uint8List> start() => capture();
 
   /// [start], the call's own capture path. [VoiceProcessing.auto] (a call) decides on the
-  /// system's default input ([voiceProcessingFor]) and, if voice processing then delivers only
-  /// zeros for 1.5 s, drops it for the rest of the capture, once. 麦克风测试 can force it on or off
-  /// to compare (no safety net then).
+  /// system's default input ([voiceProcessingFor]); the call card's switch changes it later
+  /// ([setVoiceProcessing]). Whenever voice processing is on and delivers only zeros for 1.5 s it
+  /// is switched off, at most once per capture. 麦克风测试 can force it on or off to compare (no
+  /// safety net then).
   ///
   /// One capture at a time (one engine, one event channel): a new one ends the previous one's
   /// stream first, so a call taking over from 麦克风测试 keeps its microphone.
@@ -146,11 +150,13 @@ class NativeCallAudio extends ChangeNotifier implements CallAudioDevice {
         microphone = started['microphone'] != false;
         debug.restart();
         notifyListeners();
-        final watch = auto && started['voiceProcessing'] == true ? SilenceWatch() : null;
+        final watch = _watch = auto ? SilenceWatch() : null;
         _microphone = NativeBridge._microphone.receiveBroadcastStream().listen(
           (chunk) {
             final raw = chunk as Uint8List;
-            if (watch != null && watch.add(raw)) unawaited(_dropVoiceProcessing(chunks));
+            if (watch != null && started['voiceProcessing'] == true && watch.add(raw)) {
+              unawaited(setVoiceProcessing(false, fallback: true));
+            }
             chunks.add(debug.process(raw));
           },
           onError: chunks.addError,
@@ -177,16 +183,23 @@ class NativeCallAudio extends ChangeNotifier implements CallAudioDevice {
     }
   }
 
-  /// The engine restarts the microphone without voice processing; the chunks keep coming on the
-  /// same event channel.
-  Future<void> _dropVoiceProcessing(StreamController<Uint8List> chunks) async {
+  /// The call card's 回声消除 switch: the engine restarts the microphone with voice processing
+  /// [on] (or off), the call and its stream going on; [fallback] when the safety net did it.
+  /// Without a microphone there is nothing to switch. If the engine cannot start with the new
+  /// setting it keeps the old one and [started] carries the `switchError`; the call goes on.
+  Future<void> setVoiceProcessing(bool on, {bool fallback = false}) async {
+    final chunks = _chunks;
+    if (chunks == null || !microphone) return;
     try {
-      final reply = await _channel.invokeMapMethod<String, Object?>('audioDropVoiceProcessing');
+      final reply = await _channel.invokeMapMethod<String, Object?>('audioSetVoiceProcessing', {'on': on});
       if (!identical(_chunks, chunks)) return;
-      started = {...started, ...?reply, 'voiceProcessing': false, 'fallback': true};
+      _watch?.reset();
+      started = {...started, ...?reply, 'auto': false, 'fallback': fallback}..remove('switchError');
       notifyListeners();
     } on PlatformException catch (e) {
-      if (identical(_chunks, chunks)) chunks.addError(e);
+      if (!identical(_chunks, chunks)) return;
+      started = {...started, 'switchError': e.message ?? e.code};
+      notifyListeners();
     }
   }
 
@@ -196,6 +209,7 @@ class NativeCallAudio extends ChangeNotifier implements CallAudioDevice {
   @override
   Future<void> stop() async {
     _chunks = null;
+    _watch = null;
     await _microphone?.cancel();
     _microphone = null;
     await _channel.invokeMethod('audioStop');

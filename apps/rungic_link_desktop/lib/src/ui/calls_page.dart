@@ -2,6 +2,7 @@ import 'package:charcoal_icons/charcoal_icons.dart';
 import 'package:charcoal_ui/charcoal_ui.dart';
 import 'package:flutter/material.dart';
 
+import '../app/audio_debug.dart';
 import '../protocol/models.dart';
 import 'app.dart';
 import 'mic_test_page.dart';
@@ -55,7 +56,7 @@ class _CallsPageState extends State<CallsPage> {
       title: const Text('电话'),
     ),
     body: ListenableBuilder(
-      listenable: Listenable.merge([widget.services.calls, widget.services.native.callAudio]),
+      listenable: Listenable.merge([widget.services.calls, widget.services.native.callAudio, widget.services.native.callAudio.debug]),
       builder: (context, _) {
         final center = widget.services.calls;
         final live = center.live;
@@ -115,6 +116,7 @@ class _CallsPageState extends State<CallsPage> {
   List<Widget> _call(Call call) {
     final calls = widget.services.calls;
     final here = calls.audio?.callId == call.id;
+    final audio = widget.services.native.callAudio;
     final waiting = calls.waitingForAudio(call.id);
     return [
       CharcoalCard(
@@ -143,21 +145,26 @@ class _CallsPageState extends State<CallsPage> {
                     ? '接通后声音转到这台电脑上'
                     : !here
                     ? '声音在手机上'
-                    : widget.services.native.callAudio.debug.loop
+                    : audio.debug.loop
                     ? '正在用测试语音代替麦克风（调试）'
-                    : widget.services.native.callAudio.microphone
-                        ? switch (widget.services.native.callAudio.started) {
-                            {'fallback': true} => '回声消除输出静音，已关闭',
-                            {'voiceProcessing': false} => '输入是虚拟或聚合设备，没开回声消除',
-                            _ => '回声消除已打开',
-                          }
-                        : switch (widget.services.native.callAudio.started['reason']) {
+                    : audio.microphone
+                        ? null
+                        : switch (audio.started['reason']) {
                             'denied' => '没有麦克风权限：你听得到对方，对方听不到你（设置 › 麦克风测试）',
                             _ => '这台电脑没有可用的麦克风：你听得到对方，对方听不到你',
                           },
                 value: here || waiting,
                 onChanged: (on) => on ? calls.takeOver(call.id) : calls.release(),
               ),
+              if (here && audio.microphone) ...[
+                const CharcoalGap(CharcoalSpace.sm),
+                CharcoalSwitchField(
+                  label: '回声消除',
+                  hint: echoCancellationHint(audio.started),
+                  value: audio.started['voiceProcessing'] == true,
+                  onChanged: audio.setVoiceProcessing,
+                ),
+              ],
               const CharcoalGap(CharcoalSpace.sm),
               CharcoalLinkButton(onPressed: () => setState(() => _keypad = !_keypad), child: Text(_keypad ? '收起按键' : '按键')),
               if (_keypad)
@@ -172,9 +179,9 @@ class _CallsPageState extends State<CallsPage> {
               if (here) ...[
                 CharcoalLinkButton(onPressed: () => setState(() => _debug = !_debug), child: Text(_debug ? '收起调试' : '调试：电平与测试语音')),
                 if (_debug) ...[
-                  UplinkLevel(debug: widget.services.native.callAudio.debug),
+                  UplinkLevel(debug: audio.debug),
                   const CharcoalGap(CharcoalSpace.sm),
-                  TestSpeechControls(debug: widget.services.native.callAudio.debug),
+                  TestSpeechControls(debug: audio.debug),
                 ],
               ],
             ],

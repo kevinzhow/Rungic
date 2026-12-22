@@ -179,18 +179,30 @@ const _noAcousticPath = {'virtual', 'aggregate'};
 /// aggregate one. [input] is the system's default input, which the call's engine reads.
 bool voiceProcessingFor(AudioInput? input) => input == null || !_noAcousticPath.contains(input.transport);
 
+/// The hint under the call card's 回声消除 switch, from what the capture reported
+/// (NativeCallAudio.started): why it is off, or that switching failed.
+String? echoCancellationHint(Map<String, Object?> started) => switch (started) {
+  {'switchError': final Object error} => '切换失败，保持原样：$error',
+  {'fallback': true} => '回声消除输出静音，已关闭',
+  {'auto': true, 'voiceProcessing': false} => '输入是虚拟或聚合设备，默认不开',
+  _ => null,
+};
+
 /// Whether [chunk] (s16le) is exactly zero throughout.
 bool allZero(Uint8List chunk) => chunk.every((byte) => byte == 0);
 
 /// The safety net under voice processing: [add] the microphone's own chunks (before the test
-/// phrase replaces any); true once, when [limit] chunks in a row (1.5 s) were exactly zero.
-/// Real microphones, even quiet ones, are never exactly zero for that long.
+/// phrase replaces any) while it is on; true once, when [limit] chunks in a row (1.5 s) were
+/// exactly zero. Real microphones, even quiet ones, are never exactly zero for that long.
+/// [reset] after switching (the count starts over; a net that fired stays spent: no flapping).
 class SilenceWatch {
   SilenceWatch({this.limit = 75});
 
   final int limit;
   int _zeros = 0;
   bool fired = false;
+
+  void reset() => _zeros = 0;
 
   bool add(Uint8List chunk) {
     if (fired) return false;

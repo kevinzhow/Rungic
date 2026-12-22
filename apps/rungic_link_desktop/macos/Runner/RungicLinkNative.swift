@@ -81,9 +81,9 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
       } else {
         AVCaptureDevice.requestAccess(for: .audio) { granted in begin(granted, granted ? nil : "denied") }
       }
-    case "audioDropVoiceProcessing":
+    case "audioSetVoiceProcessing":
       do {
-        try audio.dropVoiceProcessing()
+        try audio.setVoiceProcessing(args["on"] as? Bool ?? true)
         result(captureInfo(microphone: true, reason: nil))
       } catch {
         result(FlutterError(code: "audio", message: error.localizedDescription, details: nil))
