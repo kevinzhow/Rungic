@@ -1129,7 +1129,7 @@ features:
       - id: E2
         text: 控制连接每次都核对手机证书的 id，不是配对的那台就在发送任何内容前断开。请求按 id 对上回复，推送夹在中间不影响；回应手机的 ping，30 秒收不到数据先 ping，90 秒收不到任何数据断开。
       - id: E3
-        text: 已配对的手机所有已知地址并行连接，局域网地址先发起 300 ms，先完成 TLS 且 id 对上的胜出；断开后自动重连；hello 报的端口存进配对记录，局域网上发现手机换了端口或地址就跟过去。电脑上移除手机时通知手机忘掉这台电脑。
+        text: 用户选哪条路就只走哪条路，不偷偷换：填写的地址（组网名、10.77 组网地址、别的 IP 或域名，可带端口）只连它，不看局域网广告，连不上就显示不在线和原因；在局域网里选的手机跟着它的广告走（按 id 对上，地址变了也跟上），广告里的几个地址并行连，先完成 TLS 且 id 对上的胜出。别的路上见过的地址不记进配对记录，旧记录只留配对时的那个。设置页显示连接方式和地址，可以换地址或改用局域网，换了就只走新的路。断开后自动重连；hello 报的端口存进配对记录。电脑上移除手机时通知手机忘掉这台电脑。
       - id: E4
         text: 远程桌面经 rl-rdp/1：电脑在 127.0.0.1 开临时端口，RemoteSurfaceKit 连它，字节原样到手机的 RemoteSurface Host，RDP 证书按 desktop.session 的指纹固定、不问用户；请求的尺寸和缩放总是手机自己的（desktop.session 没给时不连接、不猜），从不改。手机锁屏要 PIN 时不连接，显示“手机已锁屏，直接在键盘上输 PIN”和已输位数的圆点，数字、退格、回车逐键经 desktop.unlock 转给手机，解开后直接打开远程桌面；PIN 不存、不进日志。通话声音经 rl-audio/1：先发格式行，收到 ok 后双向 24 kHz PCM；手机拒绝时显示它给的原因。
       - id: E5
@@ -1174,20 +1174,29 @@ features:
       - id: E1
         text: Android 原生层实现 macOS 的通道：钥匙在 Android Keystore（AES-256-GCM），配对后前台服务和常驻通知保持连接（connectedDevice，通话声音在这台设备时加 microphone）；新短信通知可回复，来电通知（CallStyle 加全屏，锁屏时亮屏）可接听或拒接；通话声音用 AudioRecord（VOICE_COMMUNICATION，系统回声消除、降噪、自动增益）和 AudioTrack，24 kHz 单声道 16 位，每 20 ms 960 字节；电话页可切扬声器；麦克风和通知权限在用到时才问。Android 屏的工具条在窄屏横在画面下面，按钮是触控尺寸，有“键盘”。
         device: 回声消除的实际效果、真实网关、锁屏密码下的来电、Android 屏（scrcpy）要在真手机上看；模拟器上看过配对、短信、通知、通话声音字节和来电通知（docs/123“在模拟器上看过的”）。
-        gap: 还没有和真实 Rungic 手机联调，arm64 包没有装到真机上。
+        gap: 远程桌面、连接方式和配对已在模拟器上对真实 G100 网关看过（docs/123）；arm64 包没有装到真机上，短信、电话没有对真实网关在 Android 客户端上看过。
       - id: E2
         text: 界面按窗口宽度分三档（compactBelow 600、expandedFrom 960，记号和 Rungic 记号放在一起）：窄是一栏，短信列表点进会话、返回或系统返回键回到列表，分区在底部；中是分区按钮一列加列表和详情并排；宽是原来的侧栏三栏。拉宽拉窄时打开的会话和输入的号码保留。
       - id: E3
         text: 平台只在一处读（LinkCapabilities）：有没有菜单栏和小窗、往窗口拖文件、⌘ 键先给画面、触屏优先、扬声器可选、远程桌面画面在 Flutter 下面、句子里称呼这台设备（这台电脑 / 这台设备）、配对时的 platform。页面不按平台排版。
       - id: E4
         text: 远程桌面在 Android 上沿用 RemoteSurface 的做法：librdpbridge.so 用 RemoteSurface 固定提交的 native/build-android.sh 按 ABI 编，tool/build-android.sh 放进 APK 并检查不为空；画面是 Flutter 下面的 SurfaceView，远程桌面页清出画面的洞并自己画底色，窗口底色在页面打开期间不画。页面避开状态栏和导航栏，软键盘弹起时让出位置。
-        device: 画面内容要接真实的 RemoteSurface Host；模拟器上接 Weston 14 只验证了引擎加载、连接和视频 Surface 建立，Weston 没有发画面。
+        device: 2026-12-22 模拟器对真实 G100（RemoteSurface Host）有画面（GFX H.264，MediaCodec 解码）；Weston 14 的 RDP 后端不发 GFX，看不到画面。
+      - id: E5
+        text: 配对进行中（从连接到结束）应用算“已配对”，前台服务和常驻通知（“正在配对…”）一直开着，配对结束（成功、失败、取消、离开配对页）就收起。Android 15 起，没有前台服务的后台应用会被断网并销毁 socket；不这样做，看完数字切去别的应用时配对连接在几秒内就断了。
+        device: 模拟器（Android 16）对演示网关看过：没有这条时按 Home 后 7 秒网关记配对结束，netpolicy 显示 blocked=APP_BACKGROUND。
+      - id: E6
+        text: 手机的 Linux 桌面在触屏设备上手指就是光标（点哪里就点哪里），画面下面一条“键盘”按钮打开系统键盘；输入法提交的文字按 RDP Unicode 发，换行发回车键，退格、回车、方向键等按键发扫描码（输入法发来的按键没有扫描码，按键的含义换成 USB 键）。
     pitfalls:
       - text: Android 16 会把一个应用未分组的通知自动归成一组并把组员标成静音：普通通知形式的来电在通知栏里已有短信时不响铃。来电用 CallStyle（需要全屏 Intent）后不被这样分组。
         docs: [docs/123-rungic-link.md]
       - text: 通知的 Intent 带 data URI 时，FlutterActivity 默认把它当深链接推给 Flutter 的路由，Link 没有路由会抛异常；清单里要 flutter_deeplinking_enabled=false。
         docs: [docs/123-rungic-link.md]
       - text: remote_surface_kit 在 Android 上用 BlendMode.clear 清洞，只清它所在的图层；页面下面任何不透明的底色（包括应用根部的底色）都会把洞填成白色。
+        docs: [docs/123-rungic-link.md]
+      - text: Android 15 起，没有前台服务的后台应用被断网（netpolicy blocked=APP_BACKGROUND），已有的 socket 被系统销毁；只在已配对后才开前台服务的应用，配对途中切到后台就断。
+        docs: [docs/123-rungic-link.md]
+      - text: 输入法发来的按键（退格、回车）和 adb input keyevent 没有扫描码，Flutter 在 Android 上把它们的 physicalKey 放在 Android 平面（0x11 << 32 | keyCode），不是 USB HID 键；按 physicalKey 查扫描码会查不到，要按 logicalKey 换回 USB 键。
         docs: [docs/123-rungic-link.md]
     code:
       - apps/rungic_link_desktop/

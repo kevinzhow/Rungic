@@ -46,6 +46,12 @@ class CallCenter extends ChangeNotifier {
   /// Whether [callId]'s sound comes here once it connects.
   bool waitingForAudio(String callId) => _wanted.contains(callId);
 
+  /// The call whose sound is on its way here: its audio stream is opening.
+  String? _moving;
+
+  /// Whether [callId] is connected and its sound is being moved here (the stream is opening).
+  bool movingAudio(String callId) => _moving == callId;
+
   bool get granted => link.grants.contains('calls');
 
   List<Call> get live => calls.where((c) => c.live).toList();
@@ -71,9 +77,17 @@ class CallCenter extends ChangeNotifier {
     await refresh();
   });
 
-  /// Answered here, so talked here.
+  /// Answered here, so talked here: chosen from the first moment, so the card never says 在手机上
+  /// while the answer and the audio stream are on their way (the call connects before they are).
   Future<void> answer(Call call) => _run(() async {
-    await link.request('call.answer', {'call': call.id});
+    _wanted.add(call.id);
+    notifyListeners();
+    try {
+      await link.request('call.answer', {'call': call.id});
+    } on LinkError {
+      _wanted.remove(call.id);
+      rethrow;
+    }
     await takeOver(call.id);
   });
 
@@ -84,15 +98,31 @@ class CallCenter extends ChangeNotifier {
   /// §6: the call's sound on this computer, now if the call is connected, else once it connects;
   /// [release] gives it back to the phone.
   Future<void> takeOver(String callId) async {
-    if (audio?.callId == callId) return;
-    await release();
+    // Already here, or on its way (the call connecting and the answer's reply both ask).
+    if (audio?.callId == callId || _moving == callId) return;
     if (calls.where((c) => c.id == callId).firstOrNull?.state != CallState.active) {
-      _wanted.add(callId);
+      // Wanted before anything waits: if it connects meanwhile, _update takes it from here.
+      _moving = null;
+      _wanted
+        ..clear()
+        ..add(callId);
+      await _stopAudio();
       notifyListeners();
       return;
     }
+    // Marked before anything waits, so no listener sees the call with its sound nowhere.
+    _wanted.clear();
+    _moving = callId;
+    await _stopAudio();
+    notifyListeners();
     try {
-      final started = audio = await CallAudio.start(link.openStream, native.callAudio, callId, onStats: _logStats());
+      final started = await CallAudio.start(link.openStream, native.callAudio, callId, onStats: _logStats());
+      if (_moving != callId) {
+        // Given back to the phone (or another call taken) while it opened.
+        await started.stop();
+        return;
+      }
+      audio = started;
       unawaited(started.done.whenComplete(() {
         if (identical(audio, started)) {
           audio = null;
@@ -103,8 +133,10 @@ class CallCenter extends ChangeNotifier {
       error = null;
     } on Object catch (e) {
       error = e is LinkError ? e : LinkError('failed', '$e');
+    } finally {
+      if (_moving == callId) _moving = null;
+      notifyListeners();
     }
-    notifyListeners();
   }
 
   void Function(Map<String, Object?>)? _logStats() {
@@ -126,10 +158,15 @@ class CallCenter extends ChangeNotifier {
 
   Future<void> release() async {
     _wanted.clear();
+    _moving = null;
+    await _stopAudio();
+    notifyListeners();
+  }
+
+  Future<void> _stopAudio() async {
     final current = audio;
     audio = null;
     await current?.stop();
-    notifyListeners();
   }
 
   Future<void> _run(Future<void> Function() action) async {

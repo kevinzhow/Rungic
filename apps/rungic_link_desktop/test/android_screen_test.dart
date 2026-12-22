@@ -241,6 +241,32 @@ void main() {
     expect(sent.take(), isEmpty);
   });
 
+  // covers: desktop.rungic-link-android-client/E6
+  test('keys from an on-screen keyboard, which have no scan code, are found by their meaning', () {
+    // Flutter on Android names a key without a scan code (an input method's Backspace, `adb shell
+    // input keyevent`) in its Android plane: 0x11 << 32 | Android key code (KEYCODE_DEL is 67).
+    final sent = _Sent();
+    final k = sent.keyboard;
+    for (final (code, logical, scancode) in [
+      (67, LogicalKeyboardKey.backspace, '0xe'),
+      (66, LogicalKeyboardKey.enter, '0x1c'),
+      (112, LogicalKeyboardKey.delete, '0x153'),
+      (21, LogicalKeyboardKey.arrowLeft, '0x14b'),
+    ]) {
+      final key = PhysicalKeyboardKey(0x1100000000 | code);
+      expect(k.handle(_down(key, logical)), KeyEventResult.handled, reason: '$logical');
+      expect(
+        k.handle(KeyUpEvent(physicalKey: key, logicalKey: logical, timeStamp: Duration.zero)),
+        KeyEventResult.handled,
+      );
+      expect(sent.take(), ['+$scancode', '-$scancode'], reason: '$logical');
+    }
+    // A key that is neither stays with the input method.
+    expect(k.handle(_down(const PhysicalKeyboardKey(0x1100000000 | 29), LogicalKeyboardKey.keyA)),
+        KeyEventResult.ignored);
+    expect(sent.take(), isEmpty);
+  });
+
   // covers: desktop.rungic-link-android/E5
   test('focus leaving the picture lets go of every key still held on the phone', () {
     final sent = _Sent();

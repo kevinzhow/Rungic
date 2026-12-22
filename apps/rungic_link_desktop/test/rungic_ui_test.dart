@@ -1,11 +1,16 @@
 // Link's Rungic components keep the QML components' states (docs/87, docs/102), and the pages say
 // what Kevin asked for (docs/123 “界面：Rungic 设计系统”).
 
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rungic_link_desktop/src/platform/capabilities.dart';
+import 'package:rungic_link_desktop/src/protocol/connection.dart';
 import 'package:rungic_link_desktop/src/protocol/models.dart';
 import 'package:rungic_link_desktop/src/protocol/phone_link.dart';
+import 'package:rungic_link_desktop/src/protocol/store.dart';
 import 'package:rungic_link_desktop/src/ui/app.dart';
 import 'package:rungic_link_desktop/src/ui/calls_page.dart';
 import 'package:rungic_link_desktop/src/ui/rungic/rungic.dart';
@@ -322,6 +327,79 @@ void main() {
     await tester.pump();
     expect(find.text('麦克风测试'), findsOneWidget);
     expect(find.text('用测试语音代替麦克风'), findsOneWidget);
+  });
+
+  // covers: desktop.rungic-link-mac/E3
+  testWidgets('settings shows how the phone is reached, and changing the address is a choice made there', (tester) async {
+    for (final (size, capabilities) in [(const Size(1100, 1400), LinkCapabilities.macos), (const Size(390, 844), LinkCapabilities.android)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final services = fakeServices(capabilities: capabilities);
+      final link = services.link as FakeLink;
+      await tester.pumpWidget(RungicLinkApp(services: services, home: SettingsPage(services: services)));
+      await tester.pump();
+      expect(find.text('连接方式'), findsOneWidget);
+      expect(find.text('局域网 · 192.168.31.86'), findsOneWidget, reason: '$size');
+
+      await tester.tap(find.text('高级'));
+      await tester.pump();
+      await tester.enterText(find.descendant(of: find.byWidgetPredicate((w) => w is RField && w.label == '换一个地址'), matching: find.byType(EditableText)), '10.77.0.26');
+      await tester.pump();
+      await tester.ensureVisible(find.widgetWithText(RPillButton, '改用这个地址'));
+      await tester.tap(find.widgetWithText(RPillButton, '改用这个地址'));
+      await tester.pump();
+      expect(link.chosen, [const PhoneAddress('10.77.0.26', LinkRoute.mesh)]);
+      expect(find.text('SwiftWire 组网 · 10.77.0.26'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  // covers: desktop.rungic-link-android-client/E5
+  testWidgets('a pairing under way keeps the app on the network in the background, until the attempt ends', (tester) async {
+    // Android 15+ cuts a background app without a foreground service off the network and destroys
+    // its sockets (seen on the emulator: blocked=APP_BACKGROUND, the gateway's pairing ended 7 s
+    // after Home). The foreground service runs while Dart's `status` says paired.
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final services = fakeServices(status: LinkStatus.unpaired, capabilities: LinkCapabilities.android);
+    final statuses = <Map<Object?, Object?>>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('rungic_link/native'), (call) async {
+      if (call.method == 'status') statuses.add(call.arguments as Map<Object?, Object?>);
+      return null;
+    });
+    // A phone that takes the connection and says nothing: the attempt stays under way.
+    final server = (await tester.runAsync(() => ServerSocket.bind('127.0.0.1', 0)))!;
+    final held = <Socket>[];
+    server.listen(held.add);
+    await tester.pumpWidget(RungicLinkApp(services: services));
+    await tester.pump();
+    expect(statuses.last['paired'], false);
+
+    await tester.enterText(find.descendant(of: find.byWidgetPredicate((w) => w is RField && w.label == '手机地址'),
+        matching: find.byType(EditableText)), '127.0.0.1:${server.port}');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(RPrimaryButton, '连接'));
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pump();
+    expect(statuses.last['paired'], true);
+    expect(statuses.last['tooltip'], contains('正在配对'));
+
+    // The phone goes away: the attempt ends, and with it the service.
+    await tester.runAsync(() async {
+      for (final socket in held) {
+        socket.destroy();
+      }
+      await server.close();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await tester.pump();
+    expect(statuses.last['paired'], false);
+    expect(find.widgetWithText(RPrimaryButton, '连接'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
   });
 
   // covers: desktop.rungic-link-mac/E8

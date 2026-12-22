@@ -106,6 +106,6 @@ String phoneName(String? name) {
 String routeLabel(LinkRoute? route) => switch (route) {
   LinkRoute.lan => '局域网',
   LinkRoute.mesh => 'SwiftWire 组网',
-  LinkRoute.manual => '手动添加的地址',
+  LinkRoute.manual => '填写的地址',
   null => '',
 };

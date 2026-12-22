@@ -1,6 +1,7 @@
-/// The paired phone, kept connected (docs/123 §2, §5): races its known addresses, reads `hello`
-/// (and stores the port it reports), answers pings, reconnects when the connection ends and
-/// re-races when the LAN shows the phone again.
+/// The paired phone, kept connected (docs/123 §2, §5) by the route the person chose and no other:
+/// a typed address as typed, a phone found on the LAN by its adverts. Reads `hello` (and stores the
+/// port it reports), answers pings, reconnects when the connection ends and, on the LAN, when the
+/// phone is seen again.
 library;
 
 import 'dart:async';
@@ -62,9 +63,20 @@ class PhoneLink extends ChangeNotifier {
   int _attempt = 0;
   bool _connecting = false;
   bool _disposed = false;
+  bool _pairing = false;
   final _events = StreamController<Event>.broadcast();
 
   PhoneRecord? get phone => _phone;
+
+  /// A pairing is under way here (the pair page, from connecting until it ends). Android keeps its
+  /// foreground service for it: Android 15+ cuts a background app without one off the network and
+  /// destroys its sockets, which ended pairings whose person switched apps to read the digits.
+  bool get pairing => _pairing;
+  set pairing(bool on) {
+    if (_pairing == on) return;
+    _pairing = on;
+    if (!_disposed) notifyListeners();
+  }
   LinkStatus get status => _status;
   Hello? get hello => _hello;
   DeviceStatus? get device => _device;
@@ -78,7 +90,9 @@ class PhoneLink extends ChangeNotifier {
   Stream<Event> get events => _events.stream;
 
   Future<void> start() async {
-    _phone = (await store.load()).firstOrNull;
+    final stored = (await store.load()).firstOrNull;
+    _phone = stored?.chosenOnly();
+    if (_phone != null && !identical(_phone, stored)) await store.save([_phone!]);
     adverts?.addListener(_advertsChanged);
     _set(_phone == null ? LinkStatus.unpaired : LinkStatus.offline);
     connectNow();
@@ -89,7 +103,7 @@ class PhoneLink extends ChangeNotifier {
     final record = PhoneRecord(
       id: paired.phoneId,
       name: paired.name,
-      addresses: [PhoneAddress(paired.endpoint.host, paired.endpoint.route)],
+      addresses: [_chosen(paired.endpoint)],
       port: paired.endpoint.port,
       grants: paired.grants,
     );
@@ -99,12 +113,27 @@ class PhoneLink extends ChangeNotifier {
     connectNow();
   }
 
-  /// Adds a mesh name or a typed address to the paired phone.
-  Future<void> addAddress(PhoneAddress address) async {
+  /// The address pairing went to, as the person chose it: a LAN phone found by its advert, or
+  /// what was typed (its port only when one was typed).
+  static PhoneAddress _chosen(Endpoint endpoint) => PhoneAddress(
+    endpoint.host,
+    endpoint.route,
+    port: endpoint.route == LinkRoute.lan || endpoint.port == defaultPort ? null : endpoint.port,
+  );
+
+  /// The person chose another way to reach the phone (设置): from now on only [address] (§2).
+  Future<void> setAddress(PhoneAddress address) async {
     final phone = _phone;
     if (phone == null) return;
-    await _save(phone.remember(address));
-    if (_status != LinkStatus.online) connectNow();
+    await _save(phone.copyWith(addresses: [address]));
+    final control = _control;
+    _control = null;
+    _hello = null;
+    control?.close();
+    _attempt = 0;
+    _retry?.cancel();
+    _set(LinkStatus.connecting);       // a connection under way to the old address is dropped, then this
+    connectNow();
   }
 
   /// Removes the phone here, and tells it to forget this computer if it is online (§4).
@@ -120,17 +149,27 @@ class PhoneLink extends ChangeNotifier {
     _set(LinkStatus.unpaired);
   }
 
-  /// The addresses to race: the LAN's adverts of this phone, then the stored ones.
-  List<Endpoint> candidates() {
+  /// This phone's adverts on the LAN now (设置 offers 改用局域网 with them).
+  List<PhoneAdvert> get seenOnLan {
     final phone = _phone;
     if (phone == null) return const [];
-    final seen = <Endpoint>{
-      for (final advert in adverts?.value ?? const <PhoneAdvert>[])
-        if (advert.idPrefix == phone.idPrefix)
-          for (final host in advert.hosts) Endpoint(host, advert.port, route: LinkRoute.lan),
-      for (final address in phone.addresses) Endpoint(address.host, phone.portOrDefault, route: address.route),
+    return [for (final advert in adverts?.value ?? const <PhoneAdvert>[]) if (advert.idPrefix == phone.idPrefix) advert];
+  }
+
+  /// Where to connect (§2), only by the chosen route: a typed address as typed; a LAN phone where
+  /// its adverts are now (matched by id), else where it was last seen on the LAN.
+  List<Endpoint> candidates() {
+    final phone = _phone;
+    final address = phone?.addresses.firstOrNull;
+    if (phone == null || address == null) return const [];
+    if (address.route != LinkRoute.lan) {
+      return [Endpoint(address.host, address.port ?? phone.portOrDefault, route: address.route)];
+    }
+    final advertised = <Endpoint>{
+      for (final advert in seenOnLan)
+        for (final host in advert.hosts) Endpoint(host, advert.port, route: LinkRoute.lan),
     };
-    return seen.toList();
+    return advertised.isNotEmpty ? advertised.toList() : [Endpoint(address.host, phone.portOrDefault, route: LinkRoute.lan)];
   }
 
   Future<Map<String, Object?>> request(String op, [Map<String, Object?> params = const {}]) {
@@ -214,11 +253,12 @@ class PhoneLink extends ChangeNotifier {
     if (_status == LinkStatus.connecting) connectNow();      // abandoned: re-paired meanwhile
   }
 
-  /// The record after a `hello` on [endpoint]: the reported port (§5), the LAN address used.
+  /// The record after a `hello` on [endpoint]: the reported port (§5); a LAN phone's address where
+  /// it was reached. A typed address stays as typed.
   PhoneRecord _updated(PhoneRecord phone, Hello hello, Endpoint endpoint) {
-    var next = phone.copyWith(port: hello.port, grants: hello.grants, name: hello.name.isEmpty ? null : hello.name);
-    if (endpoint.route == LinkRoute.lan) next = next.remember(PhoneAddress(endpoint.host, LinkRoute.lan));
-    return next;
+    final next = phone.copyWith(port: hello.port, grants: hello.grants, name: hello.name.isEmpty ? null : hello.name);
+    final lan = endpoint.route == LinkRoute.lan && next.addresses.firstOrNull?.route == LinkRoute.lan;
+    return lan ? next.copyWith(addresses: [PhoneAddress(endpoint.host, LinkRoute.lan)]) : next;
   }
 
   void _lost(LinkConnection control, LinkError? error) {
@@ -238,8 +278,9 @@ class PhoneLink extends ChangeNotifier {
     _retry = Timer(delay, connectNow);
   }
 
+  /// The LAN changed: a LAN phone is tried again; a typed address does not care.
   void _advertsChanged() {
-    if (_status == LinkStatus.offline) connectNow();
+    if (_status == LinkStatus.offline && _phone?.addresses.firstOrNull?.route == LinkRoute.lan) connectNow();
   }
 
   void _onEvent(Event event) {

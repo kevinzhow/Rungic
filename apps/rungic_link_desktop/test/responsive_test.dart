@@ -6,6 +6,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rungic_link_desktop/src/platform/capabilities.dart';
@@ -240,5 +241,57 @@ void main() {
       expect(ground(), opaque, reason: capabilities.platform);
       await _close(tester);
     }
+  });
+
+  // covers: desktop.rungic-link-android-client/E1
+  testWidgets('a tap on a text’s notification shows its conversation, from another page', (tester) async {
+    // Emulator, 2026-12-22: the tap opened the app at the list. macOS names the tap differently.
+    for (final (capabilities, action) in [
+      (LinkCapabilities.android, 'open'),
+      (LinkCapabilities.macos, 'com.apple.UNNotificationDefaultActionIdentifier'),
+    ]) {
+      await _show(tester, _compact, section: Section.calls, capabilities: capabilities);
+      expect(_list, findsNothing);
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'rungic_link/native',
+        const StandardMethodCodec().encodeMethodCall(MethodCall('notificationAction', {
+          'id': 'sms-inbox-41',
+          'action': action,
+          'info': {'address': '10086'},
+        })),
+        (_) {},
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(_conversation, findsOneWidget, reason: capabilities.platform);
+      expect(find.text('【中国移动】流量已使用 80%'), findsNothing, reason: 'the conversation, not the list');
+      await _close(tester);
+    }
+  });
+
+  // covers: desktop.rungic-link-android-client/E1
+  testWidgets('a sender named by its 【brand】 keeps the name after a reply from here', (tester) async {
+    // Emulator, 2026-12-22: 京东 became 10690000 once the newest message was the reply sent from here.
+    tester.view.physicalSize = _compact;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final services = fakeServices(fixtures: {
+      'sms.threads': {
+        'threads': [
+          {'address': '10690000', 'last': _sms(52, '10690000', 'OK', box: 'sent'), 'count': 2, 'unread': 0},
+        ],
+      },
+      'sms.list': {
+        'messages': [_sms(51, '10690000', '【京东】验证码 175343，5分钟内有效。'), _sms(52, '10690000', 'OK', box: 'sent')],
+      },
+      'call.status': {'calls': const [], 'accounts': const []},
+    }, capabilities: LinkCapabilities.android);
+    await tester.pumpWidget(RungicLinkApp(services: services, home: LinkShell(services: services, initial: Section.sms)));
+    await services.sms.refresh();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('京东'), findsOneWidget);
+    expect(_list, findsOneWidget);
+    await _close(tester);
   });
 }

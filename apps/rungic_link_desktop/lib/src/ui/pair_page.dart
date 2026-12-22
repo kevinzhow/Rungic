@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import '../protocol/connection.dart';
 import '../protocol/pairing.dart';
 import '../protocol/phone_link.dart';
+import '../protocol/store.dart';
 import '../protocol/wire.dart';
 import 'app.dart';
 import 'rungic/rungic.dart';
@@ -34,20 +35,20 @@ class _PairPageState extends State<PairPage> {
   @override
   void dispose() {
     _pending?.cancel();
+    final link = widget.services.link;
+    scheduleMicrotask(() => link.pairing = false);       // not while the tree is being torn down
     _address.dispose();
     super.dispose();
   }
 
-  /// `host`, `host:port` or `[v6]:port`; a name with a dot that is not an IP is taken for a mesh
-  /// name (§2: SwiftWire names like g100.wire.net).
+  /// A pairing is under way from connecting until it ends (PhoneLink.pairing).
+  set _underWay(bool on) => widget.services.link.pairing = on;
+
+  /// What was typed (§2): used as typed, nothing else is tried.
   Endpoint? _typed() {
-    final text = _address.text.trim();
-    if (text.isEmpty) return null;
-    final uri = Uri.tryParse('tcp://$text');
-    if (uri == null || uri.host.isEmpty) return null;
-    final ip = InternetAddress.tryParse(uri.host) != null;
-    final route = !ip && uri.host.endsWith('.wire.net') ? LinkRoute.mesh : LinkRoute.manual;
-    return Endpoint(uri.host, uri.hasPort ? uri.port : defaultPort, route: route);
+    final address = typedAddress(_address.text);
+    if (address == null) return null;
+    return Endpoint(address.host, address.port ?? defaultPort, route: address.route);
   }
 
   Future<void> _start(Endpoint endpoint) async {
@@ -55,12 +56,14 @@ class _PairPageState extends State<PairPage> {
       _step = _Step.connecting;
       _problem = null;
     });
+    _underWay = true;
     try {
       final pending = await PendingPairing.start(endpoint, widget.services.identity,
           name: await _computerName(), platform: widget.services.capabilities.platform);
       _pending = pending;
       unawaited(pending.ended.then((error) {
         if (mounted && identical(_pending, pending) && _step != _Step.choose && error != null) {
+          _underWay = false;
           setState(() {
             _step = _Step.choose;
             _problem = _explain(error);
@@ -69,6 +72,7 @@ class _PairPageState extends State<PairPage> {
       }));
       setState(() => _step = _Step.compare);
     } on Object catch (error) {
+      _underWay = false;
       setState(() {
         _step = _Step.choose;
         _problem = _explain(error);
@@ -83,8 +87,10 @@ class _PairPageState extends State<PairPage> {
     try {
       final paired = await pending.confirm();
       await widget.services.link.adopt(paired);
+      _underWay = false;                                 // the link's own service takes over
     } on Object catch (error) {
       if (!mounted) return;
+      _underWay = false;
       setState(() {
         _step = _Step.choose;
         _problem = _explain(error);
@@ -95,6 +101,7 @@ class _PairPageState extends State<PairPage> {
   void _cancel() {
     _pending?.cancel();
     _pending = null;
+    _underWay = false;
     setState(() => _step = _Step.choose);
   }
 
@@ -109,7 +116,10 @@ class _PairPageState extends State<PairPage> {
 
   static String _explain(Object error) => switch (error) {
     LinkError(code: 'not_pairing') => '手机没有在“连接电脑”界面。请先在手机上打开它，再试一次。',
-    LinkError(code: 'busy') => '手机暂停了配对（失败次数太多），10 分钟后再试。',
+    // The gateway's two reasons (docs/123 §4): three failures pause pairing; one pairing at a time.
+    LinkError(code: 'busy', :final message) when message.startsWith('too many') => '手机暂停了配对（失败次数太多），10 分钟后再试。',
+    LinkError(code: 'busy') => '手机正在和另一台设备配对，等它结束再试。',
+    LinkError(code: 'superseded') => '这次配对已经由新的一次接替。',
     LinkError(code: 'rejected') => '手机上选了“不一致”或超时，没有配对。',
     LinkError(code: 'bad_commit') => '配对数据对不上，没有配对。',
     LinkError(code: 'wrong_phone') => '连上的不是同一台手机，没有配对。',
@@ -196,7 +206,7 @@ class _PairPageState extends State<PairPage> {
             RField(
               controller: _address,
               label: '手机地址',
-              placeholder: '例如 g100.wire.net 或 192.168.1.20',
+              placeholder: '例如 10.77.0.26、g100.wire.net 或 192.168.1.20',
               inputFormatters: [FilteringTextInputFormatter.deny(RegExp(r'\s'))],
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => typed == null ? null : _start(typed),

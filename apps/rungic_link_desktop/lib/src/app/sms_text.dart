@@ -93,6 +93,13 @@ String formatPhone(String address) {
   return cn.group(1) == null ? local : '+86 $local';
 }
 
+/// A service number (10086, 106…, 95…): what signs its texts with a 【brand】. A mobile number
+/// (formatPhone formats it) is a person's.
+bool isServiceNumber(String address) => formatPhone(address) == address.trim() && _digits(address).isNotEmpty;
+
+/// The same number written two ways (+86 138…, 138…; spaces, dashes).
+bool sameNumber(String a, String b) => _digits(a) == _digits(b);
+
 String _digits(String address) {
   final d = address.replaceAll(RegExp(r'\D'), '');
   return address.trim().startsWith('+86') && d.startsWith('86') ? d.substring(2) : d;

@@ -50,6 +50,48 @@ class SmsCenter extends ChangeNotifier {
       loading = false;
       notifyListeners();
     }
+    unawaited(_learnSenders());
+  }
+
+  /// The latest text each service number sent, for conversations whose newest message is one sent
+  /// from here and that are not loaded: the 【brand】 that names them is in what *they* sent, which
+  /// `sms.threads` does not carry. Without it a sender named 京东 turned into its number after a
+  /// reply (emulator, 2026-12-22).
+  final _lastIncoming = <String, SmsMessage>{};
+
+  /// At most this many conversations are looked up per refresh (`sms.list`, the newest few).
+  static const _learnAtMost = 10;
+  bool _learning = false;
+
+  Future<void> _learnSenders() async {
+    if (_learning) return;
+    _learning = true;
+    try {
+      final unknown = [
+        for (final t in threads)
+          if (!t.last.incoming && t.contact == null && isServiceNumber(t.address) &&
+              !conversations.containsKey(t.address) && !_lastIncoming.containsKey(t.address))
+            t.address,
+      ].take(_learnAtMost);
+      var learned = false;
+      for (final address in unknown) {
+        try {
+          final reply = await link.request('sms.list', {'address': address, 'limit': 20});
+          final incoming = [
+            for (final m in reply['messages'] as List? ?? const []) SmsMessage.fromJson(m as Map<String, Object?>),
+          ].where((m) => m.incoming && sameNumber(m.address, address)).fold<SmsMessage?>(null, (a, m) => a == null || m.date.isAfter(a.date) ? m : a);
+          if (incoming != null) {
+            _lastIncoming[address] = incoming;
+            learned = true;
+          }
+        } on LinkError {
+          break;                             // offline or not allowed: the numbers stay
+        }
+      }
+      if (learned) notifyListeners();
+    } finally {
+      _learning = false;
+    }
   }
 
   Future<void> open(String address) async {
@@ -98,7 +140,7 @@ class SmsCenter extends ChangeNotifier {
     final last = thread?.last;
     final messages = conversations[address];
     final latest = messages?.lastOrNull ?? last;
-    final incoming = last != null && last.incoming ? last : messages?.where((m) => m.incoming).lastOrNull;
+    final incoming = last != null && last.incoming ? last : messages?.where((m) => m.incoming).lastOrNull ?? _lastIncoming[address];
     final contact = thread?.contact ?? messages?.reversed.map((m) => m.contact).nonNulls.firstOrNull;
     return smsSender(address: address, latestText: latest?.text ?? '', incomingText: incoming?.text, contact: contact);
   }
@@ -125,6 +167,7 @@ class SmsCenter extends ChangeNotifier {
       conversation.add(message);
     }
     if (event.name == 'sms.received') {
+      _lastIncoming[message.address] = message;
       unawaited(native.notify(
         id: 'sms-${message.box}-${message.id}',
         kind: 'sms',
@@ -138,8 +181,23 @@ class SmsCenter extends ChangeNotifier {
     unawaited(refresh());
   }
 
+  /// A conversation a tap on its notification asked to show; the SMS page takes it
+  /// ([takeOpening]), the shell goes to the SMS page while it is set.
+  String? opening;
+
+  String? takeOpening() {
+    final address = opening;
+    opening = null;
+    return address;
+  }
+
   Future<void> _action(NotificationAction action) async {
     final address = action.info['address'];
+    if (action.action == 'open' && address != null) {
+      opening = address;
+      notifyListeners();
+      return;
+    }
     if (action.action == 'reply' && address != null && (action.text ?? '').trim().isNotEmpty) {
       final failed = await send(address, action.text!.trim());
       if (failed != null) {
@@ -158,6 +216,7 @@ class SmsCenter extends ChangeNotifier {
       case LinkStatus.unpaired:            // the phone was removed: its messages go with it
         threads = const [];
         conversations.clear();
+        _lastIncoming.clear();
         readProblems.clear();
         error = null;
         notifyListeners();

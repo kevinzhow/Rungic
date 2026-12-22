@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rungic_link_desktop/src/app/call_center.dart';
 import 'package:rungic_link_desktop/src/app/sms_center.dart';
@@ -31,6 +32,7 @@ class Phone {
       if (peer.alpn == Alpn.audio) {
         final header = (await peer.next())!;
         running.audio.add(header);
+        await running.audioGate?.future;
         peer.raw = (_) {};
         peer.socket.add(encodeFrame({'ok': true, ...audioFormat}));
         return;
@@ -55,6 +57,11 @@ class Phone {
           case 'call.status':
             peer.send({'id': frame['id'], 'ok': true, 'calls': running.calls,
                        'accounts': [{'id': '1', 'label': '中国电信'}, {'id': '3', 'label': '中国移动'}]});
+          case 'call.answer':
+            // As the gateway: the call connects (call.state) before the answer's reply.
+            running.calls = [for (final c in running.calls) c['id'] == frame['call'] ? {...c, 'state': 'active'} : c];
+            peer.send({'event': 'call.state', 'calls': running.calls});
+            peer.send({'id': frame['id'], 'ok': true});
           case 'call.dial' when dialed != null:
             peer.send({'id': frame['id'], 'ok': true, 'call': dialed});
           case 'sms.read':
@@ -75,6 +82,9 @@ class Phone {
   List<Map<String, Object?>> calls = [
     {'id': 'c1', 'number': '10086', 'direction': 'out', 'state': 'active', 'since': 1700000000000},
   ];
+
+  /// While set, a call-audio stream's `ok` waits for it (a slow link).
+  Completer<void>? audioGate;
 
   /// The headers of the call-audio streams the computer opened (§6).
   final audio = <Map<String, Object?>>[];
@@ -153,50 +163,121 @@ void main() {
   });
 
   // covers: desktop.rungic-link-mac/E3
-  test('follows the phone to a new port seen on the LAN', () async {
+  test('a phone paired on the LAN follows its adverts to a new address, and an impostor never wins', () async {
     final before = await Phone.start();
-    final adverts = ValueNotifier<List<PhoneAdvert>>([]);
+    final impostor = await Phone.start(identity: LinkIdentity.generate());
+    final adverts = ValueNotifier<List<PhoneAdvert>>([
+      PhoneAdvert(name: 'G100', idPrefix: phone.id.substring(0, 16), hosts: ['127.0.0.1'], port: impostor.port),
+    ]);
     final (phoneLink, store) = await link(
-      [record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.mesh)], port: before.port)],
+      [record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.lan)], port: before.port)],
       adverts: adverts,
     );
     await phoneLink.start();
-    await until(() => phoneLink.status == LinkStatus.online);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(phoneLink.status, isNot(LinkStatus.online));            // only the impostor advertises
 
-    // The gateway restarts on another port: the stored one no longer answers.
+    adverts.value = [PhoneAdvert(name: 'G100', idPrefix: phone.id.substring(0, 16), hosts: ['127.0.0.1'], port: before.port)];
+    await until(() => phoneLink.status == LinkStatus.online);
+    expect(phoneLink.endpoint?.route, LinkRoute.lan);
+
+    // The gateway restarts on another port (a DHCP change is the same): the advert follows it.
     await before.server.close();
     final after = await Phone.start();
-    await until(() => phoneLink.status == LinkStatus.offline);
+    await until(() => phoneLink.status != LinkStatus.online);
     adverts.value = [PhoneAdvert(name: 'G100', idPrefix: phone.id.substring(0, 16), hosts: ['127.0.0.1'], port: after.port)];
     await until(() => phoneLink.status == LinkStatus.online);
     expect(phoneLink.endpoint, Endpoint('127.0.0.1', after.port));
     expect(phoneLink.endpoint?.route, LinkRoute.lan);
-    expect((await store.load()).single.port, after.port);
+    final stored = (await store.load()).single;
+    expect(stored.port, after.port);
+    expect([for (final a in stored.addresses) (a.host, a.route)], [('127.0.0.1', LinkRoute.lan)]);
   });
 
   // covers: desktop.rungic-link-mac/E3
-  test('races the addresses: LAN goes first and an impostor never wins', () async {
+  test('a typed address is the only route: the LAN is never dialled, and when it fails the phone is offline', () async {
     final lan = await Phone.start();
-    final mesh = await Phone.start();
-    final impostor = await Phone.start(identity: LinkIdentity.generate());
+    final typed = await Phone.start();
     final adverts = ValueNotifier([
       PhoneAdvert(name: 'G100', idPrefix: phone.id.substring(0, 16), hosts: ['127.0.0.1'], port: lan.port),
     ]);
-    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.mesh)], port: mesh.port)], adverts: adverts);
+    for (final route in [LinkRoute.manual, LinkRoute.mesh]) {
+      final (phoneLink, store) = await link(
+        [record(addresses: [PhoneAddress('127.0.0.1', route, port: typed.port)], port: lan.port)],
+        adverts: adverts,
+      );
+      await phoneLink.start();
+      await until(() => phoneLink.status == LinkStatus.online);
+      expect(phoneLink.endpoint?.port, typed.port, reason: '$route');
+      expect(phoneLink.endpoint?.route, route);
+      expect(lan.connections, 0, reason: '$route');
+      expect([for (final a in (await store.load()).single.addresses) (a.host, a.route, a.port)],
+          [('127.0.0.1', route, typed.port)]);
+    }
+
+    // The typed address stops answering while the LAN still shows the phone: offline, with why.
+    final (phoneLink, _) = await link(
+      [record(addresses: [PhoneAddress('127.0.0.1', LinkRoute.mesh, port: typed.port)])],
+      adverts: adverts,
+    );
     await phoneLink.start();
     await until(() => phoneLink.status == LinkStatus.online);
-    expect(phoneLink.endpoint?.route, LinkRoute.lan);
-    expect(phoneLink.endpoint?.port, lan.port);
+    await typed.server.close();
+    await until(() => phoneLink.status == LinkStatus.offline);
+    adverts.value = [...adverts.value];                             // the LAN shows the phone again
+    await Future<void>.delayed(const Duration(milliseconds: 800));  // several retries (100 ms)
+    expect(phoneLink.status, isNot(LinkStatus.online));
+    expect(phoneLink.lastError, isNotNull);
+    expect(lan.connections, 0);
+  });
 
-    // Only the impostor on the LAN: the mesh address wins after the head start.
-    await phoneLink.forget();
-    final (second, _) = await link(
-      [record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.mesh)], port: mesh.port)],
-      adverts: ValueNotifier([PhoneAdvert(name: 'G100', idPrefix: phone.id.substring(0, 16), hosts: ['127.0.0.1'], port: impostor.port)]),
-    );
-    await second.start();
-    await until(() => second.status == LinkStatus.online);
-    expect(second.endpoint, Endpoint('127.0.0.1', mesh.port));
+  test('stored phones keep only the address chosen at pairing; later LAN addresses are dropped', () async {
+    // Older versions put each LAN address the phone was reached on in front of the one stored at
+    // pairing (the last). TEST-NET addresses: nothing answers there.
+    final (typedLink, typedStore) = await link([
+      record(addresses: [
+        const PhoneAddress('198.51.100.7', LinkRoute.lan),
+        const PhoneAddress('198.51.100.8', LinkRoute.lan),
+        const PhoneAddress('192.0.2.26', LinkRoute.manual),
+      ]),
+    ]);
+    await typedLink.start();
+    expect([for (final a in (await typedStore.load()).single.addresses) (a.host, a.route)],
+        [('192.0.2.26', LinkRoute.manual)]);
+    expect([for (final a in typedLink.phone!.addresses) a.host], ['192.0.2.26']);
+
+    // Paired on the LAN: it stays a LAN phone, at the newest LAN address; an added name goes.
+    final (lanLink, lanStore) = await link([
+      record(addresses: [
+        const PhoneAddress('198.51.100.9', LinkRoute.lan),
+        const PhoneAddress('g100.example.invalid', LinkRoute.mesh),
+        const PhoneAddress('198.51.100.7', LinkRoute.lan),
+      ]),
+    ]);
+    await lanLink.start();
+    expect([for (final a in (await lanStore.load()).single.addresses) (a.host, a.route)],
+        [('198.51.100.9', LinkRoute.lan)]);
+  });
+
+  test('changing the address is a choice: the link goes there and only there', () async {
+    final first = await Phone.start();
+    final second = await Phone.start();
+    final (phoneLink, store) = await link([record(addresses: [PhoneAddress('127.0.0.1', LinkRoute.manual, port: first.port)])]);
+    await phoneLink.start();
+    await until(() => phoneLink.status == LinkStatus.online && phoneLink.endpoint?.port == first.port);
+    await phoneLink.setAddress(PhoneAddress('127.0.0.1', LinkRoute.mesh, port: second.port));
+    await until(() => phoneLink.status == LinkStatus.online && phoneLink.endpoint?.port == second.port);
+    expect(phoneLink.endpoint?.route, LinkRoute.mesh);
+    expect([for (final a in (await store.load()).single.addresses) (a.route, a.port)], [(LinkRoute.mesh, second.port)]);
+  });
+
+  test('a typed address reads as its route: wire net names and addresses, others as typed', () {
+    expect(typedAddress('10.77.0.26'), const PhoneAddress('10.77.0.26', LinkRoute.mesh));
+    expect(typedAddress(' g100.wire.net '), const PhoneAddress('g100.wire.net', LinkRoute.mesh));
+    expect(typedAddress('192.168.8.144:47391'), const PhoneAddress('192.168.8.144', LinkRoute.manual, port: 47391));
+    expect(typedAddress('[fe80::1]:47390'), const PhoneAddress('fe80::1', LinkRoute.manual, port: 47390));
+    expect(typedAddress(''), isNull);
+    expect(typedAddress('a b'), isNull);
   });
 
   // covers: desktop.rungic-link-mac/E3
@@ -307,6 +388,43 @@ void main() {
     await until(() => calls.calls.single.state == CallState.active);
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(running.audio, isEmpty);
+  });
+
+  // covers: desktop.rungic-link-android-client/E1
+  test('a call answered here shows its sound here while the audio stream opens, and opens one stream', () async {
+    // Emulator, 2026-12-22: answered from the notification, the card said 在手机上 for seconds
+    // while the call was connected and its audio stream was still opening.
+    TestWidgetsFlutterBinding.ensureInitialized();
+    // The ringing call's notification.
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('rungic_link/native'), (_) async => null);
+    final running = await Phone.start();
+    running.calls = [{'id': 'c3', 'number': '02161234567', 'direction': 'in', 'state': 'ringing', 'since': 1700000000000}];
+    final (phoneLink, _) = await link([record(addresses: [const PhoneAddress('127.0.0.1', LinkRoute.manual)], port: running.port)]);
+    final calls = CallCenter(phoneLink, _SilentNative());
+    addTearDown(calls.dispose);
+    await phoneLink.start();
+    await until(() => calls.calls.isNotEmpty);
+
+    running.audioGate = Completer<void>();
+    final seen = <bool>[];
+    void look() {
+      if (calls.calls.where((c) => c.id == 'c3').firstOrNull?.state == CallState.active) {
+        seen.add(calls.audio?.callId == 'c3' || calls.waitingForAudio('c3') || calls.movingAudio('c3'));
+      }
+    }
+    calls.addListener(look);
+    final answered = calls.answer(calls.calls.single);
+    await until(() => running.audio.isNotEmpty);
+    expect(calls.movingAudio('c3'), isTrue);
+    running.audioGate!.complete();
+    await answered;
+    await until(() => calls.audio != null);
+    calls.removeListener(look);
+    expect(seen, isNotEmpty);
+    expect(seen, everyElement(isTrue));
+    expect(running.audio, hasLength(1));
+    expect(calls.movingAudio('c3'), isFalse);
   });
 }
 

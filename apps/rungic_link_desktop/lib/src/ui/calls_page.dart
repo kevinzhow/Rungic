@@ -324,6 +324,7 @@ class _CallsPageState extends State<CallsPage> {
     final audio = widget.services.native.callAudio;
     final here = calls.audio?.callId == call.id;
     final waiting = calls.waitingForAudio(call.id);
+    final moving = calls.movingAudio(call.id);
     final ringing = call.state == CallState.ringing;
     final since = call.since;
     final elapsed = since == null || call.state != CallState.active ? null : DateTime.now().difference(since);
@@ -364,11 +365,17 @@ class _CallsPageState extends State<CallsPage> {
           RListGroup(children: [
             RChoiceRow(
               title: '在$_here上',
-              subtitle: waiting ? '接通后转到$_here上' : here ? _microphoneLine(audio.microphone, audio.started) : null,
-              checked: here || waiting,
+              subtitle: waiting
+                  ? '接通后转到$_here上'
+                  : moving
+                  ? '正在转到$_here上…'
+                  : here
+                  ? _microphoneLine(audio.microphone, audio.started)
+                  : null,
+              checked: here || waiting || moving,
               onTap: () => unawaited(calls.takeOver(call.id)),
             ),
-            RChoiceRow(title: '在手机上', checked: !(here || waiting), onTap: () => unawaited(calls.release())),
+            RChoiceRow(title: '在手机上', checked: !(here || waiting || moving), onTap: () => unawaited(calls.release())),
           ]),
           if (here && audio.microphone) ...[
             const SizedBox(height: RungicTokens.spaceM),

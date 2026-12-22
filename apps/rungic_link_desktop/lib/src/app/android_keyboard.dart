@@ -61,6 +61,33 @@ bool makesCharacter(PhysicalKeyboardKey key) {
       usage == 0x64 || usage == 0x67 || usage == 0x85 || usage == 0x87 || usage == 0x89;
 }
 
+/// Keys an on-screen keyboard sends as keys rather than text, by their meaning.
+final _byMeaning = <LogicalKeyboardKey, PhysicalKeyboardKey>{
+  LogicalKeyboardKey.backspace: PhysicalKeyboardKey.backspace,
+  LogicalKeyboardKey.delete: PhysicalKeyboardKey.delete,
+  LogicalKeyboardKey.enter: PhysicalKeyboardKey.enter,
+  LogicalKeyboardKey.numpadEnter: PhysicalKeyboardKey.numpadEnter,
+  LogicalKeyboardKey.tab: PhysicalKeyboardKey.tab,
+  LogicalKeyboardKey.escape: PhysicalKeyboardKey.escape,
+  LogicalKeyboardKey.arrowUp: PhysicalKeyboardKey.arrowUp,
+  LogicalKeyboardKey.arrowDown: PhysicalKeyboardKey.arrowDown,
+  LogicalKeyboardKey.arrowLeft: PhysicalKeyboardKey.arrowLeft,
+  LogicalKeyboardKey.arrowRight: PhysicalKeyboardKey.arrowRight,
+  LogicalKeyboardKey.home: PhysicalKeyboardKey.home,
+  LogicalKeyboardKey.end: PhysicalKeyboardKey.end,
+  LogicalKeyboardKey.pageUp: PhysicalKeyboardKey.pageUp,
+  LogicalKeyboardKey.pageDown: PhysicalKeyboardKey.pageDown,
+};
+
+/// The key on a USB keyboard. Flutter on Android names a key without a scan code (an input
+/// method's Backspace or Enter, `adb shell input keyevent`) in its Android plane, which has no
+/// scancode; such keys are taken by what they mean.
+PhysicalKeyboardKey usbKey(KeyEvent event) {
+  final key = event.physicalKey;
+  if (key.usbHidUsage >> 16 == 0x7) return key;
+  return _byMeaning[event.logicalKey] ?? key;
+}
+
 /// A key whose release must not reach the phone (a shortcut handled on press).
 const _swallowed = Object();
 
@@ -85,7 +112,7 @@ class AndroidKeyboard {
   /// [composing]: the input method has marked text, so every key is its own. [textInput]: an
   /// input method is attached, so character keys go to it and come back as committed text.
   KeyEventResult handle(KeyEvent event, {bool composing = false, bool textInput = true}) {
-    final key = event.physicalKey;
+    final key = usbKey(event);
     if (event is KeyUpEvent) return _release(key);
     if (_metaKeys.contains(key)) {
       _meta.add(key);

@@ -10,8 +10,8 @@ import 'mic_test_page.dart';
 import 'rungic/rungic.dart';
 import 'shell.dart';
 
-/// 设置: the paired phone and what it allows, removing it; 高级 (folded: the port, the phone's
-/// addresses and adding one by hand, this computer's id); 调试 (folded: 麦克风测试 and the test
+/// 设置: the paired phone, how it is reached (连接方式) and what it allows, removing it; 高级
+/// (folded: the port, changing the address, this computer's id); 调试 (folded: 麦克风测试 and the test
 /// phrase).
 class SettingsPage extends StatefulWidget {
   const SettingsPage({required this.services, this.advancedOpen = false, this.debugOpen = false, super.key});
@@ -39,10 +39,11 @@ class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
-  Future<void> _add() async {
-    final host = _address.text.trim();
-    if (host.isEmpty) return;
-    await widget.services.link.addAddress(PhoneAddress(host, host.endsWith('.wire.net') ? LinkRoute.mesh : LinkRoute.manual));
+  /// The person chose another address (§2): from now on the phone is reached there and only there.
+  Future<void> _change() async {
+    final address = typedAddress(_address.text);
+    if (address == null) return;
+    await widget.services.link.setAddress(address);
     _address.clear();
     if (mounted) setState(() {});
   }
@@ -50,6 +51,18 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _forget() async {
     setState(() => _confirmRemove = false);
     await widget.services.link.forget();
+  }
+
+  /// 连接方式: the route and the address, e.g. 局域网 · 192.168.8.207 (where the phone is now when
+  /// reached over the LAN), SwiftWire 组网 · 10.77.0.26.
+  static String _route(PhoneLink link) {
+    final address = link.phone?.addresses.firstOrNull;
+    if (address == null) return '未设置';
+    final endpoint = link.endpoint;
+    final shown = address.route == LinkRoute.lan && endpoint != null && endpoint.route == LinkRoute.lan
+        ? endpoint.host
+        : address.shown;
+    return '${routeLabel(address.route)} · $shown';
   }
 
   static const _grantNames = {'sms': '短信', 'calls': '电话', 'desktop': '远程桌面', 'android': 'Android 屏幕'};
@@ -79,6 +92,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         subtitle: statusLine(link),
                         dot: link.status == LinkStatus.online ? RDot.positive : RDot.none,
                       ),
+                      RListRow(title: '连接方式', subtitle: _route(link)),
                       RListRow(
                         title: '允许${s.capabilities.here}使用',
                         subtitle: link.grants.isEmpty ? '无' : [for (final g in link.grants) _grantNames[g] ?? g].join('、'),
@@ -160,15 +174,14 @@ class _SettingsPageState extends State<SettingsPage> {
     final phone = s.link.phone;
     return [
       if (phone != null) ...[
-        const RSectionLabel('手机的地址', inset: RungicTokens.spaceXs),
+        const RSectionLabel('连接', inset: RungicTokens.spaceXs),
         RListGroup(children: [
           RListRow(
             title: '连接端口',
-            subtitle: '手机连上时会告诉电脑；一般不用管',
+            subtitle: '手机连上时会告诉${s.capabilities.here}；一般不用管',
             value: '${phone.portOrDefault}',
             valueMono: true,
           ),
-          for (final address in phone.addresses) RListRow(title: address.host, subtitle: routeLabel(address.route)),
         ]),
         const RSectionLabel('这台手机', inset: RungicTokens.spaceXs),
         RListGroup(children: [
@@ -179,26 +192,32 @@ class _SettingsPageState extends State<SettingsPage> {
             valueMono: true,
           ),
         ]),
-        const RSectionLabel('手动添加手机地址', inset: RungicTokens.spaceXs),
-        Row(
+        const RSectionLabel('换一个连接方式', inset: RungicTokens.spaceXs),
+        RField(
+          controller: _address,
+          label: '换一个地址',
+          placeholder: '例如 10.77.0.26、g100.wire.net 或 192.168.1.20',
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => unawaited(_change()),
+        ),
+        const SizedBox(height: RungicTokens.spaceS),
+        Wrap(
+          spacing: RungicTokens.spaceS,
+          runSpacing: RungicTokens.spaceS,
           children: [
-            Expanded(
-              child: RField(
-                controller: _address,
-                label: '手机地址',
-                placeholder: '例如 g100.wire.net 或 192.168.1.20',
-                onChanged: (_) => setState(() {}),
-                onSubmitted: (_) => unawaited(_add()),
-              ),
-            ),
-            const SizedBox(width: RungicTokens.spaceS),
-            RPillButton(label: '添加', onPressed: _address.text.trim().isEmpty ? null : () => unawaited(_add())),
+            RPillButton(label: '改用这个地址', onPressed: typedAddress(_address.text) == null ? null : () => unawaited(_change())),
+            if (phone.addresses.firstOrNull?.route != LinkRoute.lan)
+              for (final advert in s.link.seenOnLan.take(1))
+                RPillButton(
+                  label: '改用局域网（${advert.hosts.first}）',
+                  onPressed: () => unawaited(s.link.setAddress(PhoneAddress(advert.hosts.first, LinkRoute.lan))),
+                ),
           ],
         ),
         const SizedBox(height: RungicTokens.spaceS),
         const Padding(
           padding: EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs),
-          child: RNote('手机不在同一个局域网时用：填 SwiftWire 组网里的名字，或手机的 IP 地址。'),
+          child: RNote('只用这里的方式连手机：连不上就显示不在线，不会自己换成别的网络。填 SwiftWire 组网里的名字或地址，或手机的 IP 地址。'),
         ),
       ],
       RSectionLabel(s.capabilities.here, inset: RungicTokens.spaceXs),

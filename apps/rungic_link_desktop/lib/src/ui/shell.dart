@@ -63,6 +63,8 @@ class _LinkShellState extends State<LinkShell> {
   void initState() {
     super.initState();
     s.link.addListener(_linkChanged);
+    // Before any page listens, so this runs first: the SMS page then takes the conversation.
+    s.sms.addListener(_smsOpening);
     _hidden = s.native.windowHidden.listen((_) => _toPanel());
     _publishStatus();
   }
@@ -70,6 +72,7 @@ class _LinkShellState extends State<LinkShell> {
   @override
   void dispose() {
     s.link.removeListener(_linkChanged);
+    s.sms.removeListener(_smsOpening);
     unawaited(_hidden?.cancel());
     super.dispose();
   }
@@ -77,6 +80,13 @@ class _LinkShellState extends State<LinkShell> {
   void _linkChanged() {
     _publishStatus();
     if (s.link.status == LinkStatus.unpaired && _section != null) _toPanel();
+  }
+
+  /// A tap on a text's notification: to the SMS page, over whatever was open (a remote desktop too).
+  void _smsOpening() {
+    if (s.sms.opening == null || !mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    if (_section != Section.sms) _open(Section.sms);
   }
 
   void _open(Section section) {
@@ -94,16 +104,18 @@ class _LinkShellState extends State<LinkShell> {
   }
 
   /// The menu-bar item (Android: the ongoing notification) follows the link: the battery beside
-  /// the icon while online.
+  /// the icon while online. A pairing under way counts as paired, so Android's foreground service
+  /// keeps the app on the network while the person reads the digits elsewhere (PhoneLink.pairing).
   void _publishStatus() {
     final link = s.link;
     final online = link.status == LinkStatus.online;
     final battery = link.device?.battery;
+    final pairing = link.status == LinkStatus.unpaired && link.pairing;
     unawaited(s.native.setStatus(
       title: online && battery != null ? '$battery%' : '',
-      tooltip: '${phoneName(link.phone?.name)} · ${statusLine(link)}',
+      tooltip: pairing ? '正在配对…' : '${phoneName(link.phone?.name)} · ${statusLine(link)}',
       online: online,
-      paired: link.status != LinkStatus.unpaired,
+      paired: link.status != LinkStatus.unpaired || pairing,
     ));
   }
 

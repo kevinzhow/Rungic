@@ -60,6 +60,9 @@ class _DesktopPageState extends State<DesktopPage> {
   // Android's screen while live (docs/124 §7).
   AndroidDevice? _device;
   AndroidKeyboard? _keyboard;
+
+  /// The on-screen keyboard's keys on the Linux desktop (touch devices), made with the session.
+  AndroidKeyboard? _desktopKeyboard;
   ClipboardSync? _clipboard;
   Transfers? _transfers;
   StreamSubscription<List<String>>? _drops;
@@ -313,6 +316,8 @@ class _DesktopPageState extends State<DesktopPage> {
 
   void _close() {
     _stopAndroid();
+    _desktopKeyboard?.releaseAll();
+    _desktopKeyboard = null;
     final controller = _controller;
     _controller = null;
     if (controller != null) {
@@ -410,6 +415,59 @@ class _DesktopPageState extends State<DesktopPage> {
     );
   }
 
+  /// The phone's desktop where fingers are the pointer (LinkCapabilities.touchFirst): the finger
+  /// is the cursor, as on the phone itself (the desktop is a phone's, made for touch), and the
+  /// keyboard is on the screen, opened from the bar under the picture; its text goes as RDP Unicode,
+  /// Enter and the keys it sends as keys (scancodes).
+  Widget _desktopTouch() {
+    final controller = _controller!;
+    final keyboard = _desktopKeyboard ??= AndroidKeyboard(
+      scancode: controller.sendScancode,
+      androidKey: (_, _) {},                        // no Android keys on the Linux desktop
+      command: (_) {},
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: AndroidInput(
+            key: _input,
+            keyboard: keyboard,
+            onText: _typeDesktop,
+            autofocus: false,
+            focusOnTap: false,
+            onFocusChange: (focused) {
+              if (mounted && focused != _keyboardOpen) setState(() => _keyboardOpen = focused);
+            },
+            child: SessionView(
+              key: ValueKey(_screen),
+              controller: controller,
+              pointerMode: PointerMode.touch,
+              autofocus: false,
+              canRequestFocus: false,
+            ),
+          ),
+        ),
+        KeyboardBar(open: _keyboardOpen, onToggle: () => _input.currentState?.toggleKeyboard()),
+      ],
+    );
+  }
+
+  /// The on-screen keyboard's text on the desktop: a new line is the Enter key, the rest Unicode.
+  void _typeDesktop(String text) {
+    final controller = _controller;
+    if (controller == null) return;
+    final lines = text.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      if (i > 0) {
+        controller
+          ..sendScancode(Scancodes.enter, true)
+          ..sendScancode(Scancodes.enter, false);
+      }
+      _typeText(lines[i]);
+    }
+  }
+
   Widget _lockedNotice() => Padding(
     padding: const EdgeInsets.fromLTRB(RungicTokens.spaceL, 0, RungicTokens.spaceL, RungicTokens.spaceS),
     child: RNotice(
@@ -448,6 +506,7 @@ class _DesktopPageState extends State<DesktopPage> {
       Expanded(
         child: switch (_phase) {
           _Phase.live when _screen == 'android' && _keyboard != null => _androidLive(),
+          _Phase.live when _screen != 'android' && widget.services.capabilities.touchFirst => _desktopTouch(),
           _Phase.live => Column(
             children: [
               if (_screen == 'android' && _androidState == 'locked') _lockedNotice(),

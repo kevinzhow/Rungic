@@ -46,16 +46,25 @@ class _SmsPageState extends State<SmsPage> {
   @override
   void initState() {
     super.initState();
+    widget.services.sms.addListener(_takeOpening);
     // refresh() notifies at once; the sidebar listening to it may be building in this same frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (widget.services.sms.takeOpening() case final address?) setState(() => _address = address);
       unawaited(widget.services.sms.refresh());
       if (_address case final address?) unawaited(widget.services.sms.open(address));
     });
   }
 
+  /// A tap on a text's notification shows its conversation (SmsCenter.opening).
+  void _takeOpening() {
+    if (!mounted) return;
+    if (widget.services.sms.takeOpening() case final address?) _select(address);
+  }
+
   @override
   void dispose() {
+    widget.services.sms.removeListener(_takeOpening);
     _text.dispose();
     _to.dispose();
     super.dispose();

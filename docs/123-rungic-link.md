@@ -19,7 +19,7 @@
 
 - 每一端有一把长期 P-256 密钥和一张自签名证书（有效期 100 年，CN 任意），生成一次后永不重签：`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 36500 -subj /CN=rungic-link`。**身份 = 证书 DER 的 SHA-256**，下文记作 `id`，以小写十六进制表示。（用整张证书而不是公钥信息，是为了两端都不必解析 ASN.1：Python `getpeercert(binary_form=True)` 与 Dart `X509Certificate.der` 直接可得。）
 - 手机：密钥与证书在 `~/.config/rungic-link/identity/`（0600）。已配对电脑列表在 `~/.config/rungic-link/peers.json`（0600）：`id`、名称、平台、允许的能力、配对时间、最近一次连接的时间与路径。
-- 电脑：私钥放系统安全存储（macOS 钥匙串，仅本机、不同步；Windows DPAPI；Linux Secret Service）。已配对手机记录 `id`、名称、已知地址列表（局域网地址、组网名，不存组网 IP）和手机最后报告的端口。
+- 电脑：私钥放系统安全存储（macOS 钥匙串，仅本机、不同步；Windows DPAPI；Linux Secret Service）。已配对手机记录 `id`、名称、**用户选的那一个地址**（见 §2）和手机最后报告的端口。
 - 证书不靠 CA 校验，只比对 `id`。地址可以随时变化，身份不变。
 
 ## 2. 发现与地址
@@ -27,7 +27,12 @@
 - **局域网**：手机经安卓 NSD 注册 `_rungic-link._tcp`，端口为网关当前端口，TXT：`v=1`、`id=<id 前 16 位>`、`name=<手机名称>`。容器内 pasta 不收发组播，所以注册由安卓侧完成（给平台桥加一个注册/注销操作）。
 - **SwiftWire**：电脑读本机 SwiftWire Agent 的 Peer 列表，或由用户填写组网名（例如 `g100.wire.net`），每次连接前现解析地址，用配对记录里的端口（没有记录时用默认 47390）做 `info` 探测（见 §4）。
 - **手填**：IP 或域名。
-- 电脑对一台已配对手机的所有已知地址**并行发起连接，先完成 TLS 且 `id` 匹配的胜出**，局域网地址比组网地址早 300 ms 发起。网络变化时断开重连，重新竞速。
+- **用户选哪条路就只走哪条路，电脑不偷偷换**（2026-12-22 Kevin：“我们填什么就用什么连，而不是说偷偷切换”）。配对时选的方式就是这台手机的连接方式，以后只在设置里由用户改：
+  - **填写的地址**（组网名、组网地址或别的 IP/域名，可带端口）：只连这个地址和端口（没填端口时用手机最后报告的端口）。不看局域网广告，连不上也不换别的地址，显示“不在线”和原因。
+  - **局域网里找到的手机**：跟着这台手机的 NSD 广告走（按 `id` 前 16 位对上），DHCP 换了地址也能跟上；广告里这台手机有几个地址就并行连，先完成 TLS 且 `id` 匹配的胜出。一时看不到广告时连它上次在局域网里的地址。不换到组网或别的地址。
+  - 电脑不把别的路上见过的地址记进配对记录。旧版本把每次连上的局域网地址都加在配对时的地址前面、一起竞速；新版本读到这样的记录时只留配对时的那个（列表最后一个）：填写的地址原样保留，配对时是局域网的留最新的局域网地址，其余删掉。
+  - 设置页显示连接方式和地址（例如“SwiftWire 组网 · 10.77.0.26”“局域网 · 192.168.8.207”），可以换一个地址，或在局域网看得到这台手机时改用局域网；换了就只走新的那条路。
+  - 组网的认法：`*.wire.net` 的名字和 10.77.0.0/16 的地址算 SwiftWire 组网（这里组网发的地址都在这个段，12-22 看到 sw0 上的 10.77.0.10、.20、.22、.26；别的段照样能连，只是显示为“填写的地址”）。经组网进来的连接在网关看来都来自 127.0.0.1（见“实现（第二片）”）。
 
 ## 3. 传输
 
@@ -64,6 +69,10 @@
 7. 手机在**两边都确认后**写入 `peers.json`，回 `{"id":4,"ok":true,"grants":["sms","calls","desktop"]}`。任一边取消（手机点“不一致”或超时 120 秒），手机回 `code: rejected` 并关闭。电脑收到成功后保存手机 `id` 与本次地址。
 
 说明：先承诺后揭示的随机数让中间人无法在看到对方随机数后挑选密钥去凑同一串数字，每次尝试猜中的概率为百万分之一（与蓝牙“数字比较”配对同理）。同一个来源 10 分钟内配对失败 3 次后，手机暂停接受配对 10 分钟。
+
+同一时间只配对一台电脑：另一台电脑发 `pair.begin` 得到 `busy`（`another computer is pairing`；失败太多的暂停也是 `busy`，`message` 以 `too many` 开头）。同一台电脑（证书相同）再发 `pair.begin` 时，新的一次顶替旧的一次：旧连接收到 `code: superseded` 后被关闭，手机上旧的数字立即撤下，只显示最新的。被顶替的那次不算失败，不计入上面的 3 次；新的一次失败照常计数。`rungic-link pair` 的控制事件 `confirm`、`failed`、`paired` 都带 `request`（请求编号）；命令行提问前先读完已到的事件，已经结束的请求、或同一台电脑已有更新请求的旧请求不再提问；回答一个已不在等待的请求时网关回 `{"event":"gone","request":n}`，命令行显示“这次配对已经断开，不用回答；等电脑重新发起。”（2026-12-22，Kevin 的 OPPO 配对时，人去别的应用看数字，客户端的配对连接被系统断开，又重新发起，命令行却还在问已断开的那次。）
+
+电脑端在配对进行中（从连接到结束）保持在线：Android 上这段时间前台服务也开着（见“实现：Android 客户端”）。
 
 移除：手机端“已连接的电脑”中移除一台，即从 `peers.json` 删去并立刻断开其所有连接；电脑端移除只删本地记录，并发 `{"op":"peer.forget"}`（若在线）。
 
@@ -317,7 +326,7 @@ python3 tools/feature_inventory.py check --strict
 
 ### 与协议的取舍、临时做法
 
-- **发现**：局域网用 NSD/Bonjour，只收 `v=1` 且 `id` 为 16 位十六进制的广告，按 id 前缀对上已配对的手机。组网名（`*.wire.net`）只能手填，第一版不读 SwiftWire 的设备列表；手填的地址按 §2 存起来，和局域网地址一起竞速。
+- **发现**：局域网用 NSD/Bonjour，只收 `v=1` 且 `id` 为 16 位十六进制的广告，按 id 前缀对上已配对的手机。组网名（`*.wire.net`）或组网地址只能手填，第一版不读 SwiftWire 的设备列表；填了就只走它，不和局域网地址竞速（§2）。
 - **证书有效期**：证书库只写 UTCTime，电脑证书有效到 2049-12-31，不是 §1 说的 100 年。
 - **远程桌面的尺寸与缩放**：Host 把请求里的缩放用到手机自己的屏幕上；RemoteSurfaceKit 的 `connect()` 和 `resize()` 都把 `desktopScale` 默认成 100，不传就会把手机上的界面缩得很小。客户端正好按 `desktop.session` 的 `width`、`height`、`scalePercent` 请求；回复里缺任何一个就不连接，告诉用户手机没有报告屏幕尺寸和缩放，不猜。客户端从不调 `resize()`：窗口大小只缩放画面。RDP 证书按 `certSha256` 固定，不一致时引擎拒绝连接。
 - **电话**：网关的 `call.mute` 回 `unavailable`，界面上没有静音按钮。
@@ -325,7 +334,7 @@ python3 tools/feature_inventory.py check --strict
 
 ### 离线测试
 
-`apps/rungic_link_desktop/test/`，Linux 上 `flutter test` 可跑：配对数字用网关的固定向量（821944 等）、承诺、身份 id 与 TLS 对端看到的一致、帧与模型；测试里起 TLS 假网关测请求对应、ping/pong、90 秒断开、错的手机、流头、拒绝的流、配对的成功/拒绝/不在配对界面；重连、跟随新端口、局域网先发、冒充的手机被丢弃、移除；远程桌面总是带手机的尺寸和缩放、缺了就不连接；再和真实的 Python 网关（`test/fixtures/gateway.py`，平台桥与 CallDaemon 用契约替身）配对、读设备状态和短信、经 rl-rdp/1 传 300 KB。
+`apps/rungic_link_desktop/test/`，Linux 上 `flutter test` 可跑：配对数字用网关的固定向量（821944 等）、承诺、身份 id 与 TLS 对端看到的一致、帧与模型；测试里起 TLS 假网关测请求对应、ping/pong、90 秒断开、错的手机、流头、拒绝的流、配对的成功/拒绝/不在配对界面；重连、跟随新端口、填写的地址只走它（不连局域网广告、连不上就不在线）、局域网手机跟着广告走、旧记录只留配对时的地址、设置里换地址、冒充的手机被丢弃、移除；远程桌面总是带手机的尺寸和缩放、缺了就不连接；再和真实的 Python 网关（`test/fixtures/gateway.py`，平台桥与 CallDaemon 用契约替身）配对、读设备状态和短信、经 rl-rdp/1 传 300 KB。
 
 ```sh
 cd apps/rungic_link_desktop && flutter analyze && flutter test
@@ -334,7 +343,7 @@ cd apps/rungic_link_desktop && flutter analyze && flutter test
 
 ### 实机验收（未做）
 
-- 局域网：电脑上出现 G100，配对时两端数字一致，手机确认后菜单栏显示电量与“局域网”；关掉 Wi-Fi 后经组网名重连，菜单栏改为 SwiftWire。
+- 局域网：电脑上出现 G100，配对时两端数字一致，手机确认后菜单栏显示电量与“局域网”；关掉 Wi-Fi 后显示不在线（不自己换到组网），在设置里改成组网地址后经组网连上，菜单栏改为 SwiftWire 组网。
 - 短信：收一条真实短信时弹通知，在通知里回复；新短信发出。
 - 电话：来电通知、在电脑上接听、接管声音后双方能听见且没有回声。
 - 远程桌面：G100 上 Host 1.4.3，经 rl-rdp/1 打开，手机屏幕的缩放不变（300%），证书指纹对不上时拒绝。
@@ -473,17 +482,27 @@ Kevin：“我们的界面要响应式”。界面按**窗口宽度**分三档�
 
 同一个 Flutter 应用（`apps/rungic_link_desktop`），多一个 `android/` 原生层（Kotlin，包名 `com.rungic.link`，minSdk 29）。协议层、页面和 macOS 共用；原生层实现和 macOS 一样的通道：`rungic_link/native`（MethodChannel）、`rungic_link/microphone`（EventChannel）、`rungic_link/android`，方法名和参数照 `RungicLinkNative.swift`。只在 Android 上多一个 `audioSpeaker`（通话走扬声器还是听筒，电话页的“扬声器”开关）。
 
-- **引擎与常驻**：FlutterEngine 放在 `LinkApplication` 里，Activity 只是它的窗口，关掉界面 Dart 和到手机的 TLS 连接照常。配对后 `LinkService` 是前台服务，常驻通知就是 Mac 菜单栏图标（标题是电量，正文是手机名、走的哪条路、网络）。为什么要前台服务：不然 Activity 退到后台后进程随时被杀，`call.state`、`sms.received` 收不到，来电和新短信也就没有通知。类型 `connectedDevice`（和另一台设备保持连接）；通话声音转到这台设备时加 `microphone`，否则退到后台麦克风会被系统静音。`START_NOT_STICKY`，与 RemoteSurface 的 SessionService 相同。
+- **引擎与常驻**：FlutterEngine 放在 `LinkApplication` 里，Activity 只是它的窗口，关掉界面 Dart 和到手机的 TLS 连接照常。配对进行中和配对后 `LinkService` 是前台服务，常驻通知就是 Mac 菜单栏图标（标题是电量，正文是手机名、走的哪条路、网络）。为什么要前台服务：不然 Activity 退到后台后进程随时被杀，`call.state`、`sms.received` 收不到，来电和新短信也就没有通知。配对途中也要：Android 15 起没有前台服务的后台应用被断网、socket 被系统销毁（模拟器 API 36 上 `dumpsys netpolicy` 显示该 uid `blocked=APP_BACKGROUND`），人切去别的应用看数字时配对连接在 7 秒内就断了，回来只能重新发起（2026-12-22 Kevin 的 OPPO 连换四组数字就是这样）。Dart 的 `status` 在配对进行中按已配对发，通知正文是“正在配对…”；配对结束就收起。类型 `connectedDevice`（和另一台设备保持连接）；通话声音转到这台设备时加 `microphone`，否则退到后台麦克风会被系统静音。`START_NOT_STICKY`，与 RemoteSurface 的 SessionService 相同。
 - **钥匙**：`keychain` 的值用 Android Keystore 里的 AES-256-GCM 密钥加密（值的名字作附加数据），密文存在应用私有的 SharedPreferences；`allowBackup=false`，不备份、不迁移。
 - **通知**：渠道“短信”（高，带“回复”输入框，在通知里回复走 `notificationAction reply`）、“来电”（高，系统铃声，重复到接听、拒接或撤回）、“连接状态”（低，常驻）、“其他”。来电在允许全屏通知时用 `Notification.CallStyle`（系统的接听 / 拒接按钮）加全屏 Intent，锁屏时亮屏并显示电话页，通话结束后不再显示在锁屏上；不允许全屏时是带“接听 / 挂断”的普通高优先级通知。为什么用 CallStyle：模拟器（API 36）上普通通知形式的来电在通知栏里已有短信时被系统归进同一个自动分组并标成静音，不响铃（`dumpsys notification` 里 `flags=…|SILENT`，`originalFlags` 没有）；CallStyle 不被这样分组。通知的 Intent 带 `rungiclink://notification/…` 只为让 PendingIntent 各不相同，`flutter_deeplinking_enabled=false`，否则点通知时 Flutter 把它当路由推入、抛异常。
 - **通话声音**：`AudioRecord`（`VOICE_COMMUNICATION`）加系统的 `AcousticEchoCanceler`、`NoiseSuppressor`、`AutomaticGainControl`（有就挂上），`AudioTrack`（`USAGE_VOICE_COMMUNICATION`），通话期间 `MODE_IN_COMMUNICATION`；上行 24 kHz 单声道 s16le，每 20 ms 一块 960 字节（`Chunker`，JVM 测试）。“回声消除”开关在 Android 上就是这三个效果器开不开（`enabled`）。扬声器用 `setCommunicationDevice`。
 - **权限**（都在用到时才问）：`INTERNET`；`CHANGE_WIFI_MULTICAST_STATE`（局域网 NSD 发现，也是 Android 14 对 connectedDevice 前台服务要求的前提权限之一）；`RECORD_AUDIO`（第一次开始通话声音时问，拒绝时通话照常、上行是静音）；`MODIFY_AUDIO_SETTINGS`（通话模式、扬声器）；`POST_NOTIFICATIONS`（手机第一次上线时问）；`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_CONNECTED_DEVICE`、`FOREGROUND_SERVICE_MICROPHONE`（上面的前台服务）；`USE_FULL_SCREEN_INTENT`（来电全屏）。不要电话、短信、通讯录权限：短信和电话都在 Rungic 手机上，这台设备只显示。
 - **远程桌面**：沿用 RemoteSurface 的 Android 做法，不另起构建。原生库用 RemoteSurface（`pubspec.yaml` 固定的提交 ef31d89）的 `native/build-android.sh` 按 ABI 编（FreeRDP 3.31.0、OpenSSL 3.5.0、OpenH264 2.6.0、Opus 1.5.2，NDK，API 29），`tool/build-android.sh` 从 `RUNGIC_RDP_NATIVE` 把每个 ABI 的 `librdpbridge.so` 等复制进 `jniLibs/` 并检查不为空；`RdpTexturePlugin.kt`、`VideoTextures.kt` 是 RemoteSurface 同名文件的原样副本（JNI 绑定在 `dev.kevinzhow.rdp_client` 包名上，所以包名不改）。画面是 Flutter 下面的 SurfaceView，`remote_surface_kit` 在画面处清出一个洞；所以 Activity 透明，远程桌面页自己画底色，打开时 `RungicFrame` 不画窗口底色（`LinkCapabilities.videoBelow`，否则洞里是白的）。
+- **手机的 Linux 桌面（触屏）**：`LinkCapabilities.touchFirst` 时手指就是光标（`PointerMode.touch`，点哪里点哪里，和在手机上一样），画面下面一条“键盘”按钮打开系统键盘（再点收起）。输入法提交的文字按 RDP Unicode 发，换行发回车键；退格、回车、方向键等按键发扫描码。输入法发来的按键没有扫描码，Flutter 在 Android 上把它们放在自己的 Android 平面（`0x11 << 32 | keyCode`），`AndroidKeyboard` 按 `logicalKey` 换回 USB 键再查扫描码（否则退格到不了手机）。
 - **Android 上没有的**：菜单栏和小窗（应用直接打开短信页，状态在常驻通知里）、往窗口里拖文件、⌘ 键先给 Android 画面、Mac 主窗口的两种模式。都由 `LinkCapabilities` 决定，页面不读平台。
 - **构建**：`RUNGIC_RDP_NATIVE=<RemoteSurface>/android/app/src/main/jniLibs tool/build-android.sh [arm64] [x64]`；release 包用 debug 密钥签名（只供测试）。
+
+### 对真实 G100 看过的（2026-12-22，K8 模拟器 API 36 x86_64）
+
+截图和录像在 K17 `/var/tmp/Alice/rl-android/evidence/`（文件名带 UTC 时间）。
+
+- 远程桌面有画面：G100 的 Plasma 桌面（GFX H.264，`c2.goldfish.h264.decoder`，`gfx`、`dec`、`presented` 计数一路涨）。手指点到 G100 的搜索框上（光标和 G100 自己的屏幕键盘出来）；“键盘”打开模拟器的系统键盘，按键打进 G100 的搜索框，退格删得掉（修了上面的扫描码之后）；转成横屏后画面按 G100 自己的竖屏尺寸重新摆放，G100 的分辨率不改。经 adb 转发和 SwiftWire 两条路 RTT 约 2–4 秒，开画面和转屏后有几秒黑（`WATCHDOG: pictures reach the screen again after …`）。
+- 之前在 Weston 上没有画面的原因：Weston 的 RDP 后端不发 GFX（推测，`gfx=0` 对 `gfx>0`），加上窗口底色盖住了画面的洞（c1a381c 已改）。
+- 连接方式：设置里把地址改成 `10.77.0.26` 后，G100 网关日志记 `rl-ctl/1 from sdk_gphone64_x86_64 (127.0.0.1)`（组网进来的都显示 127.0.0.1；经 adb 转发的显示 10.0.2.15）。在模拟器里用 iptables 挡住 10.77.0.26 后，90 秒心跳超时、再连超时，应用显示“手机不在线：…Connection timed out, host: 10.77.0.26…”和“重试”，期间没有连别的地址；放开后经组网重连。
+- 配对途中切到后台（演示网关 `--confirm-after 45`，手机 45 秒后确认）：改之前按 Home 后 7 秒网关记这次配对结束（`finished … paired:false`），进程没有被冻结（`isFrozen=false`），netpolicy 显示该 uid `procState=LAST`、`effective=APP_BACKGROUND`。改之后（配对中开前台服务）：`procState=FGS`、`effective=NONE`，连接一直在；先切走、手机确认后回来点“一致”配上了，先点“一致”再切走也在后台配上了；回来时还是同一次配对（网关只出了一组数字）。
 
 ### 在模拟器上看过的（2026-12-22，K8，API 36 x86_64，本地替身网关）
 
 替身是 `test/fixtures/demo_gateway.py`：真的网关代码加一部假手机（短信、两张卡、来电、通话声音下行 440 Hz 并统计上行字节），控制口可发 `sms`、`ring`、`end`、`status`；远程桌面接到本机的 Weston 14 RDP。看过：启动、窄屏布局、按地址配对（两端 6 位数字一致）、短信列表 / 会话 / 返回、发短信、通知里回复、复制验证码（系统剪贴板预览是那串数字）、打开会话后未读数减少、新短信通知、拨号、去电和来电的通话声音双向有字节（24 kHz × 2 字节 = 每秒约 48 KB）、麦克风权限在用时才问、扬声器切换、来电通知接听 / 拒接、息屏时来电亮屏显示电话页、远程桌面的引擎加载、经 `rl-rdp/1` 连上并建出视频 Surface。
 
-没有验证（要真手机或别的服务端）：远程桌面的画面（Weston 的 RDP 后端在初始交换后不再发数据，客户端 `gfx=0`；推测它不发客户端要的 GFX/H.264）；Android 屏（要手机上的 scrcpy）；回声消除和降噪的实际效果（模拟器麦克风全是零，开关自动关掉）；局域网 NSD 发现（替身不广播）；有锁屏密码时的来电界面；真实手机网关和 arm64 包。
+没有验证（要真手机或别的服务端）：Android 屏（要手机上的 scrcpy）；回声消除和降噪的实际效果（模拟器麦克风全是零，开关自动关掉）；局域网 NSD 发现（替身不广播）；有锁屏密码时的来电界面；arm64 包在真手机上；短信、电话对真实网关在 Android 客户端上。

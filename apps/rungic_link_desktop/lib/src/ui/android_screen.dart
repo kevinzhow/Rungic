@@ -312,6 +312,25 @@ class AndroidToolbar extends StatelessWidget {
   }
 }
 
+/// Under the phone's desktop on a touch device: 键盘 opens the on-screen keyboard for the picture
+/// (or closes it), as on Android's toolbar.
+class KeyboardBar extends StatelessWidget {
+  const KeyboardBar({required this.open, required this.onToggle, super.key});
+
+  final bool open;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: RungicTokens.spaceS, vertical: RungicTokens.spaceXs),
+    child: Row(
+      children: [
+        _HoldButton(icon: 'keyboard', label: open ? '收起键盘' : '键盘', onTap: onToggle, selected: open),
+      ],
+    ),
+  );
+}
+
 /// Browses the phone's shared storage from `/sdcard` down; a file is saved to this computer's
 /// Downloads with 存到 Mac ([saveLabel]).
 class FilesPanel extends StatefulWidget {

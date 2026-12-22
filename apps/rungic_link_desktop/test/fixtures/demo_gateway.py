@@ -4,7 +4,7 @@ emulator or a narrow Mac window: the gateway itself is the real one, only what s
 phone is stood in for (an SMS store, a call list, CallDaemon's audio, the desktop's RDP server).
 Not a test: test/fixtures/gateway.py is the automated one.
 
-    python3 test/fixtures/demo_gateway.py STATE_DIR [--port 47390] [--rdp HOST:PORT --rdp-cert PEM]
+    python3 test/fixtures/demo_gateway.py STATE_DIR [--port 47390] [--rdp HOST:PORT --rdp-cert PEM] [--confirm-after S]
 
 It listens on 127.0.0.1 (an emulator reaches it as 10.0.2.2), keeps its identity and paired
 computers in STATE_DIR (pair once, restart freely), and confirms every pairing with sms, calls and
@@ -209,9 +209,23 @@ class DemoDesktop(DesktopBackend):
 
 
 class Printing(pairing.AutoConfirmer):
+    """Prints each pairing's six digits and how it ended; with `after`, the person at the phone
+    takes that many seconds to press “一致” (to try a computer that leaves meanwhile)."""
+
+    def __init__(self, after=0.0, **kwargs):
+        super().__init__(**kwargs)
+        self.after = after
+
     async def confirm(self, request):
-        print(json.dumps({'pairing': {'code': request.code, 'name': request.name}}, ensure_ascii=False), flush=True)
+        stamp = lambda: time.strftime('%H:%M:%SZ', time.gmtime())  # noqa: E731
+        print(json.dumps({'pairing': {'code': request.code, 'name': request.name}, 'at': stamp()}, ensure_ascii=False), flush=True)
+        if self.after:
+            await asyncio.sleep(self.after)
+            print(json.dumps({'confirmed': request.code, 'at': stamp()}), flush=True)
         return await super().confirm(request)
+
+    def finished(self, request, paired):
+        print(json.dumps({'finished': request.code, 'paired': paired, 'at': time.strftime('%H:%M:%SZ', time.gmtime())}), flush=True)
 
 
 def control(phone, port):
@@ -239,6 +253,8 @@ def main():
     parser.add_argument('--port', type=int, default=47390)
     parser.add_argument('--rdp', default=None)
     parser.add_argument('--rdp-cert', default=None)
+    parser.add_argument('--confirm-after', type=float, default=0.0, metavar='SECONDS',
+                        help='the phone confirms a pairing this long after showing its digits')
     args = parser.parse_args()
     root = Path(args.state)
     phone = Phone()
@@ -255,7 +271,7 @@ def main():
     sources = [events.SmsPoller(sms, interval=1.0), events.CallPoller(calls, interval=0.5), events.DevicePoller(device)]
     gateway = Gateway(Paths(root / 'config', root / 'state', root / 'run'), backends, name='G100',
                       host='127.0.0.1', port=args.port, rdp=rdp or ('127.0.0.1', 9), sources=sources, control=False)
-    gateway.confirmer = Printing(grants=['sms', 'calls', 'desktop'])
+    gateway.confirmer = Printing(after=args.confirm_after, grants=['sms', 'calls', 'desktop'])
     threading.Thread(target=control, args=(phone, args.port + 9), daemon=True).start()
     loop = asyncio.new_event_loop()
     loop.run_until_complete(gateway.start())

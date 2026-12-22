@@ -31,7 +31,11 @@ class NativeBridge {
         final args = (call.arguments as Map).cast<String, Object?>();
         _actions.add(NotificationAction(
           id: args['id'] as String? ?? '',
-          action: args['action'] as String? ?? '',
+          action: switch (args['action'] as String? ?? '') {
+            // A click on the notification itself: macOS's name for it, Android's is `open`.
+            'com.apple.UNNotificationDefaultActionIdentifier' => 'open',
+            final action => action,
+          },
           text: args['text'] as String?,
           info: {for (final MapEntry(:key, :value) in (args['info'] as Map? ?? const {}).entries) '$key': '$value'},
         ));

@@ -63,8 +63,19 @@ class FakeLink extends PhoneLink {
           name: nameNow,
           port: 47390,
           grants: ['sms', 'calls', 'desktop', 'android'],
-          addresses: [PhoneAddress('192.168.31.86', LinkRoute.lan), PhoneAddress('g100.wire.net', LinkRoute.mesh)],
+          addresses: addressesNow,
         );
+
+  /// The phone's one address (docs/123 §2), and each address chosen in 设置, in order.
+  List<PhoneAddress> addressesNow = const [PhoneAddress('192.168.31.86', LinkRoute.lan)];
+  final chosen = <PhoneAddress>[];
+
+  @override
+  Future<void> setAddress(PhoneAddress address) async {
+    chosen.add(address);
+    addressesNow = [address];
+    notifyListeners();
+  }
 
   @override
   DeviceStatus? get device => statusNow == LinkStatus.online ? deviceNow : null;
