@@ -343,7 +343,7 @@ class TestSpeechControls extends StatelessWidget {
       children: [
         CharcoalSwitchField(
           label: '用测试语音代替麦克风',
-          hint: '循环发“转接人工。测试，一，二，三。”，通话里和上面的测试里都生效；不用时记得关掉',
+          hint: '循环发“测试，一，二，三，四，五。”，通话里和上面的测试里都生效；不用时记得关掉',
           value: debug.loop,
           onChanged: debug.setLoop,
         ),
