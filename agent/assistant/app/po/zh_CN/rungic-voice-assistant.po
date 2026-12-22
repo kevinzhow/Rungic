@@ -1699,3 +1699,200 @@ msgstr "暂时无法检查安装状态。请重新检查后再安装或登录。
 msgctxt "@info"
 msgid "Codex isn’t installed yet. Install it from Agent → Settings → Codex, then sign in to get help with your tasks."
 msgstr "尚未安装 Codex。请在 Agent → 设置 → Codex 中安装，再登录，让它协助你的任务。"
+
+msgctxt "@title"
+msgid "Connect a computer"
+msgstr "连接电脑"
+
+msgctxt "@title:group"
+msgid "Computers"
+msgstr "电脑"
+
+msgctxt "@info:status"
+msgid "Turning on Rungic Link…"
+msgstr "正在打开 Rungic Link…"
+
+msgctxt "@title"
+msgid "Another pairing is open"
+msgstr "另一个配对正在进行"
+
+msgctxt "@title"
+msgid "Rungic Link stopped"
+msgstr "Rungic Link 停止了"
+
+msgctxt "@title"
+msgid "Rungic Link isn't installed"
+msgstr "没有安装 Rungic Link"
+
+msgctxt "@title"
+msgid "Rungic Link didn't start"
+msgstr "Rungic Link 没能启动"
+
+msgctxt "@info"
+msgid "Something else on this phone is waiting for computers to pair, such as rungic-link pair in a terminal. Close it, then try again."
+msgstr "这台手机上有别的程序正在等电脑配对，例如终端里的 rungic-link pair。关掉它再试。"
+
+msgctxt "@info"
+msgid "Computers can't pair now. Try again."
+msgstr "现在电脑不能配对，请再试一次。"
+
+msgctxt "@info"
+msgid "Computers connect to this phone through Rungic Link. Install Rungic's latest update, then try again."
+msgstr "电脑通过 Rungic Link 连接这台手机。请安装 Rungic 的最新更新后再试。"
+
+msgctxt "@title"
+msgid "Rungic Link needs an update"
+msgstr "Rungic Link 需要更新"
+
+msgctxt "@title"
+msgid "Waiting for a computer"
+msgstr "等电脑来连接"
+
+msgctxt "@info %1 is the phone's name"
+msgid "On the computer, open Rungic Link and choose “%1” under Connect phone. Once you leave this page, computers can't connect any more."
+msgstr "在电脑上打开 Rungic Link，在「连接手机」里选「%1」。离开这一页，电脑就不能再连接。"
+
+msgctxt "@info"
+msgid "Rungic Link was off. It is on now and starts with the phone, so paired computers can reach it."
+msgstr "Rungic Link 原来是关着的，现在已经打开，以后随手机启动，连好的电脑随时能连上。"
+
+msgctxt "@label"
+msgid "This phone"
+msgstr "这台手机"
+
+msgctxt "@label"
+msgid "Phone address"
+msgstr "手机地址"
+
+msgctxt "@info"
+msgid "Type this on the computer if it doesn't find the phone"
+msgstr "电脑上没找到这台手机时，填这个地址"
+
+msgctxt "@title"
+msgid "Waiting for the computer"
+msgstr "等电脑确认"
+
+msgctxt "@title %1 is a computer's name"
+msgid "%1 wants to connect to this phone"
+msgstr "%1 想连接这台手机"
+
+msgctxt "@info %1 is a computer's name"
+msgid "Tap Match on %1 too."
+msgstr "请在 %1 上也点「一致」。"
+
+msgctxt "@info"
+msgid "Does the computer show the same digits as below? If nobody confirms within 2 minutes, it is cancelled."
+msgstr "电脑上显示的数字和下面一样吗？2 分钟内不确认会自动取消。"
+
+msgctxt "@info for the screen reader; %1 is the digits, spaced"
+msgid "Pairing digits %1"
+msgstr "配对数字 %1"
+
+msgctxt "@title:group"
+msgid "Allow this computer"
+msgstr "允许这台电脑"
+
+msgctxt "@title %1 is a computer's name"
+msgid "Connected to %1"
+msgstr "已连接 %1"
+
+msgctxt "@info %1 lists what the computer may use"
+msgid "The computer may now use: %1. You can change this or remove it below at any time."
+msgstr "这台电脑现在可以用：%1。随时可以在下面更改或移除。"
+
+msgctxt "@title"
+msgid "Not connected"
+msgstr "没有连接"
+
+msgctxt "@info %1 is a computer's name"
+msgid "The digits didn't match, so %1 isn't connected. If it wasn't you connecting, you can ignore this."
+msgstr "数字不一致，没有连上 %1。如果不是你在连接，不用理会。"
+
+msgctxt "@info"
+msgid "Nobody confirmed within 2 minutes, so it was cancelled. To connect, add this phone again on the computer."
+msgstr "2 分钟内没有确认，已经取消。要连接的话，在电脑上重新连接这台手机。"
+
+msgctxt "@info %1 is a computer's name"
+msgid "%1 cancelled or went away before both sides confirmed. To connect, add this phone again on the computer."
+msgstr "两边都确认之前，%1 取消了或断开了。要连接的话，在电脑上重新连接这台手机。"
+
+msgctxt "@title:group"
+msgid "Connected computers"
+msgstr "已连接的电脑"
+
+msgctxt "@action:button the digits are the same"
+msgid "Match"
+msgstr "一致"
+
+msgctxt "@action:button"
+msgid "OK"
+msgstr "知道了"
+
+msgctxt "@action:button the digits are not the same"
+msgid "Don't match"
+msgstr "不一致"
+
+msgctxt "@label a computer's state"
+msgid "State"
+msgstr "状态"
+
+msgctxt "@label"
+msgid "Paired"
+msgstr "配对时间"
+
+msgctxt "@info"
+msgid "Turning one off ends what the computer is using it for at once."
+msgstr "关掉一项，电脑上正在用的马上断开。"
+
+msgctxt "@action:button"
+msgid "Remove this computer"
+msgstr "移除这台电脑"
+
+msgctxt "@option:check what a paired computer may use"
+msgid "Text messages"
+msgstr "短信"
+
+msgctxt "@option:check what a paired computer may use"
+msgid "Calls"
+msgstr "电话"
+
+msgctxt "@option:check what a paired computer may use"
+msgid "Remote desktop"
+msgstr "远程桌面"
+
+msgctxt "@option:check what a paired computer may use"
+msgid "Android screen and control"
+msgstr "Android 画面与控制"
+
+msgctxt "@info the remote desktop grant"
+msgid "Use the phone's desktop from the computer"
+msgstr "在电脑上操作手机的桌面"
+
+msgctxt "@info the Android screen grant"
+msgid "Everything any app on the phone shows is seen on the computer"
+msgstr "手机里所有应用的内容都会在电脑上看到"
+
+msgctxt "@info separator between grants"
+msgid ", "
+msgstr "、"
+
+msgctxt "@info a computer allowed nothing"
+msgid "Nothing"
+msgstr "无"
+
+msgctxt "@info a paired computer"
+msgid "Online"
+msgstr "在线"
+
+msgctxt "@info a paired computer"
+msgid "Not connected yet"
+msgstr "还没连过"
+
+msgctxt "@info a paired computer; %1 is a time or a date"
+msgid "Last connected %1"
+msgstr "%1 连过"
+
+msgctxt "@info how many computers are paired"
+msgid "%1 computer"
+msgid_plural "%1 computers"
+msgstr[0] "%1 台"

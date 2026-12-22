@@ -12,8 +12,9 @@ from the computer already pairing (the same certificate) supersedes its older at
 connection may be dead without the phone knowing: the older one is told `superseded` and closed,
 its Confirmer request ends, and it does not count as a failure.
 
-The phone-side confirmation is a Confirmer: today the `rungic-link pair` command line (gateway.py's
-control socket), later an Android or Plasma dialog, without touching this module.
+The phone-side confirmation is a Confirmer: gateway.py's control socket hands it to whoever holds
+pairing mode there, the 连接电脑 page of the Agent app's settings (pairing_page.py) or the
+`rungic-link pair` command line, without touching this module.
 """
 import asyncio
 import base64
@@ -30,6 +31,10 @@ from .protocol import GRANTS, FramingError, LinkError, check_request, error, ok,
 LABEL = b'rungic-link-pair-v1'
 TIMEOUT_S = 120
 LOCK_FAILURES, LOCK_WINDOW_S, LOCK_PAUSE_S = 3, 600, 600
+# Why a pairing the phone showed ended without pairing (Confirmer.finished): the phone said “不一致”;
+# nobody confirmed within TIMEOUT_S; the computer went away (its own “不一致”, or its connection
+# ended); a newer attempt of the same computer took over.
+ENDINGS = ('rejected', 'timeout', 'left', 'superseded')
 PLATFORMS = ('macos', 'windows', 'linux', 'android', 'ios', 'other')
 
 
@@ -99,8 +104,8 @@ class Confirmer:
     async def confirm(self, request):
         raise NotImplementedError
 
-    def finished(self, request, paired):
-        """The pairing `request` ended: paired or not (rejected, timed out, the computer left)."""
+    def finished(self, request, paired, reason=None):
+        """The pairing `request` ended: paired, or not and `reason` says why (one of ENDINGS)."""
 
 
 class AutoConfirmer(Confirmer):
@@ -157,6 +162,7 @@ async def serve(gateway, reader, write, source):
     superseded = loop.create_future()
     deadline = loop.time() + gateway.pair_timeout     # an idle probe is not kept open either
     shown = succeeded = False
+    reason = 'left'            # how a shown request ends unless something else is known (ENDINGS)
 
     def supersede():
         if not superseded.done():
@@ -184,6 +190,7 @@ async def serve(gateway, reader, write, source):
                 return
             if not done or (decision in done and outcome(decision) is None):
                 # §4 step 7: the phone said “不一致”, or 120 s passed: rejected, and the connection ends.
+                reason = 'timeout' if not done else 'rejected'
                 await write(error(None, 'rejected', 'pairing timed out' if not done else 'rejected on the phone'))
                 return
             if frame_task not in done:
@@ -212,7 +219,7 @@ async def serve(gateway, reader, write, source):
                         raise LinkError('invalid', 'pairing already begun on this connection')
                     confirmer = gateway.confirmer
                     if confirmer is None:
-                        raise LinkError('not_pairing', 'the phone is not showing “连接电脑”')
+                        raise LinkError('not_pairing', "the phone's pairing page is not open")
                     left = gateway.lockout.remaining(source)
                     if left:
                         raise LinkError('busy', f'too many failed pairings; try again in {int(left // 60) + 1} min')
@@ -252,6 +259,7 @@ async def serve(gateway, reader, write, source):
                         return
                     grants = outcome(decision)
                     if grants is None:
+                        reason = 'rejected' if decision.done() else 'timeout'
                         await write(error(request_id, 'rejected', 'not confirmed on the phone'))
                         return
                     grants = [g for g in GRANTS if g in grants]
@@ -274,6 +282,7 @@ async def serve(gateway, reader, write, source):
         if shown and not succeeded and not superseded.done():
             gateway.lockout.fail(source)
         if shown:
-            state['confirmer'].finished(state['request'], succeeded)
+            state['confirmer'].finished(state['request'], succeeded,
+                                        None if succeeded else 'superseded' if superseded.done() else reason)
         if claim is not None:
             gateway.pairing_release(claim)

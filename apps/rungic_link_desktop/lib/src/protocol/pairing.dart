@@ -48,7 +48,7 @@ class PendingPairing {
   PendingPairing._(this._connection, this.info, this.code);
 
   /// Steps 1–5: `info`, `pair.begin`, `pair.reveal`, then the code. Fails with `not_pairing`
-  /// when the phone is not on its “连接电脑” screen, `busy` while the phone pauses pairing.
+  /// when the phone's pairing page is not open, `busy` while the phone pauses pairing.
   static Future<PendingPairing> start(
     Endpoint endpoint,
     LinkIdentity identity, {

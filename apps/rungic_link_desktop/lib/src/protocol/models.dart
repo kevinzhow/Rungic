@@ -16,7 +16,7 @@ class PhoneInfo {
   final String name;
   final String phoneId;
 
-  /// Whether the phone is on its “连接电脑” screen right now.
+  /// Whether the phone's pairing page is open right now.
   final bool pairing;
   final int version;
 }
