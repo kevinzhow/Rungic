@@ -214,6 +214,7 @@ void main() {
       // Primary buttons, enabled and disabled (the dial button), and hang up.
       expect(_contrast(c.strongInk, c.strong), greaterThanOrEqualTo(4.5), reason: '$look strongInk on strong');
       expect(_contrast(c.strongInk, c.strongHover), greaterThanOrEqualTo(4.5), reason: '$look strongInk on hover');
+      expect(_contrast(c.strongDim, c.strong), greaterThanOrEqualTo(4.5), reason: '$look strongDim on strong');
       expect(_contrast(c.dim, c.fill2), greaterThanOrEqualTo(4.5), reason: '$look disabled primary');
       expect(_contrast(c.negativeInk, c.negative), greaterThanOrEqualTo(4.5), reason: '$look negativeInk');
       expect(_contrast(c.negativeInk, c.negativeHover), greaterThanOrEqualTo(4.5), reason: '$look negativeInk on hover');

@@ -12,3 +12,4 @@ export 'list.dart';
 export 'nav.dart';
 export 'pressable.dart';
 export 'sheet.dart';
+export 'inline.dart';
