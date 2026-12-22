@@ -20,6 +20,7 @@ call audio or the RDP password; actions.log (§8) records sms.send and call.dial
 number, and pairing, forgetting and remote-desktop sessions.
 """
 import asyncio
+import fcntl
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ import signal
 import socket
 import ssl
 import struct
+import termios
 import time
 from dataclasses import dataclass, field
 
@@ -99,6 +101,8 @@ class Gateway:
         self.confirmer = None            # set while the phone is in pairing mode (“连接电脑”)
         self._pairing = False
         self.sessions = set()            # rl-ctl sessions
+        self.audio = set()               # AudioStats of the rl-audio relays now running
+        self.audio_log_every = 30.0
         self.by_peer = {}                # peer id -> set of Writer (every stream), for forgetting
         self.sources = sources if sources is not None else [
             SmsPoller(self.backends.sms), CallPoller(self.backends.calls), DevicePoller(self.backends.device),
@@ -309,7 +313,15 @@ class Gateway:
             sock.close()
             raise
         await write({'ok': True, **AUDIO_FORMAT})
-        await relay(reader, write.writer, phone_reader, phone_writer)
+        stats = AudioStats(call, write.writer, phone_writer)
+        self.audio.add(stats)
+        reporter = asyncio.ensure_future(stats.report(self.audio_log_every))
+        try:
+            await relay(reader, write.writer, phone_reader, phone_writer, counts=stats.counts)
+        finally:
+            reporter.cancel()
+            self.audio.discard(stats)
+            log.info('rl-audio ended: %s', json.dumps(stats.snapshot()))
 
     async def serve_rdp(self, reader, write, peer_id=None):
         """§7: the header, a connection to the Host, then bytes both ways. `{"screen":"android"}`
@@ -390,7 +402,8 @@ class Gateway:
                 try:
                     if op == 'status':
                         await write(ok(request_id, name=self.name, phoneId=self.phone_id, host=self.host, port=self.port,
-                                       pairing=self.confirmer is not None, connected=len(self.sessions)))
+                                       pairing=self.confirmer is not None, connected=len(self.sessions),
+                                       audio=[a.snapshot() for a in self.audio]))
                     elif op == 'peers':
                         await write(ok(request_id, peers=[{k: v for k, v in p.items() if k != 'cert'} for p in self.store.all()]))
                     elif op == 'forget':
@@ -442,16 +455,63 @@ def set_tcp_nodelay(writer):
             pass
 
 
-async def relay(a_reader, a_writer, b_reader, b_writer, chunk=65536):
-    """Bytes both ways until either side ends; then both close."""
-    async def pipe(source, target):
+def kernel_queue(writer, request):
+    """Bytes the kernel holds for a stream's socket: FIONREAD (received, not yet read) or TIOCOUTQ
+    (sent, not yet taken: for TCP unacknowledged and unsent bytes; for a unix socket an upper bound,
+    as it counts buffer overhead too). None when the socket cannot say."""
+    sock = writer.get_extra_info('socket')
+    try:
+        return struct.unpack('i', fcntl.ioctl(sock.fileno(), request, b'\0' * 4))[0]
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+class AudioStats:
+    """One rl-audio relay's counters (docs/123 通话延迟), for `rungic-link status` and the log:
+    bytes each way and, at the moment asked, what waits at this hop. `up` is computer → phone (the
+    call's uplink), `down` phone → computer. Bytes are 24 kHz s16le mono: 48 a millisecond."""
+
+    def __init__(self, call, computer, phone):
+        self.call, self.computer, self.phone = call, computer, phone
+        self.started = time.monotonic()
+        self.counts = {'up': 0, 'down': 0}
+
+    @staticmethod
+    def buffered(writer):
+        transport = writer.transport
+        return transport.get_write_buffer_size() if not transport.is_closing() else None
+
+    def snapshot(self):
+        return {'call': self.call, 'seconds': round(time.monotonic() - self.started, 3),
+                'upBytes': self.counts['up'], 'downBytes': self.counts['down'],
+                # waiting here: in the kernel from the computer (TLS records), in asyncio for the
+                # phone, and in the unix socket to CallDaemon (or the own-network relay)
+                'upTcpUnread': kernel_queue(self.computer, termios.FIONREAD),
+                'upBuffered': self.buffered(self.phone),
+                'upSocketQueued': kernel_queue(self.phone, termios.TIOCOUTQ),
+                'downSocketUnread': kernel_queue(self.phone, termios.FIONREAD),
+                'downBuffered': self.buffered(self.computer),
+                'downTcpQueued': kernel_queue(self.computer, termios.TIOCOUTQ)}
+
+    async def report(self, every):
+        while True:
+            await asyncio.sleep(every)
+            log.info('rl-audio: %s', json.dumps(self.snapshot()))
+
+
+async def relay(a_reader, a_writer, b_reader, b_writer, chunk=65536, counts=None):
+    """Bytes both ways until either side ends; then both close. With [counts], the bytes passed a → b
+    add to counts['up'], b → a to counts['down']."""
+    async def pipe(source, target, key):
         while True:
             data = await source.read(chunk)
             if not data:
                 return
             target.write(data)
+            if counts is not None:
+                counts[key] += len(data)
             await target.drain()
-    tasks = [asyncio.ensure_future(pipe(a_reader, b_writer)), asyncio.ensure_future(pipe(b_reader, a_writer))]
+    tasks = [asyncio.ensure_future(pipe(a_reader, b_writer, 'up')), asyncio.ensure_future(pipe(b_reader, a_writer, 'down'))]
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:

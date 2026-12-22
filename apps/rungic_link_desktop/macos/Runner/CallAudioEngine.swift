@@ -19,6 +19,25 @@ final class CallAudioEngine {
   private var silence: DispatchSourceTimer?
   private let chunkBytes = 960
 
+  /// Latency counters (docs/123 通话延迟), read by [stats]. Capture: the buffers the input
+  /// delivers (their size, in the capture's frames) and how old a buffer's first sample is when it
+  /// reaches the main queue, where the uplink chunks are cut. Playback: frames scheduled and frames
+  /// the player has rendered; the difference is the phone's sound waiting in the player (the
+  /// output's own latency, outputLatencyMs, comes on top).
+  private var captureBuffers = 0
+  private var captureFrames = 0
+  private var captureAgeMs = 0.0
+  private var captureAgeMaxMs = 0.0
+  private var scheduledFrames: Int64 = 0
+  private let playedLock = NSLock()
+  private var playedFrames: Int64 = 0
+  private var generation = 0
+  /// The input's buffers come from a tap (AVAudioEngine delivers ≥ 100 ms per buffer) or from a
+  /// sink node (the I/O cycle's own buffers). `defaults write … captureNode sink` for 麦克风测试's
+  /// comparison until measured on the Mac (docs/123 通话延迟).
+  private var sinkNode: AVAudioSinkNode?
+  private var captureNode: String { UserDefaults.standard.string(forKey: "captureNode") == "sink" ? "sink" : "tap" }
+
   /// Once started with the microphone: the format the input node delivers and the device it
   /// reads (with voice processing on, Apple's aggregate device), for 麦克风测试.
   private(set) var captureFormat: AVAudioFormat?
@@ -74,11 +93,15 @@ final class CallAudioEngine {
       throw NSError(domain: "RungicLink", code: 1, userInfo: [NSLocalizedDescriptionKey: "unsupported audio format \(captured)"])
     }
     toWire.downmix = true
-    input.installTap(onBus: 0, bufferSize: 2048, format: captured) { [weak self] buffer, _ in
+    // Runs on the audio thread: converts and hands the 24 kHz samples to the main queue, which cuts
+    // them into the uplink's 20 ms chunks.
+    let deliver: (AVAudioPCMBuffer, UInt64?) -> Void = { [weak self] buffer, hostTime in
       guard let self, let converted = self.convert(buffer, with: toWire, to: self.wire),
             let samples = converted.int16ChannelData else { return }
       let data = Data(bytes: samples[0], count: Int(converted.frameLength) * 2)
+      let frames = Int(buffer.frameLength)
       DispatchQueue.main.async {
+        self.counted(frames: frames, hostTime: hostTime)
         self.pending.append(data)
         while self.pending.count >= self.chunkBytes {
           sink(Data(self.pending.prefix(self.chunkBytes)))
@@ -86,7 +109,53 @@ final class CallAudioEngine {
         }
       }
     }
+    if captureNode == "sink" {
+      let node = AVAudioSinkNode { timestamp, frameCount, list in
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: captured, bufferListNoCopy: list, deallocator: nil) else { return noErr }
+        buffer.frameLength = frameCount
+        let time = timestamp.pointee
+        deliver(buffer, time.mFlags.contains(.hostTimeValid) ? time.mHostTime : nil)
+        return noErr
+      }
+      engine.attach(node)
+      engine.connect(input, to: node, format: captured)
+      sinkNode = node
+    } else {
+      input.installTap(onBus: 0, bufferSize: 2048, format: captured) { buffer, when in
+        deliver(buffer, when.isHostTimeValid ? when.hostTime : nil)
+      }
+    }
     usesMicrophone = true
+  }
+
+  private func counted(frames: Int, hostTime: UInt64?) {
+    captureBuffers += 1
+    captureFrames = frames
+    guard let hostTime else { return }
+    let age = (AVAudioTime.seconds(forHostTime: mach_absolute_time()) - AVAudioTime.seconds(forHostTime: hostTime)) * 1000
+    captureAgeMs = age
+    captureAgeMaxMs = max(captureAgeMaxMs, age)
+  }
+
+  /// docs/123 通话延迟: this Mac's side of the call's latency, for the call's stats log.
+  func stats() -> [String: Any] {
+    var stats: [String: Any] = ["captureNode": usesMicrophone ? (sinkNode != nil ? "sink" : "tap") : "none",
+                                "captureBuffers": captureBuffers, "captureFrames": captureFrames,
+                                "captureAgeMs": captureAgeMs, "captureAgeMaxMs": captureAgeMaxMs,
+                                "captureRate": captureFormat?.sampleRate ?? 0, "pendingBytes": pending.count,
+                                "playScheduledFrames": scheduledFrames, "playQueuedBytes": queuedBytes()]
+    if let engine {
+      if usesMicrophone { stats["inputLatencyMs"] = engine.inputNode.presentationLatency * 1000 }
+      stats["outputLatencyMs"] = engine.outputNode.presentationLatency * 1000
+    }
+    return stats
+  }
+
+  /// The phone's sound scheduled here and not yet played back, in bytes of the wire format.
+  private func queuedBytes() -> Int {
+    playedLock.lock()
+    defer { playedLock.unlock() }
+    return Int(max(0, scheduledFrames - playedFrames)) * 2
   }
 
   private var usesMicrophone = false
@@ -152,26 +221,53 @@ final class CallAudioEngine {
     }
   }
 
-  func play(_ pcm: Data) {
+  /// Schedules [pcm] (whole samples) and says how many bytes of the phone's sound now wait to be
+  /// played (empty [pcm]: only says that), for CallAudio's playout bound (docs/123 通话延迟).
+  func play(_ pcm: Data) -> Int {
     guard let player, let toPlayback, pcm.count >= 2,
-          let wireBuffer = AVAudioPCMBuffer(pcmFormat: wire, frameCapacity: AVAudioFrameCount(pcm.count / 2)) else { return }
+          let wireBuffer = AVAudioPCMBuffer(pcmFormat: wire, frameCapacity: AVAudioFrameCount(pcm.count / 2)) else { return queuedBytes() }
     wireBuffer.frameLength = wireBuffer.frameCapacity
     pcm.withUnsafeBytes { raw in
       if let base = raw.baseAddress { memcpy(wireBuffer.int16ChannelData![0], base, Int(wireBuffer.frameLength) * 2) }
     }
-    guard let buffer = convert(wireBuffer, with: toPlayback, to: playback) else { return }
-    player.scheduleBuffer(buffer)
+    guard let buffer = convert(wireBuffer, with: toPlayback, to: playback) else { return queuedBytes() }
+    let frames = Int64(buffer.frameLength)
+    let scheduledIn = generation
+    playedLock.lock()
+    scheduledFrames += frames
+    playedLock.unlock()
+    // .dataRendered: the player's own queue. .dataPlayedBack would also count the engine's and
+    // the device's output pipeline, a floor the bound can never get under (measured 2026-12-22:
+    // it then cut the downlink every few seconds).
+    player.scheduleBuffer(buffer, completionCallbackType: .dataRendered) { [weak self] _ in
+      guard let self else { return }
+      self.playedLock.lock()
+      if self.generation == scheduledIn { self.playedFrames += frames }
+      self.playedLock.unlock()
+    }
+    return queuedBytes()
   }
 
   func stop() {
     silence?.cancel()
     silence = nil
+    playedLock.lock()
+    generation += 1
+    scheduledFrames = 0
+    playedFrames = 0
+    playedLock.unlock()
+    captureBuffers = 0
+    captureFrames = 0
+    captureAgeMs = 0
+    captureAgeMaxMs = 0
     guard let engine else { return }
-    if usesMicrophone { engine.inputNode.removeTap(onBus: 0) }
+    if usesMicrophone && sinkNode == nil { engine.inputNode.removeTap(onBus: 0) }
     player?.stop()
     engine.stop()
     if usesMicrophone { try? engine.inputNode.setVoiceProcessingEnabled(false) }
     usesMicrophone = false
+    if let sinkNode { engine.detach(sinkNode) }
+    sinkNode = nil
     captureFormat = nil
     captureDevice = nil
     sink = nil

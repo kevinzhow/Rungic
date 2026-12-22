@@ -11,7 +11,8 @@ import 'package:flutter/foundation.dart';
 const uplinkSampleRate = 24000;
 const uplinkChunkBytes = 960;
 
-/// The test phrase (`say -v Tingting "转接人工。测试，一，二，三。"`, 24 kHz mono s16le, 3.7 s).
+/// The test phrase (`say -v Tingting "测试，一，二，三，四，五。"`, 24 kHz mono s16le, 3.6 s): neutral,
+/// no words a phone menu takes as a command (the earlier “转接人工…” could make a service line put the call through to a person).
 const testSpeechAsset = 'assets/test_speech_24k_s16le.pcm';
 
 /// dBFS of a 16-bit amplitude; null for silence (shown as -∞).
