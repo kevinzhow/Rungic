@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../app/audio_debug.dart';
+import '../app/android_device.dart';
 import '../protocol/identity.dart';
 import '../protocol/streams.dart';
 
@@ -34,15 +35,28 @@ class NativeBridge {
           text: args['text'] as String?,
           info: {for (final MapEntry(:key, :value) in (args['info'] as Map? ?? const {}).entries) '$key': '$value'},
         ));
+      } else if (call.method == 'windowHidden') {
+        _hidden.add(null);
       }
+    });
+    _android.setMethodCallHandler((call) async {
+      if (call.method == 'drop' && call.arguments is Map) _drop(call.arguments as Map);
     });
   }
 
   static const _channel = MethodChannel('rungic_link/native');
   static const _microphone = EventChannel('rungic_link/microphone');
+
+  /// Android's screen (macos/Runner/AndroidScreenNative.swift), apart from the rest.
+  static const _android = MethodChannel('rungic_link/android');
   final _actions = StreamController<NotificationAction>.broadcast();
 
   Stream<NotificationAction> get notificationActions => _actions.stream;
+
+  final _hidden = StreamController<void>.broadcast();
+
+  /// The window was closed (hidden: the app stays in the menu bar).
+  Stream<void> get windowHidden => _hidden.stream;
 
   /// The menu-bar item: [title] beside the icon (e.g. the battery), [tooltip] on hover.
   Future<void> setStatus({required String title, required String tooltip, required bool online}) =>
@@ -52,7 +66,7 @@ class NativeBridge {
 
   Future<void> hideWindow() => _channel.invokeMethod('hideWindow');
 
-  /// The panel under the menu-bar item, or a large window for SMS and the remote desktop.
+  /// The panel under the menu-bar item, or the main window (sidebar and pages, resizable).
   Future<void> setLargeWindow(bool large) => _channel.invokeMethod('windowMode', {'large': large});
 
   /// [kind] `sms` (the notification offers 回复) or `call` (接听, 挂断).
@@ -78,6 +92,50 @@ class NativeBridge {
 
   /// System Settings › Privacy & Security › Microphone.
   Future<void> openMicrophoneSettings() => _channel.invokeMethod('micOpenSettings');
+
+  // ---- Android's screen (docs/124 §7) ----
+
+  final _drops = StreamController<List<String>>.broadcast();
+
+  /// Files dropped on the window while [setDropTarget] is on: their paths.
+  Stream<List<String>> get droppedFiles => _drops.stream;
+
+  /// True while files are dragged over the window (and it accepts them).
+  final dragging = ValueNotifier<bool>(false);
+
+  void _drop(Map<Object?, Object?> args) {
+    switch (args['phase']) {
+      case 'enter':
+        dragging.value = true;
+      case 'exit':
+        dragging.value = false;
+      case 'files':
+        dragging.value = false;
+        _drops.add([...(args['paths'] as List? ?? const []).whereType<String>()]);
+    }
+  }
+
+  /// Whether the window takes dragged files (only while Android's screen is on view).
+  Future<void> setDropTarget(bool on) => _android.invokeMethod('dropTarget', {'on': on});
+
+  /// While Android's picture holds the keyboard, ⌘ keys go to it before the menu bar's (docs/124 §7.2).
+  Future<void> setKeyCapture(bool on) => _android.invokeMethod('keyCapture', {'on': on});
+
+  Future<void> revealFile(String path) => _android.invokeMethod('revealFile', {'path': path});
+
+  late final Pasteboard pasteboard = _Pasteboard();
+}
+
+/// The general pasteboard: its change count from AppKit, its text through Flutter's clipboard.
+class _Pasteboard implements Pasteboard {
+  @override
+  Future<int> changeCount() async => await NativeBridge._android.invokeMethod<int>('pasteboardChangeCount') ?? 0;
+
+  @override
+  Future<String?> readText() async => (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+
+  @override
+  Future<void> writeText(String text) => Clipboard.setData(ClipboardData(text: text));
 }
 
 class _Keychain implements SecretStore {

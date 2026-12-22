@@ -6,13 +6,17 @@
   sms      AndroidSmsBridge (`op: sms`, docs/107) through rungic_platform_transport, as rungic-sms does
   calls    CallDaemon (`\\0com.rungic.calls.v1`, docs/63) through the voice agent's cellular_audio
   desktop  rungic-remote (the RemoteSurface Host on 127.0.0.1:3390) and its host.json
+  android  Android's screen beyond its picture (docs/124 §7): rungic-android-host's control socket
+           (clipboard, rotation) and the device backend's shared-storage files
 
 Each raises protocol.LinkError with §5's codes. Blocking calls: the gateway runs them in threads.
 """
+import asyncio
 import hashlib
 import importlib
 import json
 import logging
+import os
 import re
 import socket
 import ssl
@@ -56,9 +60,24 @@ def cellular():
 TRANSPORTS = {'Wi-Fi': 'wifi', '移动网络': 'cellular'}     # PlatformBridge.status()'s network.transport
 
 
+def sims(telephony):
+    """§5.1 sims from the telephony state's (AndroidTelephonyBridge, APK with the SIM list), or None
+    when the bridge gives none (an older APK, no modem)."""
+    raw = telephony.get('sims') if isinstance(telephony, dict) else None
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for sim in raw:
+        if isinstance(sim, dict) and isinstance(sim.get('subscription'), int) and not isinstance(sim['subscription'], bool) \
+                and sim['subscription'] >= 0:
+            out.append({'subscription': sim['subscription'], 'label': str(sim.get('label') or ''),
+                        'defaultSms': sim.get('defaultSms') is True, 'defaultVoice': sim.get('defaultVoice') is True})
+    return out
+
+
 def device_status(status, telephony):
-    """§5.1 from what the bridges give; fields they cannot give are left out (sims: no SIM list with
-    subscription ids and default SMS/voice flags exists on the Linux side yet)."""
+    """§5.1 from what the bridges give; fields they cannot give are left out (sims from an APK that
+    does not list them)."""
     out = {}
     battery = status.get('battery') if isinstance(status, dict) else None
     if isinstance(battery, dict) and isinstance(battery.get('percent'), (int, float)):
@@ -74,6 +93,8 @@ def device_status(status, telephony):
     if isinstance(telephony, dict) and telephony.get('modem') and telephony.get('sim') == 'ready' \
             and isinstance(telephony.get('level'), int):
         out['signal'] = max(0, min(4, telephony['level']))
+    if (found := sims(telephony)) is not None:
+        out['sims'] = found
     return out
 
 
@@ -130,8 +151,14 @@ def message(raw):
     messages of the protocol: None."""
     if raw.get('box') not in ('inbox', 'sent'):
         return None
-    return {'id': raw.get('id'), 'address': raw.get('address') or '', 'text': raw.get('text') or '',
-            'date': raw.get('date') or 0, 'box': raw['box'], 'read': bool(raw.get('read'))}
+    out = {'id': raw.get('id'), 'address': raw.get('address') or '', 'text': raw.get('text') or '',
+           'date': raw.get('date') or 0, 'box': raw['box'], 'read': bool(raw.get('read'))}
+    # The SIM it came in or went out on (Android's sub_id); the bridge says -1 when Android has none,
+    # an older APK says nothing: then the message has no subscription.
+    subscription = raw.get('subscription')
+    if isinstance(subscription, int) and not isinstance(subscription, bool) and subscription >= 0:
+        out['subscription'] = subscription
+    return out
 
 
 def group_threads(rows, limit=50, before=None):
@@ -639,9 +666,165 @@ def screen_inhibition():
 
 
 def screen_state(found):
-    """display-state's answer as desktop.screens' `state`."""
+    """display-state's answer as desktop.screens' `state`. `displayOn` false: display 0 is off while the
+    phone is awake (G100 2026-12-22: the proximity sensor after a call), nothing is drawn or dispatched,
+    so it is asleep too; the screen server's start and android.wake turn it on (AndroidScreen). An APK
+    without `displayOn`: interactive alone."""
     if not isinstance(found, dict) or 'error' in found or not isinstance(found.get('interactive'), bool):
         return 'unavailable'
-    if not found['interactive']:
+    if not found['interactive'] or found.get('displayOn') is False:
         return 'asleep'
     return 'locked' if found.get('locked') and found.get('secure') else 'awake'
+
+
+# ---- Android: clipboard, rotation, files (docs/124 §7) ----------------------------------------------
+ANDROID_CONTROL = 'rungic-android-host.sock'      # rungic-android-host's ControlServer, in $XDG_RUNTIME_DIR
+NO_VIEW = 'Android 画面没有打开'
+FILE_MAX = 16 << 30                                # docs/123 §7a
+FILES_TIMEOUT_S = 20
+INSTALL_TIMEOUT_S = 300                            # pm install of a large APK
+CODES_BY_PREFIX = ('not_found', 'invalid', 'busy')
+
+
+def shared_path(path, allow_root=True):
+    """A path in the phone's shared storage (/storage/emulated/0) as the device backend takes it:
+    relative, '/'-separated, no '.', '..' or empty segments, no NUL, not under Android/data or
+    Android/obb (Android's shell cannot go there either). LinkError('invalid') otherwise."""
+    if not isinstance(path, str) or '\0' in path or len(path.encode()) > 4096:
+        raise LinkError('invalid', 'path must be a string')
+    parts = [p for p in path.strip('/').split('/') if p != '']
+    if any(p in ('.', '..') for p in parts):
+        raise LinkError('invalid', 'path must stay inside the shared storage')
+    if len(parts) >= 2 and parts[0].lower() == 'android' and parts[1].lower() in ('data', 'obb'):
+        raise LinkError('invalid', 'Android/data and Android/obb are not shared')
+    if not parts and not allow_root:
+        raise LinkError('invalid', 'a file path is needed')
+    return '/'.join(parts)
+
+
+def device_failure(reply, fallback='failed'):
+    """A device-backend error reply as a LinkError: `not_found: …`, `invalid: …` keep their code."""
+    text = str(reply.get('error') if isinstance(reply, dict) else reply)
+    for code in CODES_BY_PREFIX:
+        if text.startswith(code + ':'):
+            return LinkError(code, text[len(code) + 1:].strip() or code)
+    return LinkError(fallback, text[-300:])
+
+
+def read_line(sock, longest=65536):
+    """One reply line from a device-backend socket, byte by byte so the raw bytes after it stay."""
+    data = bytearray()
+    while True:
+        b = sock.recv(1)
+        if not b:
+            raise ConnectionError('the device backend closed the connection')
+        if b == b'\n':
+            break
+        data += b
+        if len(data) > longest:
+            raise ValueError('device reply too long')
+    value = json.loads(data)
+    if not isinstance(value, dict):
+        raise ValueError('device reply is not an object')
+    return value
+
+
+class AndroidBackend:
+    """The Android screen's extras for its viewer: rungic-android-host's control socket (which has a
+    scrcpy session only while a viewer is connected) and the device backend's files. Never logs
+    clipboard text, file names or paths."""
+
+    def __init__(self, control=None, module=None, timeout=5):
+        self.control = Path(control) if control else None
+        self.module, self.timeout = module, timeout
+
+    @property
+    def control_path(self):
+        return self.control or Path(os.environ.get('XDG_RUNTIME_DIR', '/tmp')) / ANDROID_CONTROL
+
+    def host(self, request):
+        """One request to rungic-android-host; its answer, or LinkError('unavailable')."""
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(self.timeout)
+                sock.connect(str(self.control_path))
+                sock.sendall(json.dumps(request, ensure_ascii=False).encode() + b'\n')
+                reply = read_line(sock, 1 << 16)
+        except (OSError, ValueError) as e:
+            log.warning('android %s: the Android screen host did not answer: %s', request.get('op'), e.__class__.__name__)
+            raise LinkError('unavailable', NO_VIEW) from None
+        if reply.get('ok') is not True:
+            log.warning('android %s: %s', request.get('op'), str(reply.get('error'))[:100])
+            raise LinkError('unavailable', NO_VIEW if reply.get('error') == 'no viewer' else 'Android 画面没有接受这个请求')
+        return reply
+
+    def rotate(self):
+        self.host({'op': 'rotate'})
+        return {}
+
+    def clipboard_set(self, text, paste=False):
+        self.host({'op': 'clipboard-set', 'text': text, 'paste': bool(paste)})
+        return {}
+
+    async def watch(self):
+        """The phone's clipboard as it changes while a viewer is connected: yields each text."""
+        reader, writer = await asyncio.open_unix_connection(str(self.control_path), limit=1 << 20)
+        try:
+            writer.write(b'{"op":"watch"}\n')
+            await writer.drain()
+            first = json.loads(await reader.readline() or b'{}')
+            if first.get('ok') is not True:
+                return
+            while line := await reader.readline():
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get('event') == 'clipboard' and isinstance(event.get('text'), str):
+                    yield event['text']
+        finally:
+            writer.close()
+
+    # -- files: the device backend, as Android shell for writing (docs/124 §7.4) --
+    def transport(self):
+        module = self.module or transport()
+        if module is None:
+            raise LinkError('unavailable', 'rungic_platform_transport is not installed')
+        return module
+
+    def files_list(self, path):
+        path = shared_path(path)
+        try:
+            reply = self.transport().request({'op': 'files-list', 'path': path}, FILES_TIMEOUT_S, limit=4 << 20)
+        except (OSError, ValueError) as e:
+            raise LinkError('unavailable', f'手机没有列出文件（{e.__class__.__name__}）') from None
+        if 'error' in reply:
+            raise device_failure(reply)
+        return {'path': reply.get('path', path), 'entries': reply.get('entries', []),
+                'truncated': reply.get('truncated') is True}
+
+    def open_read(self, path):
+        """files-read: -> (header {name, size}, socket positioned at the file's bytes)."""
+        path = shared_path(path, allow_root=False)
+        try:
+            sock = self.transport().open_device({'op': 'files-read', 'path': path}, FILES_TIMEOUT_S)
+        except (OSError, ValueError) as e:
+            raise LinkError('unavailable', f'手机没有响应（{e.__class__.__name__}）') from None
+        try:
+            header = read_line(sock)
+        except (OSError, ValueError) as e:
+            sock.close()
+            raise LinkError('unavailable', f'手机没有响应（{e.__class__.__name__}）') from None
+        if header.get('ok') is not True or type(header.get('size')) is not int or header['size'] < 0:
+            sock.close()
+            raise device_failure(header)
+        return {'name': str(header.get('name') or path.rsplit('/', 1)[-1]), 'size': header['size']}, sock
+
+    def open_write(self, name, size, target):
+        """files-write: the request sent; send `size` bytes on the socket, then read_line for the result."""
+        try:
+            return self.transport().open_device({'op': 'files-write', 'name': name, 'size': size, 'target': target},
+                                                INSTALL_TIMEOUT_S if target == 'install' else FILES_TIMEOUT_S)
+        except (OSError, ValueError) as e:
+            raise LinkError('unavailable', f'手机没有响应（{e.__class__.__name__}）') from None
+

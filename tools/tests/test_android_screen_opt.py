@@ -199,6 +199,7 @@ def test_android_host_pump_avoids_keyframe_storm_under_sustained_congestion(monk
     host = object.__new__(mod.AndroidHost)
     host.rsh = FakeRsh()
     host.server = C.c_void_p(1)
+    host.session, host.generation = None, 1                # a viewer that has gone: the end is not ours to report
     session = FakeSession(bytes(stream))
     host.pump(session, generation=1)
 

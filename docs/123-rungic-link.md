@@ -40,6 +40,7 @@
 | `rl-ctl/1` | 请求、响应与推送 | 是 |
 | `rl-audio/1` | 一路通话音频 | 是，且允许“电话” |
 | `rl-rdp/1` | 一路远程桌面 RDP 字节流 | 是，且允许“远程桌面” |
+| `rl-file/1` | 一次文件传输：电脑上的文件放进手机（存入下载或安装 APK），或取回手机共享存储里的一个文件（§7a，docs/124 §7） | 是，且允许 `android` |
 | `rl-media/1` | 相册（第二期，本篇只占位） | 是，且允许“相册” |
 
 - 客户端证书：`rl-pair/1` 连接**不出示**客户端证书（证书放在 `pair.begin` 里）；其余连接**必须出示**。网关的 TLS 设置为“可选客户端证书”，信任锚就是已配对电脑的证书本身（自签名证书可直接作信任锚，`peers.json` 变化时重建 TLS 设置）：出示了未配对证书的连接在握手时即失败。握手后网关再核对：非 `rl-pair/1` 必须带证书、该能力已被允许；不满足时发一行错误（§5 格式，`code: not_paired` 或 `not_granted`）后关闭。12-20 已用 Python 3 `ssl` 与 openssl 生成的证书验证这一组合（已配对通过，未配对和无证书分别在握手时拒绝）。
@@ -82,14 +83,14 @@
 
 ### 5.1 设备
 
-- `device.status` → `battery`（0–100）、`charging`、`network`（`wifi`/`cellular`/`none`）、`signal`（0–4，可缺）、`sims`（`[{"subscription":1,"label":"中国电信","defaultSms":true,"defaultVoice":true}]`）。
+- `device.status` → `battery`（0–100）、`charging`、`network`（`wifi`/`cellular`/`none`）、`signal`（0–4，可缺）、`sims`（`[{"subscription":1,"label":"中国电信","defaultSms":true,"defaultVoice":true}]`：活动的卡；`label` 是安卓设置里显示的卡名，没有时用运营商名；手机设成每次询问时没有哪张是默认）。
 - 推送 `device.status`：上述字段任一变化时，最多每 30 秒一次。
 
 ### 5.2 短信（需要 `sms`）
 
 - `sms.threads {limit?=50, before?}` → `threads: [{"address","last":{消息},"count","unread"}]`，按最后一条时间倒序；`before` 为毫秒时间戳，用于翻页。
 - `sms.list {address, before?, limit?=50}` → `messages: [消息]`、`truncated`。
-- **消息**：`{"id","address","text","date"(毫秒),"box":"inbox"|"sent","read"}`，字段含义同 [107](107-android-sms.md) 的 `list`。
+- **消息**：`{"id","address","text","date"(毫秒),"box":"inbox"|"sent","read","subscription"?}`，字段含义同 [107](107-android-sms.md) 的 `list`。`subscription` 是收到或发出这条的 SIM（安卓短信库的 `sub_id`，与 `sims` 和 `sms.send` 的 `subscription` 同一个编号）；安卓没记、或网关和 APK 早于它时不带。`sms.threads` 的 `last`、`sms.received`、`sms.sent` 里的消息也一样。
 - `sms.send {to, text, subscription?}` → 结果字段同 107 的 `send`（`status`、`parts`、`sentParts`、`subscription`、`submittedAt`、`delivery`）。网关**不重试**；电脑端只在用户点“发送”时调用，不提供批量发送。
 - 推送 `sms.received {message}`：新收到的短信。实现在安卓侧监听短信库变化（ContentObserver），不新增 RECEIVE_SMS，不改默认短信应用，不标已读。
 - 推送 `sms.sent {message}`：手机上（或任一电脑上）新发出的短信，便于多端同步。
@@ -107,6 +108,7 @@
 
 - `desktop.screens` → `screens: [{"id":"desktop","name":"我的桌面"}, ...]`。第一期只有 `desktop`；助理屏 `ws-N` 等 RemoteSurface 的按屏切换协议合并后再加入。
 - Android 自己的屏幕（能力 `android`，配对时不默认勾选）：`desktop.screens` 多一项 `android` 及其 `state`，`screens.state` 推送，`desktop.session`/`rl-rdp/1` 的 `{"screen":"android","profile"}`，`android.wake`，`rungic-link allow/deny`：见 [docs/124](124-android-screen.md)。
+- Android 屏上的输入与数据（能力 `android`，docs/124 §7）：`android.rotate`、`android.clipboard.set {text, paste?}` 与推送 `android.clipboard {text}` 只对**此刻正在看 Android 的那台电脑**（它的 `rl-rdp/1 {"screen":"android"}` 开着）有效，别的电脑回 `unavailable`；`android.files.list {path?}` 列手机共享存储的一层目录；文件的字节走 `rl-file/1`（§7a）。返回、主屏幕、最近任务、菜单、音量、电源这些键不走 rl-ctl，走 RDP 自己的按键（docs/124 §7.1）。
 - `desktop.session {screen?="desktop"}` → `{"username","password","certSha256","width","height","scalePercent"}`。网关按需执行 `rungic-remote on`（只绑 `127.0.0.1`），密码只经这条加密连接交给电脑。`certSha256` 是 RDP 服务证书指纹，电脑端交给 RemoteSurfaceKit 固定，不再询问用户。
 - `width`、`height`（像素）和 `scalePercent`（桌面缩放，300 即 3 倍）是手机屏幕此刻的尺寸与缩放，网关读得到时才给。电脑端**必须**正好按这个尺寸和缩放（RDP 的桌面尺寸与 desktop scale factor）请求画面，不得改变手机输出的尺寸或缩放：RemoteSurface Host 会把请求的尺寸和缩放直接用到手机的真实屏幕上。回复里没有这三个字段时（网关日志写明原因），任何请求都可能改动手机屏幕，电脑端不要自己猜一个尺寸。
 - 手机桌面只有在 Rungic 应用位于前台时才有画面（KWin 画进这个应用的窗口；被别的应用、锁屏或黑屏盖住时安卓不再给它出帧，docs/research/97 §5）。所以 `desktop.session` 先把桌面请到屏幕上：设备后端（root）点亮屏幕、收起不需要验证的锁屏（滑动或无）、把 Rungic 调到前台，最多等 6 秒，等到 Rungic 报告在前台。锁屏要 PIN、图案或密码时，设备后端仍点亮屏幕并调出锁屏的输入界面，网关立刻回 `unavailable`，`reason` 为 `locked`，`message` 为“手机已锁屏，直接在键盘上输 PIN”；其他原因没到前台时 `reason` 为 `background`，`message` 为“手机桌面不在前台，先在手机上打开 Rungic 再试”。电脑端不连接，也就不会给出一张冻住的画面。
@@ -131,6 +133,15 @@
 4. 电脑端在 `127.0.0.1` 上开一个临时端口接这条连接，RemoteSurfaceKit 连接该本地端口。
 
 RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
+
+## 7a. 文件（`rl-file/1`）
+
+一条连接一次传输，需要能力 `android`（docs/124 §7.4）。路径都相对手机的共享存储（`/storage/emulated/0`），不收 `..`、绝对路径，也不进 `Android/data`、`Android/obb`（Android 的 Shell 也进不去）。
+
+- **放进手机**：电脑发 `{"op":"push","name":"<文件名>","size":<字节数>,"target":"download"|"install"}`；网关回 `{"ok":true}` 后电脑正好发 `size` 个字节；网关等手机处理完再回一行结果后关闭：`download` 回 `{"ok":true,"target":"download","path":"Download/<实际文件名>"}`（重名时手机加 ` (1)` 这样的后缀，不覆盖），`install` 回 `{"ok":true,"target":"install","message":"Success"}`；失败回 §5 的错误行（`failed` 带 `pm` 的原因，例如 `INSTALL_FAILED_VERSION_DOWNGRADE`）。`install` 只收 `.apk`。字节数上限 16 GiB；少发了字节就断开，手机删掉不完整的文件。
+- **取回**：电脑发 `{"op":"pull","path":"DCIM/Camera/a.jpg"}`；网关回 `{"ok":true,"name":"a.jpg","size":<字节数>}`，随后正好 `size` 个字节，然后关闭。只取普通文件；目录、不存在回 `not_found`。
+- 列目录在控制连接上：`android.files.list {path?=""}` → `{"path","entries":[{"name","dir","size","mtime"(毫秒)}],"truncated"}`，按目录在前、名称排序，最多 2000 项。
+- `actions.log` 记 `android.push`（`target`、字节数）和 `android.pull`（字节数），不记文件名和路径。
 
 ## 8. 安全要求
 
@@ -178,7 +189,7 @@ RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
 ### 与契约有出入或契约未写明的地方
 
 - **hello 带 `port`、端口可配置**：按 §3、§5 实现：`hello` 多一个 `port` 字段，端口取自 `config.json` 的 `port`。
-- **`device.status`**：只给拿得到的字段。`sims` 暂缺（Linux 一侧没有带 subscription 和默认短信/语音卡的 SIM 列表）；`charging` 表示接着外电（`plugged != 0`）；网络只区分 `wifi`/`cellular`/`none`，以太网等其他类型不给 `network`。推送格式取 `{"event":"device.status","device":{...}}`，与 hello 一致（§5.1 没写形状）。
+- **`device.status`**：只给拿得到的字段。`sims` 来自平台桥 `telephony` `state` 的 `sims`（2026-12-22 起的 APK 才有；更早的 APK 不给，`device.status` 也就不带 `sims`）；`charging` 表示接着外电（`plugged != 0`）；网络只区分 `wifi`/`cellular`/`none`，以太网等其他类型不给 `network`。推送格式取 `{"event":"device.status","device":{...}}`，与 hello 一致（§5.1 没写形状）。
 - **短信**：平台桥 `list` 每次最多 100 条、没有 `before`，且草稿和发件箱也占名额。`sms.threads` 由最近 100 条分组（号码按 `SmsState.sameNumber` 归并），`count`、`unread` 只在这 100 条内，另给 `truncated`；`sms.list` 的 `before` 翻页也只在该号码最近 100 条内，超出时 `truncated`。草稿、发件箱、失败（`box` 不是 inbox/sent）不列出。翻得更远需要平台桥加 `before`。
 - **通话**：InCallBridge 只给 `id`、`state`、`number`。`direction` 由网关第一次看到的状态推断（响铃为 `in`，拨号中或从电脑拨出为 `out`；网关启动时已接通的通话没有 `direction`），`since` 是网关看到该状态的时间；从列表消失的通话在 `call.state` 里报一次 `ended`。CallDaemon 受理拨号时通话还没进列表，`call.dial` 最多等 10 秒找到新通话后回 `{"call":{...}}`，找不到回 `{"call":null}`。`call.mute` 回 `unavailable`（InCallBridge 的 `mute` 只有 root 能调，CallDaemon 不转发）。
 - **远程桌面**：`desktop.session` 在 `rungic-remote on` 之后执行 `rungic-remote geometry`，当场读手机桌面的尺寸和缩放，不写死：`width`、`height` 取 Host `status` 的 `monitors[]` 里 `index` 等于 `host.json` `monitor` 的那项；`scalePercent` 取同名 KScreen 输出（`kscreen-doctor -j`，在手机桌面的会话里运行，即 `desktop.json` 的 `wayland`、`dbus`）的 `scale` × 100（四舍五入）。读不到时会话照常给出，只是不带这三个字段，网关日志写明原因。原因：RemoteSurface Host 1.4.3 的 Plasma 后端把观看端请求的尺寸和缩放用到手机的真实输出 WL-0 上，不理会 `desktop.json` 的 `resizable: false`；不请求缩放的客户端让手机整场会话变成 1 倍缩放，正好请求 1080×2400、300% 时手机不变（G100，2026-12-21）。`rungic-remote` 未运行时才执行 `rungic-remote on`（运行中的不重启，免得踢掉正在看的人）；它的 `host.json` 若已改成别的地址，rl-rdp 连不上 `127.0.0.1:3390` 会回 `unavailable`。`certSha256` 为小写十六进制。
@@ -283,7 +294,7 @@ python3 tools/feature_inventory.py check --strict
 
 ## 实现（电脑端第一版）：macOS
 
-2026-12-21，电脑端应用第一版，Mac 菜单栏应用：§1–§7 的电脑一侧。离线测试通过，在 Mac mini 上构建、签名并启动过；**没有和手机联调过**。相册（`rl-media/1`）协议里还没有，界面上是灰的“第二期”。
+2026-12-21，电脑端应用第一版，Mac 菜单栏应用：§1–§7 的电脑一侧。离线测试通过，在 Mac mini 上构建、签名并启动过；**没有和手机联调过**。相册（`rl-media/1`）协议里还没有，界面上不显示（2026-12-22 起；之前是灰的“第二期”）。
 
 ### 代码位置
 
@@ -292,7 +303,7 @@ python3 tools/feature_inventory.py check --strict
 - `lib/src/protocol/`：纯 Dart，以后 Windows、Linux 共用。`identity.dart`（§1，basic_utils 生成 P-256 自签名证书，id 为 DER 的 SHA-256）、`pairing.dart`（§4）、`connection.dart`（§3 与 §5：TLS 1.3、ALPN、核对手机 id、请求与回复按 id 对应、心跳、流头）、`race.dart`（§2 地址竞速）、`phone_link.dart`（配对记录、重连、跟随端口与局域网地址、`peer.forget`）、`streams.dart`（§6 通话音频、§7 本机回环端口）、`models.dart`、`store.dart`（Application Support 下的 `phones.json`）。帧是 `jsonEncode` 一个 Map、读回来用各模型的 `fromJson`。
 - `lib/src/app/`：短信、电话、远程桌面三块的逻辑（通知、接管通话声音、`remote_desktop.dart` 的屏幕尺寸与缩放）。
 - `lib/src/platform/`：原生通道（菜单栏、通知、钥匙串、麦克风与播放）与局域网发现（bonsoir 找 `_rungic-link._tcp`）。
-- `lib/src/ui/`：charcoal_ui 组件，主色 #28AA4B；菜单栏下的小窗（配对、状态、入口、设置），短信和远程桌面换成大窗。
+- `lib/src/ui/`：Rungic 设计系统（见下面“界面：Rungic 设计系统”）。菜单栏下的小窗（380×560：手机状态、正在进行的通话、短信 / 电话 / 远程桌面入口、设置），点任何一项打开主窗口（1100×720，最小 960×640：左侧栏是手机和这几页，设置在最下面）。窗口关掉后再点菜单栏回到小窗。
 - `macos/Runner/RungicLinkNative.swift`（NSStatusItem、UNUserNotificationCenter、SecItem）与 `CallAudioEngine.swift`（AVAudioEngine 语音处理做回声消除，转成 24 kHz 单声道 s16le，每块 960 字节）。语音处理只开在扬声器声音能传到的输入上：虚拟和聚合输入不开。2026-12-22 在 Mac mini 上实测，默认输入“UU远程虚拟音频设备”开了语音处理只出全零（对方听不到），关掉才有声音（Alice 的麦克风测试截图）。通话卡片上有“回声消除”开关（Kevin 2026-12-22 定），默认按上面的规则，通话中可以切换，麦克风重开、通话不断。开着却连续 1.5 秒只出全零时开关自动关掉，每次通话最多一次。设置 › 调试 › 麦克风测试显示权限、输入设备、发出去的电平，可以录音回放；也可以用内置测试语音代替麦克风（`lib/src/app/audio_debug.dart`）。只在窗口打开时进 Dock（`LSUIElement`，打开时切到 regular）。
 - 远程桌面用 RemoteSurfaceKit（Myoland/RemoteSurface `sam/remotesurface-kit`，pubspec 固定在 ef31d89）的 `RdpSessionController` 与 `SessionView`。
 
@@ -379,3 +390,56 @@ Mac 采集（AVAudioEngine，tap）→ 主线程切成 20 ms 块 → Dart → TL
 卡顿（网关暂停 2 秒，模拟 Wi-Fi 卡住）：旧 CallDaemon 下，“已收下、没进 AudioTrack”从 0–60 ms 变成 1920–1980 ms，直到挂断都不退，就是用户说的越说越晚。新 CallDaemon 丢掉 2000 ms（13 次），队列马上回到 0–20 ms，只多了 1 次 underrun。卡顿后 AudioTrack 时间戳算出的出声延迟从 129–144 ms 变成 100–207 ms，不再增长；原因没查清。下行同一次卡顿，电脑端丢掉约 2.2 秒积压。
 
 剩下的下限：INCALL_MUSIC 输出约 130 ms，在厂商 HAL 里，`PERFORMANCE_MODE_LOW_LATENCY` 减不了。SwiftWire 跨两个局域网的抖动要靠约 80 ms 的队列吸收；两台机器在同一个局域网直连时应该会小，没量。端到端（Mac 嘴到对方耳朵）没量：G100 S 没插 SIM，不能当对端。
+
+## 界面：Rungic 设计系统（2026-12-22）
+
+电脑端的界面照 Rungic 自己的设计系统做（`desktop/design/qml/Theme.qml` 与同目录的组件；docs/87、docs/102），去掉了原来的绿色主色，跟随系统的浅色 / 深色。
+
+### 代码位置
+
+- `lib/src/ui/rungic_theme.dart`：Theme.qml 的全部记号，一处：两套颜色、字号与行高、字重（400 / 500 / 600）、间距、圆角、控件高度、图标尺寸、状态（禁用透明度、按下后保留 150 ms 的 `tapShown`、焦点环宽 2 间隔 2）、动效时长与曲线，以及组件文件里的几何（开关、单选圈、通话控件等）。Link 自己加的只有三样，都在文件里注明：鼠标悬停色（在底色和按下色之间取一半；强调按钮向 `dim` 取 0.2）、侧栏宽 260、字体覆盖（只给离屏渲染用）。
+- `lib/src/ui/rungic/`：对照 QML 的组件，状态与 QML 一致（normal / pressed / disabled，加上 Mac 才有的 hover 与键盘焦点），轻点后按下色保留 150 ms：ListGroup / ListRow / ChoiceRow / ToggleRow / Toggle / RadioMark、NavItem、PrimaryButton / SecondaryButton / PillButton / IconButton / CircleButton、CallPanel / CallBar、SecretField 样式的输入框、Note、Progress、BusyRing、Wave、气泡、拨号盘。图标是 Rungic 的 33 个加上 Link 的 17 个（`tool/icons/*.svg`，`tool/make_icons.py` 生成 `icon_data.dart`），同一套 24 格、1.7 线宽。
+- `test/rungic_theme_test.dart` 读 `desktop/design/qml/Theme.qml`，逐项比对颜色、数字、字重和曲线，Theme.qml 改了这里就失败；还算了每种文字色在四种底色上的对比度。`test/ui_literals_test.dart` 守住：主题文件以外不许 `Color(0x…)` / `Colors.`；主题和组件以外不许数字字号、带数字的 `EdgeInsets` / `SizedBox`。
+- `test/screens_test.dart`：设 `RL_SHOTS`（输出目录）和 `RL_FONTS`（Noto Sans、Noto Sans CJK SC、Noto Sans Mono）时离屏渲染每个主界面和组件状态页（浅色、深色），平时跳过。
+
+### Charcoal 表达不了的
+
+charcoal-flutter 没有改。`rungicCharcoalPack` 只把颜色、间距、圆角交给 Charcoal（还在用的 Charcoal 部件只有 `CharcoalApp` 和远程桌面工具条的 `CharcoalTooltip`）；Link 的组件直接读 `RungicTokens`。对不上的地方：
+
+- 间距：Charcoal 8 档（`xxs`…`xxxl`），Rungic 9 档；`spaceXxs`（2）没有位置，映射从 4 开始。
+- 图标尺寸：Charcoal 4 档（`iconSm`…`iconXl`），Rungic 7 档（14、16、18、20、22、26、32）。
+- 动效：Charcoal 是按用途分的 `fast` / `standard` / `overlay` / 路由进出，Rungic 是 quick 100 / brisk 150 / normal 200 / slide 250；“轻点后按下色保留 150 ms”是组件行为，不是一个时长，Charcoal 的部件里没有（在 charcoal_ui 源码里搜 `forcedState`、`tapShown`、`keepPressed` 都没有）。
+- 组件：Rungic 的 ChoiceRow（整行是单选）、ToggleRow（整行是开关）、CallPanel / CallBar、强制状态（画廊用的 `forcedState`）在 Charcoal 里没有对应，所以组件都在 Link 里。
+- 字体：Theme.qml 用系统字体；Mac 上是 SF / 苹方，不另外指定。
+
+### 通话记录
+
+协议里没有通话记录：`call.status` 只列正在进行的通话（§5.3），网关也不提供历史。电话页的“最近通话”是这台电脑自己记的：连着手机时看到的每通电话结束后记一条（号码、方向、开始时间、接通了多久；来电没接通算未接），存在 Application Support 的 `recent-calls.json`，最多 100 条，移除手机时清空（`lib/src/app/recent_calls.dart`）。手机自己的通话记录同步不过来，页面上写明了。
+
+### 选卡
+
+拨号盘下面是一行“用哪张卡”，值是现在选的卡，点开是 Rungic 的 ChoiceSheet（底部面板，标题、每张卡一行 ChoiceRow，选中后标记、稍后自己关上；点遮罩或 Esc 不选就关），和 Rungic 设置页“主题”那一行同一个做法。原来三行 ChoiceRow 直接摆在拨号盘下面，在默认窗口（内容 1100×720）里最后一行被固定在底部的“拨打”挡住一半（2026-12-22 Mac mini 实机截图）；一行加面板不管几张卡高度都不变。Link 的面板最宽 680、居中贴底，手机上是整屏宽。`test/layout_test.dart` 在 1100×720、1100×752、960×640 下检查电话页右栏和通话卡片的每一行、按钮、输入框都整个看得见（任何一层裁剪或滚动区挡住一点就失败）。
+
+默认那一项在手机报了默认卡时（`device.status` 的 `sims`）写成“默认（中国移动）”；网关或 APK 还不报 `sims`、或手机设成每次询问时，写“手机的默认卡”（面板里注明按手机设置里选的卡）。电话页卡的名字来自 `call.status` 的 `accounts`。
+
+### 短信从哪张卡来（2026-12-22）
+
+Kevin 的会话里看不出短信是哪张卡收的，回复的卡默认是“手机的默认卡”，不是这个会话进来的那张。现在每条消息带 `subscription`（§5.2），网关从平台桥 `list` 的 `sub_id` 原样转过来；卡的名字来自 `device.status` 的 `sims`，网关不报 `sims` 时用 `call.status` 的 `accounts`（安卓用 subscription id 作电话账户的 id，G100 上 1 是中国电信、3 是中国移动）。
+
+- 手机有不止一张卡时，收到的气泡在时间前写卡名（“中国移动 · 00:40”），会话列表每行的时间前也写；发出的气泡不写。只有一张卡时都不写。
+- 回复默认用这个会话里最近一条收到的短信进来的那张卡（这张卡还在手机里时），否则用手机的默认卡；自己在“用哪张卡”里选过就按选的，换会话时重来。新短信默认手机的默认卡。
+- 选卡和电话页一样是一行“用哪张卡”加 ChoiceSheet（标题“用哪张卡发”），不再是一排三个按钮。
+- 手机一侧改了 `AndroidSmsBridge`（`list` 每条加 `subscription`）和 `AndroidTelephonyBridge`（`state` 加 `sims`：subscription、slot、卡名、运营商、是否默认短信卡和默认通话卡），要装新 APK 才有；网关 `backends.py` 的 `message()`、`device_status()`。测试：`tools/tests/test_rungic_link.py`、`apps/rungic_link_desktop/test/sms_sim_test.dart`。
+
+### 悬停闪烁（2026-12-22）
+
+Kevin 在侧栏上移动鼠标时看到闪。原因不在悬停状态本身（逐帧看，悬停只进出各一次，侧栏重建也不重启动画），而在颜色：控件没有填充时用的是透明黑 `0x00000000`，悬停填充在 100 ms 里从它渐变过去，`Color.lerp` 连颜色通道一起插值，中间是半透明的灰。浅色侧栏（247）上，“电话”一项在第 40 ms 是 187，比悬停色（240）深得多，离开时再来一遍；深色下也比侧栏底色更暗（27 → 22）。现在 `rungicClear(颜色)` 是那个颜色的透明版，渐变只改透明度（同一帧：浅色 242、深色 33）。所有用到它的控件（列表行、侧栏、会话行、文字按钮、圆形按钮、输入框边线、开关描边、通话条边线）一起改了。`test/hover_test.dart` 用鼠标逐帧（8 ms）检查侧栏两项每一帧都在侧栏底色和悬停色之间，浅色深色都测；旧代码两种都失败。
+
+### 手机的名字
+
+网关报的名字是配置里的 `name`，没配就是 `socket.gethostname()`（`agent/workspace/rungic_link/gateway.py:100`，配对时和 `hello` 里都发这个）；网关不报机型。在手机的 Linux 容器里这是一串十六进制（Mac mini 上配对记录里是 `875835dc9f84`，不是手机 id 的开头），旧版也原样显示。现在这种名字（8 到 64 位十六进制、`localhost`）和空名字都显示成“我的手机”；手机的编号和它报的原名只在 设置 › 高级 › 这台手机 里。
+
+### 已知问题
+
+- Theme.qml 声称文字色在四种底色上都达到 4.5:1，浅色的 `attention` 在 `fill2` 上只有 4.46:1（`test/rungic_theme_test.dart` 单独列出）。Link 没有把 attention 文字放在 fill2 上。
+

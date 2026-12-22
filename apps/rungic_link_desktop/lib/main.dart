@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'src/app/call_center.dart';
+import 'src/app/recent_calls.dart';
 import 'src/app/sms_center.dart';
 import 'src/platform/discovery.dart';
 import 'src/platform/native.dart';
@@ -25,7 +26,8 @@ Future<void> main() async {
     native: native,
     discovery: discovery,
     sms: SmsCenter(link, native),
-    calls: CallCenter(link, native, statsLog: File('${support.path}/call-audio.log')),
+    calls: CallCenter(link, native, statsLog: File('${support.path}/call-audio.log'),
+                      recents: RecentCalls(File('${support.path}/recent-calls.json'))),
   );
   await discovery.start();
   await link.start();

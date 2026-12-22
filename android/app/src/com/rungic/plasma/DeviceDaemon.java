@@ -28,8 +28,9 @@ public final class DeviceDaemon {
     private final AndroidTelephonyBridge telephony;
     private final AndroidSmsBridge sms;
     private final AndroidScreen screen;
-    private final ExecutorService clients=pool(8), watches=pool(4);
-    private static ExecutorService pool(int size) {
+    private final SharedFiles files=new SharedFiles();
+    private final ThreadPoolExecutor clients=pool(8), watches=pool(4);
+    private static ThreadPoolExecutor pool(int size) {
         return new ThreadPoolExecutor(0,size,30,TimeUnit.SECONDS,new SynchronousQueue<Runnable>(),
                 new ThreadPoolExecutor.AbortPolicy());
     }
@@ -63,6 +64,8 @@ public final class DeviceDaemon {
             case "screen-stop": return screen.stop();
             case "display-state": return screen.state();
             case "display-wake": return screen.wake();
+            // A paired computer's files in shared storage (docs/124 §7.4); files-read/-write stream (answer).
+            case "files-list": return files.list(request);
             case "device-status":
                 return new JSONObject().put("protocol",1).put("uid",android.os.Process.myUid())
                         .put("pid",android.os.Process.myPid()).put("epoch",HostEvents.EPOCH)
@@ -142,6 +145,15 @@ public final class DeviceDaemon {
     }
     private void answer(LocalSocket socket,JSONObject request) {
         try(LocalSocket client=socket) {
+            String op=request.optString("op");
+            if(op.equals("files-read") || op.equals("files-write")) {
+                try {
+                    if(op.equals("files-read"))files.read(client,request);else files.write(client,request);
+                } catch(Exception e) {
+                    write(client,new JSONObject().put("error",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));
+                }
+                return;
+            }
             JSONObject result;
             try { result=handle(request); }
             catch(Exception e) { result=new JSONObject().put("error",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()); }
@@ -185,6 +197,10 @@ public final class DeviceDaemon {
             daemon.network.start();
             daemon.screen.recoverOnStartup();
             daemon.screen.watch();
+            // A replaced APK: end once no screen server runs and no request is being answered; the
+            // supervisor starts this backend again from the new path (ApkWatch). Event watches resume.
+            ApkWatch.start(args[1],() -> AndroidScreen.servers().isEmpty() && daemon.clients.getActiveCount()==0,
+                    ApkWatch.lifecycleLog("lifecycle.log"));
             new Thread(()->{
                 for(;;)try { daemon.accept(server.accept()); }
                 catch(IOException e) { System.exit(1); }

@@ -9,13 +9,15 @@ import '../protocol/models.dart';
 import '../protocol/phone_link.dart';
 import '../protocol/streams.dart';
 import '../protocol/wire.dart';
+import 'recent_calls.dart';
 
 /// Calls on this computer (docs/123 §5.3, §6): the phone's calls, a notification while one rings,
 /// answering, hanging up, dialling, keys, and taking the call's sound onto this computer.
 class CallCenter extends ChangeNotifier {
   /// [statsLog]: where a call's audio writes its latency counters, a JSON line a second (docs/123
   /// 通话延迟); started afresh once it passes 4 MB. No sound and no numbers go into it.
-  CallCenter(this.link, this.native, {this.statsLog}) {
+  /// [recents]: the calls this computer saw end, for the calls page (the protocol has no log).
+  CallCenter(this.link, this.native, {this.statsLog, this.recents}) {
     _events = link.events.listen(_event);
     _actions = native.notificationActions.listen(_action);
     link.addListener(_linkChanged);
@@ -24,6 +26,7 @@ class CallCenter extends ChangeNotifier {
   final PhoneLink link;
   final NativeBridge native;
   final File? statsLog;
+  final RecentCalls? recents;
   late final StreamSubscription<Event> _events;
   late final StreamSubscription<NotificationAction> _actions;
   LinkStatus? _seen;
@@ -144,6 +147,7 @@ class CallCenter extends ChangeNotifier {
 
   void _update(List<Call> next) {
     calls = next;
+    recents?.update(next);
     for (final call in next) {
       final ringing = call.state == CallState.ringing;
       if (ringing && _ringing.add(call.id)) {
@@ -187,6 +191,7 @@ class CallCenter extends ChangeNotifier {
         error = null;
         accounts = const [];
         _update(const []);
+        recents?.clear();
       case LinkStatus.connecting || LinkStatus.offline:
         break;
     }

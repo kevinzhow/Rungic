@@ -87,7 +87,9 @@ final class AndroidSmsBridge {
         }
     }
 
-    /** Messages of the SMS provider, newest first: {"box":"inbox"|"sent"|"all","from":"<number>","since":<ms>,"limit":<n>}. */
+    /** Messages of the SMS provider, newest first: {"box":"inbox"|"sent"|"all","from":"<number>","since":<ms>,"limit":<n>}.
+     * Each carries the SIM it came in or went out on: its subscription id (the provider's sub_id),
+     * -1 when Android did not record one. */
     private JSONObject list(JSONObject request) throws Exception {
         grant(Manifest.permission.READ_SMS);
         String box=request.optString("box","inbox");
@@ -110,7 +112,8 @@ final class AndroidSmsBridge {
         JSONArray messages=new JSONArray();
         SmsState.Scan scan=new SmsState.Scan(limit);
         try(SmsProvider provider=new SmsProvider(context);Cursor c=provider.query(uri,
-                new String[]{Telephony.Sms._ID,Telephony.Sms.ADDRESS,Telephony.Sms.BODY,Telephony.Sms.DATE,Telephony.Sms.TYPE,Telephony.Sms.READ},
+                new String[]{Telephony.Sms._ID,Telephony.Sms.ADDRESS,Telephony.Sms.BODY,Telephony.Sms.DATE,Telephony.Sms.TYPE,Telephony.Sms.READ,
+                        Telephony.Sms.SUBSCRIPTION_ID},
                 where.length()==0?null:where.toString(),args.toArray(new String[0]),Telephony.Sms.DATE+" DESC")) {
             if(c==null)throw new IllegalStateException("SMS provider unavailable");
             while(c.moveToNext()) {
@@ -120,7 +123,7 @@ final class AndroidSmsBridge {
                 int type=c.getInt(4);
                 messages.put(new JSONObject().put("id",c.getLong(0)).put("address",c.getString(1)).put("text",c.getString(2))
                         .put("date",c.getLong(3)).put("box",type==Telephony.Sms.MESSAGE_TYPE_SENT?"sent":type==Telephony.Sms.MESSAGE_TYPE_INBOX?"inbox":"other")
-                        .put("read",c.getInt(5)!=0));
+                        .put("read",c.getInt(5)!=0).put("subscription",c.isNull(6)?-1:c.getInt(6)));
             }
         }
         return new JSONObject().put("messages",messages).put("truncated",scan.truncated);

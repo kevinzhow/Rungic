@@ -8,8 +8,8 @@ import '../platform/native.dart';
 import '../protocol/connection.dart';
 import '../protocol/identity.dart';
 import '../protocol/phone_link.dart';
-import 'home_page.dart';
-import 'pair_page.dart';
+import 'rungic_theme.dart';
+import 'shell.dart';
 
 /// What every page uses.
 class Services {
@@ -30,41 +30,67 @@ class Services {
   final CallCenter calls;
 }
 
-/// Rungic's brand green on Charcoal's own packs.
-CharcoalThemePack _branded(CharcoalThemePack pack) => pack.copyWith(
-  name: '${pack.name}-rungic',
-  colors: pack.colors.copyWith(
-    primary: const Color(0xFF28AA4B),
-    primaryHover: const Color(0xFF239842),
-    primaryPress: const Color(0xFF1E8539),
-  ),
-);
-
+/// Rungic Link in Rungic's design system (desktop/design/qml/Theme.qml, docs/87): the system's
+/// light or dark look, Charcoal's app shell carrying the same tokens for the few Charcoal widgets
+/// left (text editing, tooltips).
 class RungicLinkApp extends StatelessWidget {
-  const RungicLinkApp({required this.services, super.key});
+  const RungicLinkApp({required this.services, this.home, super.key});
 
   final Services services;
+
+  /// Renders and tests: another first screen.
+  final Widget? home;
 
   @override
   Widget build(BuildContext context) => CharcoalApp(
     title: 'Rungic Link',
-    lightPack: _branded(charcoalLightPack),
-    darkPack: _branded(charcoalDarkPack),
+    lightPack: rungicCharcoalPack(RungicTokens.lightTokens),
+    darkPack: rungicCharcoalPack(RungicTokens.darkTokens),
     supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
     locale: const Locale('zh', 'CN'),
-    home: ListenableBuilder(
-      listenable: services.link,
-      builder: (context, _) => services.link.status == LinkStatus.unpaired
-          ? PairPage(services: services)
-          : HomePage(services: services),
-    ),
+    builder: (context, child) => RungicFrame(child: child ?? const SizedBox.shrink()),
+    home: home ?? LinkShell(services: services),
   );
 }
 
-/// How the computer reached the phone, as the panel says it.
+/// The Rungic tokens of the system's look, the page ground and the default text under [child].
+class RungicFrame extends StatelessWidget {
+  const RungicFrame({required this.child, super.key});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+    final tokens = dark ? RungicTokens.darkTokens : RungicTokens.lightTokens;
+    return RungicTheme(
+      tokens: tokens,
+      child: ColoredBox(
+        color: tokens.colors.background,
+        child: DefaultTextStyle(
+          style: tokens.text(RungicTokens.body),
+          child: Material(type: MaterialType.transparency, child: child),
+        ),
+      ),
+    );
+  }
+}
+
+/// How the computer reached the phone, in plain words.
+/// What the person sees as the phone's name. The gateway sends its configured `name` or else
+/// `socket.gethostname()` (agent/workspace/rungic_link/gateway.py:100, in pairing and `hello`); in
+/// the phone's Linux container that is a bare hex string such as 875835dc9f84 (seen on the Mac
+/// mini 2026-12-22), which means nothing to a person. Such names, and none at all, read 我的手机.
+/// The phone's own id is shown only under 设置 › 高级.
+String phoneName(String? name) {
+  final n = name?.trim() ?? '';
+  if (n.isEmpty || n == 'localhost' || RegExp(r'^[0-9a-fA-F]{8,64}$').hasMatch(n)) return '我的手机';
+  return n;
+}
+
 String routeLabel(LinkRoute? route) => switch (route) {
   LinkRoute.lan => '局域网',
-  LinkRoute.mesh => 'SwiftWire',
-  LinkRoute.manual => '地址',
+  LinkRoute.mesh => 'SwiftWire 组网',
+  LinkRoute.manual => '手动添加的地址',
   null => '',
 };

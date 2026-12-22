@@ -4,6 +4,7 @@ import remote_surface_kit
 
 class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private(set) var native: RungicLinkNative?
+  private(set) var android: AndroidScreenNative?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -15,9 +16,14 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     container.view.wantsLayer = true
     container.addChild(flutterViewController)
     flutterViewController.backgroundColor = .clear
-    flutterViewController.view.frame = container.view.bounds
+    // Files dropped on Android's screen (docs/124 §7.4) land on a view around Flutter's; the
+    // desktop video still goes into the container, below it.
+    let drop = FileDropView(frame: container.view.bounds)
+    drop.autoresizingMask = [.width, .height]
+    flutterViewController.view.frame = drop.bounds
     flutterViewController.view.autoresizingMask = [.width, .height]
-    container.view.addSubview(flutterViewController.view)
+    drop.addSubview(flutterViewController.view)
+    container.view.addSubview(drop)
     contentViewController = container
     setFrame(windowFrame, display: true)
 
@@ -27,7 +33,18 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     isReleasedWhenClosed = false
     delegate = self
     native = RungicLinkNative(messenger: flutterViewController.engine.binaryMessenger, window: self)
+    android = AndroidScreenNative(messenger: flutterViewController.engine.binaryMessenger, dropView: drop)
     super.awakeFromNib()
+  }
+
+  // While Android's picture holds the keyboard, ⌘C, ⌘V, ⌘M… are its keys, not the menu bar's
+  // (docs/124 §7.2): the window hands them to Flutter before the menus see them.
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if android?.captures(event) == true, let responder = firstResponder {
+      responder.keyDown(with: event)
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
   }
 
   // The close button hides the window; the app stays in the menu bar.

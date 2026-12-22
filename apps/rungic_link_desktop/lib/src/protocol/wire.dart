@@ -14,6 +14,7 @@ abstract final class Alpn {
   static const control = 'rl-ctl/1';
   static const audio = 'rl-audio/1';
   static const rdp = 'rl-rdp/1';
+  static const file = 'rl-file/1';
 }
 
 /// What §6 sends and expects on `rl-audio/1`: 24 kHz mono signed 16-bit little-endian PCM.

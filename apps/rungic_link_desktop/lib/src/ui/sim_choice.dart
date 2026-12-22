@@ -1,28 +1,69 @@
-import 'package:charcoal_ui/charcoal_ui.dart';
 import 'package:flutter/widgets.dart';
 
 import '../protocol/models.dart';
+import 'rungic/rungic.dart';
 
-/// Which of the phone's SIMs to use, shown only when it has more than one: 默认 (the phone's own
-/// default) or one of [accounts]. [value] is an account id, null for the default.
+/// The phone's default SIM by name when the phone says which it is (`device.status` `sims`,
+/// docs/123 §5.1): 「默认（中国移动）」. A gateway before `sims` does not say, and the choice says
+/// the phone's own setting decides; so does a phone set to ask every time.
+String defaultSimLabel(List<Sim> sims, {required bool sms}) {
+  final chosen = sims.where((s) => sms ? s.defaultSms : s.defaultVoice).firstOrNull;
+  return chosen == null || chosen.label.isEmpty ? '手机的默认卡' : '默认（${chosen.label}）';
+}
+
+/// Which of the phone's SIMs to use, shown only when it has more than one: the default (null) or
+/// one of [accounts] by its name. One row with the choice as its value; tapping it opens Rungic's
+/// ChoiceSheet (the pattern of SettingsPage.qml's 主题 row), so the dialler keeps its height
+/// however many SIMs there are.
 class SimChoice extends StatelessWidget {
-  const SimChoice({required this.accounts, required this.value, required this.onChanged, super.key});
+  const SimChoice({
+    required this.accounts,
+    required this.sims,
+    required this.value,
+    required this.onChanged,
+    this.sms = false,
+    super.key,
+  });
 
   final List<VoiceAccount> accounts;
+  final List<Sim> sims;
   final String? value;
   final ValueChanged<String?> onChanged;
+  final bool sms;
 
   @override
   Widget build(BuildContext context) {
     if (accounts.length < 2) return const SizedBox.shrink();
-    return CharcoalSegmentedControl<String>(
-      semanticLabel: '用哪张卡',
-      segments: [
-        const CharcoalSegment(value: '', child: Text('默认卡')),
-        for (final account in accounts) CharcoalSegment(value: account.id, child: Text(account.label)),
-      ],
-      value: value ?? '',
-      onChanged: (id) => onChanged(id.isEmpty ? null : id),
-    );
+    final known = sims.any((s) => sms ? s.defaultSms : s.defaultVoice);
+    final choices = [
+      RChoice<String?>(null, defaultSimLabel(sims, sms: sms), subtitle: known ? null : '按手机设置里选的卡'),
+      for (final account in accounts) RChoice<String?>(account.id, account.label),
+    ];
+    final current = choices.where((c) => c.value == value).firstOrNull ?? choices.first;
+    return RListGroup(children: [
+      RListRow(
+        title: '用哪张卡',
+        value: current.title,
+        accessory: RAccessory.chevron,
+        onTap: () => showRChoiceSheet<String?>(
+          context,
+          title: sms ? '用哪张卡发' : '用哪张卡打',
+          choices: choices,
+          current: current.value,
+          onChosen: onChanged,
+        ),
+      ),
+    ]);
   }
 }
+
+/// The SIMs a text can go out on, as choices: `device.status` sims when the gateway sends them (by
+/// the names Android's settings show), else the call accounts (their id is the subscription id).
+List<VoiceAccount> smsSims(List<Sim> sims, List<VoiceAccount> accounts) => sims.isEmpty
+    ? accounts
+    : [for (final sim in sims) VoiceAccount(id: '${sim.subscription}', label: sim.label.isEmpty ? '卡 ${sim.subscription}' : sim.label)];
+
+/// The name of the SIM a text came in on ([SmsMessage.subscription]), only when the phone has more
+/// than one to tell apart.
+String? simName(int? subscription, List<VoiceAccount> sims) =>
+    subscription == null || sims.length < 2 ? null : sims.where((s) => s.subscription == subscription).firstOrNull?.label;

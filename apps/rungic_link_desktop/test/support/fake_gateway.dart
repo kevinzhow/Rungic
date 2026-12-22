@@ -21,7 +21,7 @@ class FakeGateway {
       ..minimumTlsProtocolVersion = TlsProtocolVersion.tls1_3
       ..useCertificateChainBytes(utf8.encode(phone.certificatePem))
       ..usePrivateKeyBytes(utf8.encode(phone.privateKeyPem))
-      ..setAlpnProtocols([Alpn.pair, Alpn.control, Alpn.audio, Alpn.rdp], true);
+      ..setAlpnProtocols([Alpn.pair, Alpn.control, Alpn.audio, Alpn.rdp, Alpn.file], true);
     for (final computer in trusted) {
       context.setTrustedCertificatesBytes(utf8.encode(computer.certificatePem));
     }

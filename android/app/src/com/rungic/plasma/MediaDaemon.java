@@ -170,7 +170,7 @@ public final class MediaDaemon implements CaptureBridge.Host {
 
     public static void main(String[] args) {
         try {
-            // As android-device starts it: the app's uid and the APK (the code's, not used here).
+            // As android-device starts it: the app's uid and the APK (the code's, watched by ApkWatch).
             if(android.os.Process.myUid()!=0 || args.length<1)throw new IllegalArgumentException();
             int appUid=Integer.parseInt(args[0]);
             if(appUid<10000)throw new IllegalArgumentException();
@@ -182,6 +182,9 @@ public final class MediaDaemon implements CaptureBridge.Host {
             daemon.bridge=new CaptureBridge(context,daemon,new File("capture.sock").getAbsoluteFile());
             LocalServerSocket server=new LocalServerSocket(LINK);
             daemon.bridge.start();
+            // A replaced APK: end once no microphone, camera, phone output or call is in use (ApkWatch).
+            ApkWatch.start(args.length>1?args[1]:System.getenv("CLASSPATH"),daemon.bridge::idle,
+                    ApkWatch.lifecycleLog("lifecycle.log"));
             // Published after binding: a second instance cannot replace a live one.
             try(FileWriter pid=new FileWriter("pid")) { pid.write(Integer.toString(android.os.Process.myPid())); }
             new Thread(()->{

@@ -1,15 +1,15 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:charcoal_icons/charcoal_icons.dart';
-import 'package:charcoal_ui/charcoal_ui.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 import '../protocol/connection.dart';
 import '../protocol/pairing.dart';
 import '../protocol/phone_link.dart';
 import '../protocol/wire.dart';
 import 'app.dart';
+import 'rungic/rungic.dart';
 
 /// Pairing (docs/123 §4): pick the phone (found on the LAN, or by address), compare six digits,
 /// wait for the phone's “一致”. One primary action per step.
@@ -115,71 +115,90 @@ class _PairPageState extends State<PairPage> {
   };
 
   @override
-  Widget build(BuildContext context) => CharcoalScaffold(
-    navigationBar: const CharcoalNavigationBar(title: Text('连接手机')),
-    body: SingleChildScrollView(
-      child: CharcoalPadding(
-        padding: const CharcoalInset.all(CharcoalSpace.lg),
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const RPageHeader(title: '连接手机'),
+      Expanded(
         child: switch (_step) {
-          _Step.choose => _choose(context),
-          _Step.connecting => const CharcoalLoadingState(semanticLabel: '正在连接手机'),
-          _Step.compare => _compare(context),
+          _Step.connecting => const REmptyState(busy: true, message: '正在连接手机…'),
           _Step.waiting => _waiting(context),
+          _ => SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(RungicTokens.groupMargin, 0, RungicTokens.groupMargin, RungicTokens.spaceXl),
+            child: _step == _Step.compare ? _compare(context) : _choose(context),
+          ),
         },
       ),
-    ),
+    ],
   );
 
   Widget _choose(BuildContext context) => ValueListenableBuilder<List<PhoneAdvert>>(
     valueListenable: widget.services.discovery.adverts,
     builder: (context, adverts, _) {
       final typing = _typing || adverts.isEmpty;
+      final typed = _typed();
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const CharcoalText('在手机上打开“连接电脑”，然后在这里选它。两边会显示同一串数字。', tone: CharcoalTextTone.secondary),
-          const CharcoalGap(CharcoalSpace.md),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs),
+            child: RNote('在手机上打开“连接电脑”，然后在这里选它。两边会显示同一串数字。'),
+          ),
+          const SizedBox(height: RungicTokens.spaceL),
           if (_problem case final problem?) ...[
-            CharcoalBanner(message: problem, tone: CharcoalTone.negative),
-            const CharcoalGap(CharcoalSpace.md),
+            RNotice(problem, tone: RTone.negative),
+            const SizedBox(height: RungicTokens.spaceS),
           ],
           if (adverts.isNotEmpty) ...[
-            const CharcoalSectionHeader('局域网里的手机'),
-            CharcoalList(children: [
+            const RSectionLabel('局域网里的手机', inset: RungicTokens.spaceXs),
+            RListGroup(children: [
               for (final advert in adverts)
-                CharcoalListRow(
-                  title: advert.name,
-                  subtitle: '${advert.hosts.firstOrNull ?? ''} · ${advert.idPrefix.substring(0, 8)}',
-                  leading: const CharcoalIconView(CharcoalIcons.device),
-                  onPressed: advert.hosts.isEmpty
+                RListRow(
+                  title: phoneName(advert.name),
+                  subtitle: advert.hosts.firstOrNull ?? '',
+                  leading: const RIcon('phone', size: RungicTokens.iconL),
+                  accessory: RAccessory.chevron,
+                  onTap: advert.hosts.isEmpty
                       ? null
                       : () => _start(Endpoint(advert.hosts.first, advert.port, route: LinkRoute.lan)),
                 ),
             ]),
-            const CharcoalGap(CharcoalSpace.md),
+            const SizedBox(height: RungicTokens.spaceL),
+          ],
+          if (adverts.isEmpty && widget.services.discovery.failure.value == null) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs),
+              child: Row(children: [
+                const RBusyRing(),
+                const SizedBox(width: RungicTokens.spaceM),
+                Expanded(child: Text('正在局域网里找手机…', style: RungicTheme.of(context).text(RungicTokens.label, color: RungicTheme.of(context).colors.dim))),
+              ]),
+            ),
+            const SizedBox(height: RungicTokens.spaceL),
           ],
           if (typing) ...[
-            CharcoalTextField(
+            const RSectionLabel('用地址连接', inset: RungicTokens.spaceXs),
+            RField(
               controller: _address,
               label: '手机地址',
-              showLabel: true,
-              placeholder: 'IP、域名或组网名，例如 g100.wire.net',
+              placeholder: '例如 g100.wire.net 或 192.168.1.20',
+              inputFormatters: [FilteringTextInputFormatter.deny(RegExp(r'\s'))],
               onChanged: (_) => setState(() {}),
-              onSubmitted: (_) => _typed() == null ? null : _start(_typed()!),
+              onSubmitted: (_) => typed == null ? null : _start(typed),
             ),
-            const CharcoalGap(CharcoalSpace.md),
-            CharcoalButton(
-              variant: CharcoalButtonVariant.primary,
-              fullWidth: true,
-              onPressed: _typed() == null ? null : () => _start(_typed()!),
-              child: const Text('连接'),
-            ),
+            const SizedBox(height: RungicTokens.spaceM),
+            RPrimaryButton(label: '连接', expand: true, onPressed: typed == null ? null : () => _start(typed)),
           ] else
-            CharcoalLinkButton(onPressed: () => setState(() => _typing = true), child: const Text('用地址或组网名连接')),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: RPillButton(label: '用地址或组网名连接', onPressed: () => setState(() => _typing = true)),
+            ),
           if (widget.services.discovery.failure.value != null) ...[
-            const CharcoalGap(CharcoalSpace.md),
-            const CharcoalText('没能在局域网里查找手机（本地网络权限？），可以直接填地址。', role: CharcoalTextRole.caption,
-                               tone: CharcoalTextTone.tertiary),
+            const SizedBox(height: RungicTokens.spaceM),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs),
+              child: RNote('没能在局域网里找手机（也许没有“本地网络”权限），可以直接填地址。', tone: RTone.attention),
+            ),
           ],
         ],
       );
@@ -187,35 +206,36 @@ class _PairPageState extends State<PairPage> {
   );
 
   Widget _compare(BuildContext context) {
+    final t = RungicTheme.of(context);
     final pending = _pending!;
     final code = pending.code;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        CharcoalText('手机：${pending.info.name}', role: CharcoalTextRole.sectionTitle),
-        const CharcoalGap(CharcoalSpace.xs),
-        CharcoalText('${pending.endpoint} · ${pending.info.phoneId.substring(0, 16)}', role: CharcoalTextRole.captionMono,
-                     tone: CharcoalTextTone.tertiary),
-        const CharcoalGap(CharcoalSpace.xl),
-        Center(child: CharcoalText('${code.substring(0, 3)} ${code.substring(3)}', role: CharcoalTextRole.pageTitle, mono: true)),
-        const CharcoalGap(CharcoalSpace.xl),
-        const CharcoalText('与手机上显示的数字一致吗？一致的话两边都点“一致”。'),
-        const CharcoalGap(CharcoalSpace.lg),
-        CharcoalButton(variant: CharcoalButtonVariant.primary, fullWidth: true, onPressed: _confirm, child: const Text('一致')),
-        const CharcoalGap(CharcoalSpace.sm),
-        CharcoalButton(fullWidth: true, onPressed: _cancel, child: const Text('不一致')),
+        const SizedBox(height: RungicTokens.spaceL),
+        Text(phoneName(pending.info.name), textAlign: TextAlign.center, style: t.text(RungicTokens.title)),
+        Text(pending.endpoint.host, textAlign: TextAlign.center, style: t.text(RungicTokens.label, color: t.colors.dim)),
+        const SizedBox(height: RungicTokens.space3xl),
+        Semantics(
+          label: '配对数字 ${code.split('').join(' ')}',
+          child: ExcludeSemantics(
+            child: Text('${code.substring(0, 3)} ${code.substring(3)}', textAlign: TextAlign.center,
+                        style: t.text(RungicTokens.heading, mono: true, tabular: true)),
+          ),
+        ),
+        const SizedBox(height: RungicTokens.space3xl),
+        Text('和手机上显示的数字一致吗？一致的话两边都点“一致”。', textAlign: TextAlign.center, style: t.text(RungicTokens.callout)),
+        const SizedBox(height: RungicTokens.spaceXl),
+        RPrimaryButton(label: '一致', expand: true, onPressed: _confirm),
+        const SizedBox(height: RungicTokens.spaceS),
+        RSecondaryButton(label: '不一致', expand: true, onPressed: _cancel),
       ],
     );
   }
 
-  Widget _waiting(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      const CharcoalLoadingState(semanticLabel: '等手机确认'),
-      const CharcoalGap(CharcoalSpace.md),
-      const CharcoalText('等手机上点“一致”…', textAlign: TextAlign.center),
-      const CharcoalGap(CharcoalSpace.lg),
-      CharcoalButton(fullWidth: true, onPressed: _cancel, child: const Text('取消')),
-    ],
+  Widget _waiting(BuildContext context) => REmptyState(
+    busy: true,
+    message: '等手机上点“一致”…',
+    action: RSecondaryButton(label: '取消', onPressed: _cancel),
   );
 }

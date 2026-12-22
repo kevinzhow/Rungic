@@ -11,7 +11,7 @@
 - `op: sms, action: send, to, text`，可选 `subscription`；默认活动短信卡，无默认且只有一张活动卡时使用它，否则明确报错。最多 1000 Unicode 字符，以 SmsManager.divideMessage 分段。
 - `status: sent|failed|pending`、`parts`、`sentParts`、`subscription`、`submittedAt`。全部分段无线电成功才是 sent；失败或缺少回报不自动重发。部分成功可伴随失败。
 - `delivery: delivered|failed|pending|unconfirmed`；根据回执 format 区分 3GPP 与 3GPP2，只接受实际 status-report PDU。只有每个分段收到已送达状态才给 `delivered: true`。受理、暂存、仅收到广播、缺失/未知格式、网络不提供回执或失败回执不能冒充送达。
-- `action: list, box: inbox|sent|all, from?, since?(毫秒), limit`；短号严格匹配，长号码允许国际前缀，按时间倒序读取。结果 `messages` 与 `truncated`；扫描最多 2000 行，达到结果条数上限时再查一个匹配行，确有省略才标 truncated；扫描上限后的记录无法检查时也标 truncated。空 cursor 报错，超限不可宣称完整无消息。读取不写短信库。
+- `action: list, box: inbox|sent|all, from?, since?(毫秒), limit`；短号严格匹配，长号码允许国际前缀，按时间倒序读取。结果 `messages` 与 `truncated`；每条消息带 `subscription`：收到或发出它的 SIM（短信库的 `sub_id`），安卓没记的为 -1（2026-12-22）；扫描最多 2000 行，达到结果条数上限时再查一个匹配行，确有省略才标 truncated；扫描上限后的记录无法检查时也标 truncated。空 cursor 报错，超限不可宣称完整无消息。读取不写短信库。
 - `rungic-sms send 10000 "查询话费"`；用返回的 submittedAt 执行 `rungic-sms list --from 10000 --after <submittedAt> --wait 60`。绝对时间避免漏掉发送接口返回前已收到的回复；等待超时退出 1 并给 timedOut。普通查询无消息退出 0；发送失败/未决退出 1，参数或接口错误退出 2。
 
 平台提供者验收只读查询，不会发短信；消息内容在契约检查报告中整体隐藏。实机发送另行人工授权，本次目标仅 10000，内容为查询，不办理业务。电信 [官方短信营业厅说明](https://m.gd.189.cn/gd/sms/) 列出的常规短信指令目标为 10001；本次仍遵循用户指定的 10000，未获回复时不宣称短信营业厅完整验收。

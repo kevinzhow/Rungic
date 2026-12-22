@@ -14,12 +14,13 @@ ALPN_PAIR = 'rl-pair/1'
 ALPN_CTL = 'rl-ctl/1'
 ALPN_AUDIO = 'rl-audio/1'
 ALPN_RDP = 'rl-rdp/1'
-ALPNS = (ALPN_PAIR, ALPN_CTL, ALPN_AUDIO, ALPN_RDP)   # rl-media/1 is phase 2: not offered yet
+ALPN_FILE = 'rl-file/1'           # one file into or out of the phone's shared storage (§7a, docs/124 §7.4)
+ALPNS = (ALPN_PAIR, ALPN_CTL, ALPN_AUDIO, ALPN_RDP, ALPN_FILE)   # rl-media/1 is phase 2: not offered yet
 
 GRANTS = ('sms', 'calls', 'desktop', 'android')       # 'photos' with rl-media/1 in phase 2
 # Offered when pairing but not ticked by default: Android's own screen shows every app's data (docs/124 D4).
 OPT_IN = ('android',)
-STREAM_GRANT = {ALPN_AUDIO: 'calls', ALPN_RDP: 'desktop'}
+STREAM_GRANT = {ALPN_AUDIO: 'calls', ALPN_RDP: 'desktop', ALPN_FILE: 'android'}
 OP_GRANT = {'sms.': 'sms', 'call.': 'calls', 'desktop.': 'desktop', 'android.': 'android'}
 
 CODES = frozenset(('invalid', 'not_paired', 'not_granted', 'unavailable', 'busy', 'failed', 'not_found',

@@ -27,7 +27,7 @@ STATUS = {'version': 1, 'model': 'XT2537-4', 'android': '16', 'orientation': 'po
           'keepAwake': False, 'battery': {'percent': 76, 'temperature': 30.5, 'status': 2, 'plugged': 2},
           'network': {'connected': True, 'transport': 'Wi-Fi'}}
 SMS = {'messages': [{'id': 7, 'address': '10086', 'text': '您的验证码是 4821', 'date': 1700000000000, 'box': 'inbox',
-                     'read': False}], 'truncated': False}
+                     'read': False, 'subscription': 3}], 'truncated': False}
 
 
 class Printing(pairing.AutoConfirmer):

@@ -17,16 +17,15 @@ dependencies:
   basic_utils: ^5.8.2
   bonsoir: ^7.1.5
   path_provider: ^2.1.6
-  # The design system RemoteSurface uses, pinned to the same commit.
+  # Rungic's stroke icons (desktop/design/icons) drawn from their SVG path data (lib/src/ui/rungic/icon.dart).
+  path_parsing: ^1.1.0
+  # The app shell (MaterialApp with themes), text editing and tooltips; RemoteSurface's design
+  # system, pinned to the same commit. Link's own look is Rungic's (lib/src/ui/rungic_theme.dart):
+  # Charcoal gets Rungic's tokens through a theme pack.
   charcoal_ui:
     git:
       url: https://github.com/kevinzhow/charcoal-flutter.git
       path: packages/charcoal_ui
-      ref: 594a2f656444ced34fc46611fd52c993c4ff9076
-  charcoal_icons:
-    git:
-      url: https://github.com/kevinzhow/charcoal-flutter.git
-      path: packages/charcoal_icons
       ref: 594a2f656444ced34fc46611fd52c993c4ff9076
   # The RDP engine split out of RemoteSurface (Myoland/RemoteSurface#26, not merged yet).
   remote_surface_kit:

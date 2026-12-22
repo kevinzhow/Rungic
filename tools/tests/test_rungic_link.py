@@ -8,6 +8,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import signal
 import socket
@@ -112,6 +113,18 @@ def test_threads_group_numbers_as_the_bridge_matches_them():
     assert not backends.same_number('10000', '13912310000')
 
 
+# covers: desktop.rungic-link/E4
+def test_a_message_says_which_sim_it_came_in_on():
+    """§5.2: Android's sub_id per message as `subscription`; none when the bridge says -1 (Android
+    recorded none) or nothing (an APK before it)."""
+    assert backends.message({**row(1, '10000', 1), 'subscription': 3})['subscription'] == 3
+    for unknown in (-1, None, True, '3'):
+        assert 'subscription' not in backends.message({**row(1, '10000', 1), 'subscription': unknown})
+    assert 'subscription' not in backends.message(row(1, '10000', 1))
+    threads = backends.group_threads([{**row(2, '10000', 200), 'subscription': 1}, {**row(1, '10000', 100), 'subscription': 3}])
+    assert threads[0]['last']['subscription'] == 1
+
+
 class FakeSms:
     """The SMS backend's bridge calls, answered from a list of rows (newest first)."""
 
@@ -151,10 +164,11 @@ def test_the_sms_poller_keeps_a_watermark_and_reports_each_message_once():
     poller = events.SmsPoller(sms, clock=lambda: clock[0], lookback_ms=5_000)
     assert poller.poll() == []                           # the first poll only sets the watermark
     assert poller.watermark == 10_000 and sms.calls[-1]['since'] == 5_000
-    sms.rows.insert(0, row(2, '10086', 10_500, read=False, text='hello'))
+    sms.rows.insert(0, {**row(2, '10086', 10_500, read=False, text='hello'), 'subscription': 3})
     sms.rows.insert(0, row(3, '10000', 10_600, 'other'))                     # outbox: not yet sent
     got = poller.poll()
     assert [(e['event'], e['message']['id']) for e in got] == [('sms.received', 2)]
+    assert got[0]['message']['subscription'] == 3                          # the SIM it came in on
     assert poller.watermark == 10_500 and sms.calls[-1]['since'] == 5_000
     sms.rows[0] = row(3, '10000', 10_600, 'sent')        # the radio reported it: now in the sent box
     assert [(e['event'], e['message']['id']) for e in poller.poll()] == [('sms.sent', 3)]
@@ -231,6 +245,16 @@ def test_device_status_keeps_only_what_the_bridges_give():
     assert backends.device_status(status, telephony) == {'battery': 76, 'charging': False, 'network': 'wifi', 'signal': 3}
     assert backends.device_status({'network': {'connected': True, 'transport': '以太网'}}, {'modem': False}) == {}
     assert backends.device_status({'network': {'connected': False}}, {}) == {'network': 'none'}
+    # The SIMs as the telephony state lists them; an APK without the list gives no `sims`.
+    listed = {**telephony, 'sims': [
+        {'subscription': 1, 'slot': 0, 'label': '中国电信', 'carrier': 'CHN-CT', 'defaultSms': False, 'defaultVoice': True},
+        {'subscription': 3, 'slot': 1, 'label': '中国移动', 'carrier': 'CMCC', 'defaultSms': True, 'defaultVoice': False},
+        {'subscription': -1, 'label': 'bad'}, {'subscription': True, 'label': 'bad'}, 'bad']}
+    assert backends.device_status({}, listed)['sims'] == [
+        {'subscription': 1, 'label': '中国电信', 'defaultSms': False, 'defaultVoice': True},
+        {'subscription': 3, 'label': '中国移动', 'defaultSms': True, 'defaultVoice': False}]
+    assert backends.device_status({}, {**telephony, 'sims': []})['sims'] == []
+    assert 'sims' not in backends.device_status({}, telephony)
     clock = [0]
 
     class Device:
@@ -495,9 +519,11 @@ def test_the_android_screen_starts_its_host_unit_and_gives_the_same_login_its_si
     ({'interactive': False, 'locked': True, 'secure': True}, 'asleep'),
     ({'interactive': True, 'locked': True, 'secure': True}, 'locked'),
     ({'interactive': True, 'locked': True, 'secure': False}, 'awake'),          # a swipe lock screen asks for nothing
+    ({'interactive': True, 'locked': False, 'secure': True, 'displayOn': False}, 'asleep'),   # awake, display 0 off
+    ({'interactive': True, 'locked': False, 'secure': True, 'displayOn': True}, 'awake'),
     ({'error': 'Unsupported device operation'}, 'unavailable'),                 # an APK from before docs/124
     (OSError('no device backend'), 'unavailable'),
-], ids=['awake', 'asleep', 'locked', 'swipe', 'old-apk', 'no-backend'])
+], ids=['awake', 'asleep', 'locked', 'swipe', 'display-off', 'display-on', 'old-apk', 'no-backend'])
 def test_android_is_listed_with_its_state_only_for_a_computer_granted_it(state, expected):
     desktop = backends.DesktopBackend(module=AndroidPhone(state=state))
     assert desktop.screens(['sms', 'desktop'])['screens'] == [{'id': 'desktop', 'name': '我的桌面', 'kind': 'linux'}]
@@ -660,7 +686,8 @@ def test_pair_then_control_with_the_paired_certificate(home, monkeypatch):
     reply = {'version': 1, 'model': 'XT2537-4', 'android': '16', 'orientation': 'portrait', 'foreground': True,
              'keepAwake': False, 'battery': {'percent': 76, 'temperature': 30.5, 'status': 2, 'plugged': 2},
              'network': {'connected': True, 'transport': 'Wi-Fi'}}
-    sms = {'messages': [{'id': 7, 'address': '10000', 'text': '余额 12.3 元', 'date': 1700000000000, 'box': 'inbox', 'read': False}],
+    sms = {'messages': [{'id': 7, 'address': '10000', 'text': '余额 12.3 元', 'date': 1700000000000, 'box': 'inbox', 'read': False,
+                         'subscription': 3}],
            'truncated': False}
     confirmer = pairing.AutoConfirmer(grants=['sms', 'desktop'])
     with contracts.StandIn(['platform-bridge', 'telephony'], {'status': reply, 'sms-list': sms}) as bridge:
@@ -686,12 +713,14 @@ def test_pair_then_control_with_the_paired_certificate(home, monkeypatch):
 
             connection, hello = client.control(running.where)
             assert hello == {'event': 'hello', 'v': 1, 'name': 'G100', 'port': running.gateway.port, 'grants': ['sms', 'desktop'],
-                             'device': {'battery': 76, 'charging': True, 'network': 'wifi', 'signal': 3}}
+                             'device': {'battery': 76, 'charging': True, 'network': 'wifi', 'signal': 3,
+                                        'sims': [{'subscription': 1, 'label': '中国联通', 'defaultSms': True, 'defaultVoice': True}]}}
             assert client.request(connection, 1, 'device.status')['network'] == 'wifi'
             listed = client.request(connection, 2, 'sms.list', address='10000')
             assert listed['messages'] == sms['messages'] and listed['truncated'] is False
             threads = client.request(connection, 3, 'sms.threads')
             assert threads['threads'][0]['address'] == '10000' and threads['threads'][0]['unread'] == 1
+            assert threads['threads'][0]['last']['subscription'] == 3                  # the SIM it came in on
             with pytest.raises(LinkFailure) as caught:
                 client.request(connection, 4, 'call.status')         # calls not granted
             assert caught.value.code == 'not_granted'
@@ -896,8 +925,9 @@ def test_send_and_dial_are_logged_without_text_and_follow_the_call_contract(home
 
 
 # covers: desktop.rungic-link/E6 desktop.rungic-link-android/E1 desktop.rungic-link-android/E2
-def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
+def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home, caplog):
     root, paths = home
+    caplog.set_level(logging.INFO)
     echo = socket.create_server(('127.0.0.1', 0))
 
     def serve():
@@ -922,6 +952,7 @@ def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
     phone = AndroidPhone()
     gateway = make_gateway(paths, Backends(desktop=backends.DesktopBackend(inhibit=Lease, module=phone)),
                            confirmer=pairing.AutoConfirmer(), rdp=echo.getsockname(), android_rdp=nobody)
+    gateway.rdp_log_every = 0.05
     with Running(gateway) as running, echo:
         client, viewer = Client(root / 'computer'), Client(root / 'viewer')
         client.pair(running.where, 'laptop')
@@ -934,8 +965,14 @@ def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
             got += stream.sock.recv(65536)
         assert bytes(got) == payload
         assert len(leases) == 1 and not leases[0].released.is_set(), 'the screen held on while the viewer is there'
+        time.sleep(0.15)                                      # a quiet stretch: its lines say 0 B both ways
         stream.close()
         assert leases[0].released.wait(5), 'and let go when the viewer leaves'
+        # Per-hop byte counts (G100 2026-12-22: which direction stopped): every rdp_log_every while the
+        # stream lasts, zeros included, and the totals at its end. Counts only, never the bytes.
+        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith('rl-rdp desktop')]
+        assert 'rl-rdp desktop: up 0 B, down 0 B in 0 s' in lines
+        assert lines[-1] == f'rl-rdp desktop ended: up {len(payload)} B, down {len(payload)} B'
         with pytest.raises(LinkFailure) as caught:
             client.stream(running.where, protocol.ALPN_RDP, {'screen': 'ws-1'})
         assert caught.value.code == 'not_found'

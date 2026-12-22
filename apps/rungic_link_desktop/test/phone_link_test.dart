@@ -2,7 +2,6 @@
 // reports, reconnecting, following the LAN, forgetting.
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -308,8 +307,10 @@ void main() {
 
 /// The native bridge with a call-audio device that plays nothing and records silence.
 class _SilentNative extends NativeBridge {
+  final _device = _SilentDevice();
+
   @override
-  final NativeCallAudio callAudio = _SilentDevice();
+  NativeCallAudio get callAudio => _device;
 }
 
 class _SilentDevice extends NativeCallAudio {

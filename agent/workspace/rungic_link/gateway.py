@@ -5,6 +5,7 @@
   rl-ctl/1    requests, responses and events (§5), for a paired computer
   rl-audio/1  one call's PCM, bridged to CallDaemon's `audio` (§6), with the `calls` grant
   rl-rdp/1    RDP bytes to the RemoteSurface Host on 127.0.0.1:3390 (§7), with the `desktop` grant
+  rl-file/1   one file into or out of the phone's shared storage (§7a), with the `android` grant
 
 The TLS context asks for a client certificate optionally and trusts exactly the paired computers'
 certificates, so an unpaired certificate fails the handshake; it is rebuilt when the set of paired
@@ -33,18 +34,21 @@ import time
 from dataclasses import dataclass, field
 
 from . import pairing
-from .backends import ANDROID_HOST, UNLOCK_KEYS, CallBackend, DesktopBackend, DeviceBackend, SmsBackend, number as sms_number
+from .backends import (ANDROID_HOST, FILE_MAX, NO_VIEW, UNLOCK_KEYS, AndroidBackend, CallBackend, DesktopBackend,
+                       DeviceBackend, SmsBackend, device_failure, number as sms_number, shared_path)
 from .discovery import Advertiser
 from .events import CallPoller, DevicePoller, ScreenWatcher, SmsPoller
 from .identity import PeerStore, Paths, cert_id, ensure_identity, private_dir
-from .protocol import (ALPN_AUDIO, ALPN_CTL, ALPN_PAIR, ALPN_RDP, ALPNS, AUDIO_FORMAT, GRANTS, MAX_LINE, PORT,
+from .protocol import (ALPN_AUDIO, ALPN_CTL, ALPN_FILE, ALPN_PAIR, ALPN_RDP, ALPNS, AUDIO_FORMAT, GRANTS, MAX_LINE, PORT,
                        STREAM_GRANT, FramingError, LinkError, check_request, encode, error, error_line,
                        grant_for, ok, read_frame)
 
 log = logging.getLogger('rungic-link')
 MODE_FILE = '/var/lib/rungic-host/network-mode'     # shared/platform/own-network.py
 RDP_TARGET = ('127.0.0.1', 3390)
-EVENT_GRANT = {'sms.received': 'sms', 'sms.sent': 'sms', 'call.state': 'calls', 'screens.state': 'android'}
+EVENT_GRANT = {'sms.received': 'sms', 'sms.sent': 'sms', 'call.state': 'calls', 'screens.state': 'android',
+               'android.clipboard': 'android'}
+CLIPBOARD_MAX = (1 << 18) - 14          # scrcpy's SET_CLIPBOARD text limit (UTF-8 bytes), docs/124 §7.3
 
 
 def default_listen(mode_file=MODE_FILE):
@@ -65,6 +69,7 @@ class Backends:
     sms: object = field(default_factory=SmsBackend)
     calls: object = field(default_factory=CallBackend)
     desktop: object = field(default_factory=DesktopBackend)
+    android: object = field(default_factory=AndroidBackend)
 
 
 class Writer:
@@ -103,6 +108,8 @@ class Gateway:
         self.sessions = set()            # rl-ctl sessions
         self.audio = set()               # AudioStats of the rl-audio relays now running
         self.audio_log_every = 30.0
+        self.rdp_log_every = 10.0
+        self.android_viewer = None       # the peer whose rl-rdp stream shows Android now (docs/124 §7.3)
         self.by_peer = {}                # peer id -> set of Writer (every stream), for forgetting
         self.sources = sources if sources is not None else [
             SmsPoller(self.backends.sms), CallPoller(self.backends.calls), DevicePoller(self.backends.device),
@@ -169,7 +176,7 @@ class Gateway:
             if alpn == ALPN_PAIR:
                 await pairing.serve(self, reader, write, source)
                 return
-            if alpn not in (ALPN_CTL, ALPN_AUDIO, ALPN_RDP):
+            if alpn not in (ALPN_CTL, ALPN_AUDIO, ALPN_RDP, ALPN_FILE):
                 await write(error_line('invalid', 'no supported ALPN protocol'))
                 return
             peer = self.store.get(cert_id(der)) if der else None
@@ -188,6 +195,8 @@ class Gateway:
                 await CtlSession(self, peer_id, reader, write).run()
             elif alpn == ALPN_AUDIO:
                 await self.serve_audio(reader, write)
+            elif alpn == ALPN_FILE:
+                await self.serve_file(reader, write, peer_id)
             else:
                 await self.serve_rdp(reader, write, peer_id)
         except (ConnectionError, ssl.SSLError, OSError, asyncio.IncompleteReadError):
@@ -275,6 +284,21 @@ class Gateway:
         for session in list(self.sessions):
             session.push(event)
 
+    def push_to(self, peer_id, event):
+        """An event for one computer's control connections only (the Android viewer's clipboard)."""
+        for session in list(self.sessions):
+            if session.peer_id == peer_id:
+                session.push(event)
+
+    async def follow_clipboard(self, peer_id):
+        """While `peer_id` views Android: the phone's clipboard changes as `android.clipboard` to it alone."""
+        try:
+            async for text in self.backends.android.watch():
+                if self.android_viewer == peer_id:
+                    self.push_to(peer_id, {'event': 'android.clipboard', 'text': text})
+        except (OSError, ValueError) as e:
+            log.info('android clipboard not followed: %s', e.__class__.__name__)
+
     # ---- streams -----------------------------------------------------------------------------
     async def header(self, reader, write):
         try:
@@ -354,14 +378,109 @@ class Gateway:
             return
         await write({'ok': True})
         # Android's own screen stays on through the viewer's input (scrcpy injects it as Android's).
-        screen_on = None
+        screen_on = clipboard = None
         if screen == 'desktop':
             screen_on = await asyncio.to_thread(self.backends.desktop.keep_screen_on)
+        else:
+            # One viewer at a time (screen-start stopped any other): its clipboard, rotation (docs/124 §7.3).
+            self.android_viewer = peer_id
+            clipboard = asyncio.ensure_future(self.follow_clipboard(peer_id))
+        counts = {'up': 0, 'down': 0}
+        reporter = asyncio.ensure_future(report_relay(f'rl-rdp {screen}', counts, self.rdp_log_every))
         try:
-            await relay(reader, write.writer, host_reader, host_writer)
+            await relay(reader, write.writer, host_reader, host_writer, counts=counts)
         finally:
+            reporter.cancel()
+            log.info('rl-rdp %s ended: up %d B, down %d B', screen, counts['up'], counts['down'])
             if screen_on is not None:
                 await asyncio.to_thread(release, screen_on)
+            if clipboard is not None:
+                clipboard.cancel()
+                if self.android_viewer == peer_id:
+                    self.android_viewer = None
+
+    async def serve_file(self, reader, write, peer_id):
+        """§7a: one push (into Download, or an APK installed) or one pull, through the device backend.
+        actions.log gets the direction, target and size: never a file name or path."""
+        frame = await self.header(reader, write)
+        if frame is None:
+            return
+        peer = self.store.get(peer_id)
+        android = self.backends.android
+        try:
+            if frame.get('op') == 'push':
+                name, size, target = frame.get('name'), frame.get('size'), frame.get('target', 'download')
+                if not isinstance(name, str) or not name.strip() or len(name.encode()) > 255 or '\0' in name:
+                    raise LinkError('invalid', 'name must be a file name')
+                if type(size) is not int or not 0 <= size <= FILE_MAX:
+                    raise LinkError('invalid', f'size must be an integer from 0 to {FILE_MAX}')
+                if target not in ('download', 'install'):
+                    raise LinkError('invalid', 'target must be "download" or "install"')
+                if target == 'install' and not name.lower().endswith('.apk'):
+                    raise LinkError('invalid', 'only an .apk can be installed')
+                sock = await asyncio.to_thread(android.open_write, name, size, target)
+                self.action(peer, 'android.push', target=target, size=size)
+                await self.push_file(reader, write, sock, size, target)
+            elif frame.get('op') == 'pull':
+                header, sock = await asyncio.to_thread(android.open_read, frame.get('path'))
+                self.action(peer, 'android.pull', size=header['size'])
+                await self.pull_file(write, sock, header)
+            else:
+                raise LinkError('invalid', 'op must be "push" or "pull"')
+        except LinkError as e:
+            await write(error_line(e.code, e.message))
+
+    async def push_file(self, reader, write, sock, size, target):
+        try:
+            phone_reader, phone_writer = await asyncio.open_unix_connection(sock=sock)
+        except BaseException:
+            sock.close()
+            raise
+        try:
+            await write({'ok': True})
+            left = size
+            while left:
+                data = await reader.read(min(left, 1 << 16))
+                if not data:              # the computer stopped early: the phone drops the partial file
+                    return
+                phone_writer.write(data)
+                await phone_writer.drain()
+                left -= len(data)
+            line = await phone_reader.readline()
+            try:
+                result = json.loads(line) if line else {'error': 'the phone closed the connection'}
+            except ValueError:
+                result = {'error': 'the phone answered something else'}
+            if not isinstance(result, dict) or result.get('ok') is not True:
+                failure = device_failure(result if isinstance(result, dict) else {'error': result})
+                await write(error_line(failure.code, failure.message))
+                return
+            out = {'ok': True, 'target': target}
+            for key in ('path', 'message'):
+                if isinstance(result.get(key), str):
+                    out[key] = result[key]
+            await write(out)
+        finally:
+            phone_writer.close()
+
+    async def pull_file(self, write, sock, header):
+        try:
+            phone_reader, phone_writer = await asyncio.open_unix_connection(sock=sock)
+        except BaseException:
+            sock.close()
+            raise
+        try:
+            await write({'ok': True, 'name': header['name'], 'size': header['size']})
+            left = header['size']
+            while left:
+                data = await phone_reader.read(min(left, 1 << 16))
+                if not data:              # the phone stopped early: the computer sees a short file and fails
+                    return
+                write.writer.write(data)
+                await write.writer.drain()
+                left -= len(data)
+        finally:
+            phone_writer.close()
 
     # ---- the local control socket ------------------------------------------------------------
     async def start_control(self):
@@ -499,6 +618,17 @@ class AudioStats:
             log.info('rl-audio: %s', json.dumps(self.snapshot()))
 
 
+async def report_relay(name, counts, every):
+    """Every [every] s while a relay runs: the bytes it passed each way in that time (up: computer to
+    host, down: back), also when nothing moved: a stalled direction shows as 0. Counts only."""
+    last = dict(counts)
+    while True:
+        await asyncio.sleep(every)
+        now = dict(counts)
+        log.info('%s: up %d B, down %d B in %.0f s', name, now['up'] - last['up'], now['down'] - last['down'], every)
+        last = now
+
+
 async def relay(a_reader, a_writer, b_reader, b_writer, chunk=65536, counts=None):
     """Bytes both ways until either side ends; then both close. With [counts], the bytes passed a → b
     add to counts['up'], b → a to counts['down']."""
@@ -580,6 +710,8 @@ class CtlSession:
             'call.hangup': self.call_hangup, 'call.dtmf': self.call_dtmf, 'call.mute': self.call_mute,
             'desktop.screens': self.desktop_screens, 'desktop.session': self.desktop_session,
             'desktop.unlock': self.desktop_unlock, 'android.wake': self.android_wake,
+            'android.rotate': self.android_rotate, 'android.clipboard.set': self.android_clipboard_set,
+            'android.files.list': self.android_files_list,
             'peer.forget': self.peer_forget,
         }
 
@@ -787,6 +919,30 @@ class CtlSession:
         result = await asyncio.to_thread(self.gateway.backends.desktop.android_wake)
         self.gateway.action(peer, 'android.wake')
         return result
+
+    def viewing(self):
+        """android.rotate and android.clipboard.set: only for the computer viewing Android now."""
+        if self.gateway.android_viewer != self.peer_id:
+            raise LinkError('unavailable', NO_VIEW)
+
+    async def android_rotate(self, frame, peer):
+        """docs/124 §7.1: scrcpy's ROTATE_DEVICE (portrait <-> landscape)."""
+        self.viewing()
+        return await asyncio.to_thread(self.gateway.backends.android.rotate)
+
+    async def android_clipboard_set(self, frame, peer):
+        """docs/124 §7.3: the computer's clipboard to the phone (`paste`: then KEYCODE_PASTE). Never logged."""
+        text = frame.get('text')
+        if not isinstance(text, str) or len(text.encode()) > CLIPBOARD_MAX or '\0' in text:
+            raise LinkError('invalid', f'text must be a string of at most {CLIPBOARD_MAX} bytes')
+        self.viewing()
+        return await asyncio.to_thread(self.gateway.backends.android.clipboard_set, text, frame.get('paste') is True)
+
+    async def android_files_list(self, frame, peer):
+        """docs/123 §7a: one level of the phone's shared storage."""
+        path = frame.get('path', '')
+        shared_path(path)
+        return await asyncio.to_thread(self.gateway.backends.android.files_list, path)
 
     async def desktop_unlock(self, frame, peer):
         """One key of the phone's lock-screen PIN typed on the computer (§5.4): passed on, never kept

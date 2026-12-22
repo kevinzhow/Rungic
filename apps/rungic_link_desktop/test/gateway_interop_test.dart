@@ -71,11 +71,14 @@ void main() {
     expect(link.hello?.port, where.port);
     expect(link.grants, ['sms', 'desktop']);
     expect((link.device?.battery, link.device?.network), (76, 'wifi'));
+    // The SIMs from the telephony state (its contract's example), by subscription id and name.
+    expect([for (final s in link.device!.sims) (s.subscription, s.label, s.defaultSms)], [(1, '中国联通', true)]);
 
     final threads = [
       for (final t in (await link.request('sms.threads'))['threads'] as List) SmsThread.fromJson(t as Map<String, Object?>),
     ];
     expect((threads.single.address, threads.single.unread, threads.single.last.text), ('10086', 1, '您的验证码是 4821'));
+    expect(threads.single.last.subscription, 3, reason: 'the SIM it came in on (§5.2)');
     final listed = await link.request('sms.list', {'address': '10086'});
     expect((listed['messages'] as List).single, containsPair('id', 7));
     await expectLater(link.request('call.status'), throwsA(isA<LinkError>().having((e) => e.code, 'code', 'not_granted')));

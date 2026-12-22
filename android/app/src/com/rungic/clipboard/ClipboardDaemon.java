@@ -22,7 +22,7 @@ public final class ClipboardDaemon {
     private final Object changes=new Object();
     private final String epoch=UUID.randomUUID().toString();
     private long version;
-    private final ExecutorService clients=new ThreadPoolExecutor(0,8,30,TimeUnit.SECONDS,
+    private final ThreadPoolExecutor clients=new ThreadPoolExecutor(0,8,30,TimeUnit.SECONDS,
         new SynchronousQueue<Runnable>(),new ThreadPoolExecutor.AbortPolicy());
 
     private ClipboardDaemon(Context context,int appUid) throws Exception {
@@ -122,6 +122,10 @@ public final class ClipboardDaemon {
             };
             ClipboardDaemon daemon=new ClipboardDaemon(context,Integer.parseInt(args[0]));
             LocalServerSocket server=new LocalServerSocket(SOCKET);
+            // A replaced APK (system/android-clipboard sets CLASSPATH to it): end between requests;
+            // the supervisor starts this backend again from the new path.
+            com.rungic.plasma.ApkWatch.start(System.getenv("CLASSPATH"),()->daemon.clients.getActiveCount()==0,
+                    line->System.err.println(line));
             new Thread(()->{
                 for(;;)try{
                     LocalSocket client=server.accept();

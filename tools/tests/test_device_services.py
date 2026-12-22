@@ -125,7 +125,7 @@ def test_execution_is_owned_by_the_user_manager_and_preserves_the_login_environm
     assert 'enable-linger' in dict(keepalive['Service'])['ExecStart']
 
 
-def supervisor(tmp_path, group='0::/\n', rc=1, name='android-device'):
+def supervisor(tmp_path, group='0::/\n', rc=1, name='android-device', fakes=None):
     """Run the production watcher with every Android filesystem/command redirected to a sandbox,
     installed as `name` (android-device or android-media: the same script, docs/117)."""
     base, states, proc = tmp_path / 'base', tmp_path / 'state', tmp_path / 'proc'
@@ -148,7 +148,7 @@ def supervisor(tmp_path, group='0::/\n', rc=1, name='android-device'):
     calls = tmp_path / 'calls'
     commands = {'id': 'echo 0', 'stat': 'echo 10000', 'pm': 'echo package:/tmp/candidate.apk',
                 'app_process': f'echo launch >> "{calls}"; echo PRIVATE-CONTENT; exit {rc}',
-                'sleep': f'echo delay-$1 >> "{calls}"'}
+                'sleep': f'echo delay-$1 >> "{calls}"', **(fakes or {})}
     for name, body in commands.items():
         path = tmp_path / 'bin' / name; path.write_text('#!/bin/sh\n' + body + '\n'); path.chmod(0o755)
     result = subprocess.run(['sh', str(script), 'watch'], env={**os.environ, 'PATH': str(tmp_path / 'bin') + ':' + os.environ['PATH']},
@@ -169,6 +169,58 @@ def test_supervisor_has_finite_recovery_without_container_restarts_or_payload_lo
     assert 'lxc-stop' not in (ROOT / 'system/android-device').read_text()
     # Each backend its own state, flag and lock; the media backend's state reachable by the desktop user.
     assert oct(state.stat().st_mode & 0o777) == ('0o711' if name == 'android-media' else '0o700')
+
+
+# covers: desktop.host-bridges/E7
+@pytest.mark.parametrize('name', ['android-device', 'android-media'])
+def test_a_backend_that_ends_after_an_apk_update_restarts_from_the_new_path(tmp_path, name):
+    """`pm install -r` deletes the APK a backend runs from; the backend ends (ApkWatch, exit 0) and the
+    watch loop starts it again with what `pm path` says now (G100 2026-12-22)."""
+    pm_path, calls = tmp_path / 'pm-path', tmp_path / 'calls'
+    pm_path.write_text('/data/app/~~old/com.rungic.plasma-1/base.apk')
+    enabled = tmp_path / 'base' / (name.removeprefix('android-') + '.enabled')
+    # First run: the APK is replaced under it and it ends cleanly. Second run: the operator stops it.
+    app = (f'echo "launch CLASSPATH=$CLASSPATH arg=$4" >> "{calls}"\n'
+           f'if [ -s "{tmp_path}/replaced" ]; then rm -f "{enabled}"; exit 0; fi\n'
+           f'echo yes > "{tmp_path}/replaced"; echo /data/app/~~new/com.rungic.plasma-2/base.apk > "{pm_path}"; exit 0')
+    result, calls, state = supervisor(tmp_path, name=name, fakes={'pm': f'echo "package:$(cat "{pm_path}")"', 'app_process': app})
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().splitlines() == [
+        'launch CLASSPATH=/data/app/~~old/com.rungic.plasma-1/base.apk arg=/data/app/~~old/com.rungic.plasma-1/base.apk',
+        'delay-3',
+        'launch CLASSPATH=/data/app/~~new/com.rungic.plasma-2/base.apk arg=/data/app/~~new/com.rungic.plasma-2/base.apk']
+    log = (state / 'lifecycle.log').read_text()
+    assert log.count('backend-exit code=0') == 2 and 'restart-limit' not in log
+    assert (tmp_path / 'base' / (name.removeprefix('android-') + '-apk')).read_text().strip().endswith('~~new/com.rungic.plasma-2/base.apk')
+
+
+# covers: desktop.host-bridges/E7
+def test_the_clipboard_backend_restarts_from_the_new_path_too(tmp_path):
+    """system/android-clipboard runs ClipboardDaemon as shell with CLASSPATH set to `pm path`, read
+    again before every start: the APK ApkWatch watches there."""
+    base, state, bin_ = tmp_path / 'base', tmp_path / 'state', tmp_path / 'bin'
+    for path in (base, bin_):
+        path.mkdir()
+    (base / 'clipboard.enabled').touch()
+    (base / 'root-provider').write_text('RUNGIC_BUSYBOX=/data/adb/magisk/busybox\nRUNGIC_MAGISK=\n')
+    text = (ROOT / 'system/android-clipboard').read_text().replace('/data/adb/rungic-plasma', str(base)).replace(
+        '/data/adb/rungic-lxc/runtime/var/lib/lxc/plasma/state/host/clipboard', str(state))
+    script = tmp_path / 'android-clipboard'; script.write_text(text)
+    pm_path, calls = tmp_path / 'pm-path', tmp_path / 'calls'
+    pm_path.write_text('/data/app/~~old/com.rungic.plasma-1/base.apk')
+    app = (f'echo "launch CLASSPATH=$CLASSPATH" >> "{calls}"\n'
+           f'if [ -s "{tmp_path}/replaced" ]; then rm -f "{base}/clipboard.enabled"; exit 0; fi\n'
+           f'echo yes > "{tmp_path}/replaced"; echo /data/app/~~new/com.rungic.plasma-2/base.apk > "{pm_path}"; exit 0')
+    fakes = {'id': 'echo 0', 'stat': 'echo 10000', 'chown': 'true', 'pm': f'echo "package:$(cat "{pm_path}")"',
+             'su': '[ "$1" = 2000 ] && [ "$2" = -c ] && exec sh -c "$3"', 'app_process': app,
+             'sleep': f'echo delay-$1 >> "{calls}"'}
+    for command, body in fakes.items():
+        path = bin_ / command; path.write_text('#!/bin/sh\n' + body + '\n'); path.chmod(0o755)
+    result = subprocess.run(['sh', str(script), 'watch'], env={**os.environ, 'PATH': str(bin_) + ':' + os.environ['PATH']},
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().splitlines() == ['launch CLASSPATH=/data/app/~~old/com.rungic.plasma-1/base.apk', 'delay-3',
+                                             'launch CLASSPATH=/data/app/~~new/com.rungic.plasma-2/base.apk']
 
 
 # covers: desktop.host-bridges/E5
