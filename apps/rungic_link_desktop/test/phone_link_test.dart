@@ -14,7 +14,6 @@ import 'package:rungic_link_desktop/src/protocol/identity.dart';
 import 'package:rungic_link_desktop/src/protocol/models.dart';
 import 'package:rungic_link_desktop/src/protocol/phone_link.dart';
 import 'package:rungic_link_desktop/src/protocol/store.dart';
-import 'package:rungic_link_desktop/src/protocol/streams.dart';
 import 'package:rungic_link_desktop/src/protocol/wire.dart';
 
 import 'support/fake_gateway.dart';
@@ -310,10 +309,10 @@ void main() {
 /// The native bridge with a call-audio device that plays nothing and records silence.
 class _SilentNative extends NativeBridge {
   @override
-  final CallAudioDevice callAudio = _SilentDevice();
+  final NativeCallAudio callAudio = _SilentDevice();
 }
 
-class _SilentDevice implements CallAudioDevice {
+class _SilentDevice extends NativeCallAudio {
   final _microphone = StreamController<Uint8List>();
 
   @override

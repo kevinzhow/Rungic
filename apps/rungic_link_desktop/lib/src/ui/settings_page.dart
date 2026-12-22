@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../protocol/connection.dart';
 import '../protocol/store.dart';
 import 'app.dart';
+import 'mic_test_page.dart';
 
 /// 设置与已配对设备: the paired phone, its addresses (add a SwiftWire name here), what it allowed,
 /// this computer's id, and removing the phone.
@@ -97,6 +98,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 CharcoalSectionHeader('这台电脑', caption: widget.services.identity.id.substring(0, 16)),
                 const CharcoalText('手机上“已连接的电脑”里显示的就是这串 id 的开头。', role: CharcoalTextRole.caption,
                                    tone: CharcoalTextTone.tertiary),
+                const CharcoalGap(CharcoalSpace.xl),
+                const CharcoalSectionHeader('调试'),
+                CharcoalList(children: [
+                  CharcoalListRow(
+                    title: '麦克风测试',
+                    subtitle: '权限、输入设备、电平、录音回放、测试语音',
+                    onPressed: () => Navigator.of(context).push(CharcoalPageRoute<void>(builder: (_) => MicTestPage(services: widget.services))),
+                  ),
+                ]),
                 if (phone != null) ...[
                   const CharcoalGap(CharcoalSpace.xl),
                   CharcoalButton(variant: CharcoalButtonVariant.danger, onPressed: _forget, child: const Text('移除这台手机')),

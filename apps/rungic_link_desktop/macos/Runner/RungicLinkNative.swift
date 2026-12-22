@@ -61,24 +61,55 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
       result(nil)
     case "audioStart":
       // No input device (a Mac mini) or no access: the call still plays here, the uplink is silence.
-      let begin: (Bool) -> Void = { [weak self] microphone in
+      // 麦克风测试 starts the same way, optionally without voice processing.
+      let voiceProcessing = args["voiceProcessing"] as? Bool ?? true
+      let pinInput = args["pinInput"] as? String ?? "none"
+      let begin: (Bool, String?) -> Void = { [weak self] microphone, reason in
         DispatchQueue.main.async {
           guard let self else { return }
           do {
-            try self.audio.start(microphone: microphone) { [weak self] chunk in
+            try self.audio.start(microphone: microphone, voiceProcessing: voiceProcessing, pinInput: pinInput) { [weak self] chunk in
               self?.microphoneSink?(FlutterStandardTypedData(bytes: chunk))
             }
-            result(["microphone": microphone])
+            result(self.captureInfo(microphone: microphone, reason: reason))
           } catch {
             result(FlutterError(code: "audio", message: error.localizedDescription, details: nil))
           }
         }
       }
       if AVCaptureDevice.default(for: .audio) == nil {
-        begin(false)
+        begin(false, "noDevice")
       } else {
-        AVCaptureDevice.requestAccess(for: .audio) { granted in begin(granted) }
+        AVCaptureDevice.requestAccess(for: .audio) { granted in begin(granted, granted ? nil : "denied") }
       }
+    case "audioSetVoiceProcessing":
+      do {
+        try audio.setVoiceProcessing(args["on"] as? Bool ?? true)
+        result(captureInfo(microphone: true, reason: nil))
+      } catch {
+        result(FlutterError(code: "audio", message: error.localizedDescription, details: nil))
+      }
+    case "micInfo":
+      let authorization = switch AVCaptureDevice.authorizationStatus(for: .audio) {
+      case .notDetermined: "notDetermined"
+      case .denied: "denied"
+      case .restricted: "restricted"
+      case .authorized: "authorized"
+      @unknown default: "unknown"
+      }
+      result([
+        "authorization": authorization,
+        "captureDefault": AVCaptureDevice.default(for: .audio)?.localizedName ?? NSNull(),
+        "defaultInput": AudioInputs.defaultInput().map(AudioInputs.describe) ?? NSNull(),
+        "inputs": AudioInputs.all().map(AudioInputs.describe),
+      ] as [String: Any])
+    case "micRequestAccess":
+      AVCaptureDevice.requestAccess(for: .audio) { granted in DispatchQueue.main.async { result(granted) } }
+    case "micOpenSettings":
+      if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+        NSWorkspace.shared.open(url)
+      }
+      result(nil)
     case "audioPlay":
       if let pcm = args["pcm"] as? FlutterStandardTypedData { audio.play(pcm.data) }
       result(nil)
@@ -88,6 +119,16 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  /// What a call's capture reads, for 麦克风测试 and the call's hint.
+  private func captureInfo(microphone: Bool, reason: String?) -> [String: Any] {
+    var info: [String: Any] = ["microphone": microphone, "voiceProcessing": audio.voiceProcessing]
+    if let reason { info["reason"] = reason }
+    if let format = audio.captureFormat { info["format"] = "\(Int(format.sampleRate)) Hz, \(format.channelCount) ch" }
+    if let device = audio.captureDevice { info["device"] = AudioInputs.name(device) ?? "\(device)" }
+    info["diagnostics"] = audio.diagnostics()
+    return info
   }
 
   // MARK: menu bar
