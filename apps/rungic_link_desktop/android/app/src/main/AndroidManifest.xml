@@ -1,0 +1,93 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The TLS link to the phone and the remote desktop; Flutter declares it only in the debug
+         and profile manifests. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- bonsoir's NSD discovery of the phone on the LAN (bonsoir declares it too). It is also the
+         prerequisite Android 14 asks of a connectedDevice foreground service, as in RemoteSurface. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+    <!-- A call's uplink (docs/123 §6) and 麦克风测试; asked when the audio first starts. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <!-- MODE_IN_COMMUNICATION during a call's audio, and the loudspeaker on request. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <!-- New SMS, incoming calls and the presence notification (Android 13+); asked when the phone
+         first comes online or the first notification is posted. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- LinkService keeps the link to the phone alive while it is paired, and the microphone
+         during a call when Link is not on screen. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <!-- The incoming-call notification's full-screen call screen (granted at install before
+         Android 14; on 14+ the user decides, and without it the call is a heads-up). -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+
+    <!-- allowBackup and dataExtractionRules: nothing is backed up or transferred (SecretStore). -->
+    <!-- enableOnBackInvokedCallback: Charcoal's routes follow the predictive back gesture (as in
+         RemoteSurface's manifest). -->
+    <application
+        android:name=".LinkApplication"
+        android:label="Rungic Link"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <!-- Specifies an Android theme to apply to this Activity as soon as
+                 the Android process has started. This theme is visible to the user
+                 while the Flutter UI initializes. After that, this theme continues
+                 to determine the Window background behind the Flutter UI. -->
+            <meta-data
+              android:name="io.flutter.embedding.android.NormalTheme"
+              android:resource="@style/NormalTheme"
+              />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <!-- The presence notification and the process's life while a phone is paired; microphone
+             is added only while a call's audio runs (LinkService). -->
+        <service
+            android:name=".LinkService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice|microphone"/>
+        <!-- 回复 and 挂断 pressed on a notification. -->
+        <receiver
+            android:name=".NotificationActionReceiver"
+            android:exported="false"/>
+        <!-- revealFile: a file from the phone handed read-only to a viewer app. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths"/>
+        </provider>
+        <!-- Don't delete the meta-data below.
+             This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+    <!-- Required to query activities that can process text, see:
+         https://developer.android.com/training/package-visibility and
+         https://developer.android.com/reference/android/content/Intent#ACTION_PROCESS_TEXT.
+
+         In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT"/>
+            <data android:mimeType="text/plain"/>
+        </intent>
+    </queries>
+</manifest>

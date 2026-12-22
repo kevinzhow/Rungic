@@ -1,0 +1,18 @@
+gradle-wrapper.jar
+/.gradle
+/captures/
+/gradlew
+/gradlew.bat
+/local.properties
+GeneratedPluginRegistrant.java
+.cxx/
+
+# Remember to never publicly share your keystore.
+# See https://flutter.dev/to/reference-keystore
+key.properties
+**/*.keystore
+**/*.jks
+
+# The remote desktop's native libraries, staged by tool/build-android.sh from RemoteSurface's
+# native/build-android.sh output (RUNGIC_RDP_NATIVE); never committed.
+/app/src/main/jniLibs/
