@@ -217,7 +217,9 @@ class MacMini:
 
     def run(self, script, timeout=120, check=True):
         self.ensure()
-        result = self.ssh(self.exec('bash -s', True), timeout, check, script.encode())
+        # docker exec on the Mac mini (OrbStack) starts with umask 0000 whatever the container's own
+        # (0022): a package's DEBIAN made by mkdir was 0777 and dpkg-deb refused it (2026-12-22).
+        result = self.ssh(self.exec('bash -s', True), timeout, check, ('umask 022\n' + script).encode())
         return subprocess.CompletedProcess(result.args, result.returncode, result.stdout.decode(errors='replace'),
                                            result.stderr.decode(errors='replace'))
 
