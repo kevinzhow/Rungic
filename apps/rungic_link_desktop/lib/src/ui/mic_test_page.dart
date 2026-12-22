@@ -32,6 +32,9 @@ class _MicTestPageState extends State<MicTestPage> {
   MicrophoneInfo? _info;
   Object? _error;
   VoiceProcessing _voiceProcessing = VoiceProcessing.auto;
+
+  /// The experiment 回声消除 + 指定输入设备: null, `before` or `after` enabling voice processing.
+  String? _pinInput;
   StreamSubscription<Uint8List>? _capture;
   _Recording _recording = _Recording.idle;
   BytesBuilder? _recorded;
@@ -70,7 +73,7 @@ class _MicTestPageState extends State<MicTestPage> {
     setState(() {
       _error = null;
       late final StreamSubscription<Uint8List> capture;
-      capture = _capture = _audio.capture(voiceProcessing: _voiceProcessing).listen(
+      capture = _capture = _audio.capture(voiceProcessing: _voiceProcessing, pinInput: _pinInput).listen(
         _chunk,
         onError: (Object e) {
           if (mounted) setState(() => _error = e);
@@ -104,6 +107,13 @@ class _MicTestPageState extends State<MicTestPage> {
     final restart = _capturing;
     if (restart) await _stop();
     setState(() => _voiceProcessing = mode);
+    if (restart) _start();
+  }
+
+  Future<void> _setPinInput(String? pin) async {
+    final restart = _capturing;
+    if (restart) await _stop();
+    setState(() => _pinInput = pin);
     if (restart) _start();
   }
 
@@ -210,6 +220,25 @@ class _MicTestPageState extends State<MicTestPage> {
                 role: CharcoalTextRole.caption,
                 tone: CharcoalTextTone.tertiary,
               ),
+              const CharcoalGap(CharcoalSpace.md),
+              const CharcoalText('实验：回声消除 + 指定输入设备'),
+              const CharcoalGap(CharcoalSpace.xs),
+              CharcoalSegmentedControl<String?>(
+                semanticLabel: '实验：回声消除 + 指定输入设备',
+                segments: const [
+                  CharcoalSegment(value: null, child: Text('不指定')),
+                  CharcoalSegment(value: 'before', child: Text('开之前指定')),
+                  CharcoalSegment(value: 'after', child: Text('开之后指定')),
+                ],
+                value: _pinInput,
+                onChanged: inCall ? null : _setPinInput,
+              ),
+              const CharcoalGap(CharcoalSpace.xs),
+              const CharcoalText(
+                '把引擎的输入明确绑到系统默认输入（auAudioUnit.setDeviceID 和 CurrentDevice），看全零块会不会消失。只在这一页，不影响通话。',
+                role: CharcoalTextRole.caption,
+                tone: CharcoalTextTone.tertiary,
+              ),
               const CharcoalGap(CharcoalSpace.sm),
               CharcoalWrap(
                 spacing: CharcoalSpace.sm,
@@ -244,6 +273,8 @@ class _MicTestPageState extends State<MicTestPage> {
                   ('采集设备', '${_audio.started['device'] ?? '—'}'),
                   ('采集格式', '${_audio.started['format'] ?? '—'}'),
                   ('语音处理', voiceProcessingLabel(_audio.started)),
+                  for (final row in _audio.started['diagnostics'] as List? ?? const [])
+                    if (row case [final Object label, final Object value]) ('$label', '$value'),
                     ], labelWidth: CharcoalInfoLabelWidth.wide),
                   ),
                 ),

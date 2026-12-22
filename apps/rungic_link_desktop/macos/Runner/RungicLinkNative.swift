@@ -63,11 +63,12 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
       // No input device (a Mac mini) or no access: the call still plays here, the uplink is silence.
       // 麦克风测试 starts the same way, optionally without voice processing.
       let voiceProcessing = args["voiceProcessing"] as? Bool ?? true
+      let pinInput = args["pinInput"] as? String ?? "none"
       let begin: (Bool, String?) -> Void = { [weak self] microphone, reason in
         DispatchQueue.main.async {
           guard let self else { return }
           do {
-            try self.audio.start(microphone: microphone, voiceProcessing: voiceProcessing) { [weak self] chunk in
+            try self.audio.start(microphone: microphone, voiceProcessing: voiceProcessing, pinInput: pinInput) { [weak self] chunk in
               self?.microphoneSink?(FlutterStandardTypedData(bytes: chunk))
             }
             result(self.captureInfo(microphone: microphone, reason: reason))
@@ -126,6 +127,7 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
     if let reason { info["reason"] = reason }
     if let format = audio.captureFormat { info["format"] = "\(Int(format.sampleRate)) Hz, \(format.channelCount) ch" }
     if let device = audio.captureDevice { info["device"] = AudioInputs.name(device) ?? "\(device)" }
+    info["diagnostics"] = audio.diagnostics()
     return info
   }
 

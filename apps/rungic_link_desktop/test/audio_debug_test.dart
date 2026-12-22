@@ -319,6 +319,17 @@ void main() {
     });
 
     // covers: desktop.rungic-link-mac/E6
+    test('the pinned-input experiment is asked for by 麦克风测试 only, never by a call', () async {
+      final audio = NativeCallAudio();
+      audio.capture(voiceProcessing: VoiceProcessing.on, pinInput: 'after').listen((_) {});
+      await pumpEventQueue();
+      audio.start().listen((_) {});
+      await pumpEventQueue();
+      expect(calls.where((c) => c.startsWith('audioStart')),
+             ['audioStart {voiceProcessing: true, pinInput: after}', 'audioStart {voiceProcessing: true}']);
+    });
+
+    // covers: desktop.rungic-link-mac/E6
     test('麦克风测试 forcing voice processing on keeps it on, to compare', () async {
       transport = 'virtual';
       final audio = NativeCallAudio();

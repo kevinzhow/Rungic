@@ -127,9 +127,13 @@ class NativeCallAudio extends ChangeNotifier implements CallAudioDevice {
   /// is switched off, at most once per capture. 麦克风测试 can force it on or off to compare (no
   /// safety net then).
   ///
+  /// [pinInput] (麦克风测试's experiment, `before` or `after` enabling voice processing) binds the
+  /// engine's input to the system's default input explicitly; `started['diagnostics']` then shows
+  /// what the I/O units are bound to.
+  ///
   /// One capture at a time (one engine, one event channel): a new one ends the previous one's
   /// stream first, so a call taking over from 麦克风测试 keeps its microphone.
-  Stream<Uint8List> capture({VoiceProcessing voiceProcessing = VoiceProcessing.auto}) {
+  Stream<Uint8List> capture({VoiceProcessing voiceProcessing = VoiceProcessing.auto, String? pinInput}) {
     final chunks = StreamController<Uint8List>();
     chunks.onListen = () async {
       final previous = _chunks;
@@ -145,7 +149,7 @@ class NativeCallAudio extends ChangeNotifier implements CallAudioDevice {
           VoiceProcessing.off => false,
           VoiceProcessing.auto => await _autoVoiceProcessing(),
         };
-        final reply = await _channel.invokeMapMethod<String, Object?>('audioStart', {'voiceProcessing': on});
+        final reply = await _channel.invokeMapMethod<String, Object?>('audioStart', {'voiceProcessing': on, 'pinInput': ?pinInput});
         started = {...?reply, 'auto': auto};
         microphone = started['microphone'] != false;
         debug.restart();
