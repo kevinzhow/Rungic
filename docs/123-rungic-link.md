@@ -343,7 +343,7 @@ Mac 采集（AVAudioEngine，tap）→ 主线程切成 20 ms 块 → Dart → TL
 
 - **手机（CallDaemon）**：socket 随到随读，进有界队列 `JitterBuffer`，另一个线程送 AudioTrack。上游任何一跳因此都不再积压。队列的规则：一个 1 秒窗口内的最低水位（持续排队）超过 40 ms 时，丢掉最旧的超出部分；任何时刻超过 160 ms 时立刻砍回 40 ms。自己会排空的突发（采集一次交 100 ms）不丢。丢弃按整样本，计数可查。AudioTrack 的缓冲用 `setBufferSizeInFrames` 申请 40 ms（框架会按混音器需要上调，实际值见诊断）。`PERFORMANCE_MODE_LOW_LATENCY` 默认不开：它可能让 AudioPolicy 选到别的输出，要先在通话里核对路由和对方实际听到。
 - **网关**：`relay()` 记两个方向的字节数；`rungic-link status` 的 `audio` 列出每路通话音频的字节数和此刻各处排队，每 30 秒和结束时记一行日志。字段：`upTcpUnread` 指电脑发来、内核里还没读的部分；`upBuffered` 指 asyncio 待写往手机的部分；`upSocketQueued` 指写进 unix socket、对方还没取走的部分（TIOCOUTQ，含缓冲开销，是上限）。`down*` 为反方向。
-- **电脑**：下行在 `CallAudio` 里有同样的上限（`PlayoutBound`：持续排队超过 60 ms 或任何时刻超过 200 ms 时开始丢新来的声音，直到回到 60 ms）。已交给播放器的声音收不回，所以丢新来的，之后的延迟和丢最旧的一样。奇数字节跨读取保持对齐。`audioPlay` 返回播放器里还在排队的字节（按 `.dataPlayedBack` 计）。通话中每秒在应用支持目录写一行 `call-audio.log`（JSON）。
+- **电脑**：下行在 `CallAudio` 里有同样的上限（`PlayoutBound`：持续排队超过 60 ms 或任何时刻超过 200 ms 时开始丢新来的声音，直到回到 60 ms）。已交给播放器的声音收不回，所以丢新来的，之后的延迟和丢最旧的一样。奇数字节跨读取保持对齐。`audioPlay` 返回播放器里还在排队的字节（按 `.dataRendered` 计；`.dataPlayedBack` 会把输出管线自身的延迟也算进去，排队永远降不到目标，实测每几秒就砍一次）。通话中每秒在应用支持目录写一行 `call-audio.log`（JSON）。
 - **采集**：Swift 记采集缓冲的帧数，以及缓冲第一个样本到达主线程时已过去多久（`captureAgeMs`）。Apple 文档写明 `installTap` 的缓冲为 100–400 ms；`defaults write … captureNode sink` 改用 `AVAudioSinkNode` 拿 I/O 周期自己的缓冲，实测前不作默认。
 
 ### 怎么量

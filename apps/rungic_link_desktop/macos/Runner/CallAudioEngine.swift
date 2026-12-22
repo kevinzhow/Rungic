@@ -22,7 +22,8 @@ final class CallAudioEngine {
   /// Latency counters (docs/123 通话延迟), read by [stats]. Capture: the buffers the input
   /// delivers (their size, in the capture's frames) and how old a buffer's first sample is when it
   /// reaches the main queue, where the uplink chunks are cut. Playback: frames scheduled and frames
-  /// played back; the difference is the phone's sound still waiting to be heard here.
+  /// the player has rendered; the difference is the phone's sound waiting in the player (the
+  /// output's own latency, outputLatencyMs, comes on top).
   private var captureBuffers = 0
   private var captureFrames = 0
   private var captureAgeMs = 0.0
@@ -235,7 +236,10 @@ final class CallAudioEngine {
     playedLock.lock()
     scheduledFrames += frames
     playedLock.unlock()
-    player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+    // .dataRendered: the player's own queue. .dataPlayedBack would also count the engine's and
+    // the device's output pipeline, a floor the bound can never get under (measured 2026-12-22:
+    // it then cut the downlink every few seconds).
+    player.scheduleBuffer(buffer, completionCallbackType: .dataRendered) { [weak self] _ in
       guard let self else { return }
       self.playedLock.lock()
       if self.generation == scheduledIn { self.playedFrames += frames }
