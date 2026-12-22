@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import json
 import logging
+import select
 import socket
 import sys
 import time
@@ -35,16 +36,29 @@ class Control:
     def __init__(self, paths):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.connect(str(paths.control))
-        self.stream = self.sock.makefile('rb')
+        self.buffer = b''
 
     def send(self, obj):
         self.sock.sendall(encode(obj))
 
-    def receive(self):
-        line = self.stream.readline()
-        if not line:
-            raise ConnectionError('the gateway closed the control connection')
+    def receive(self, wait=True):
+        """The next line; with wait=False, None unless a whole line is already here."""
+        while b'\n' not in self.buffer:
+            if not wait and not select.select([self.sock], [], [], 0)[0]:
+                return None
+            data = self.sock.recv(65536)
+            if not data:
+                raise ConnectionError('the gateway closed the control connection')
+            self.buffer += data
+        line, _, self.buffer = self.buffer.partition(b'\n')
         return json.loads(line)
+
+    def waiting(self):
+        """Every event that has arrived already, without blocking."""
+        found = []
+        while (event := self.receive(wait=False)) is not None:
+            found.append(event)
+        return found
 
     def request(self, op, **fields):
         self.send({'id': 1, 'op': op, **fields})
@@ -75,10 +89,18 @@ def pair(paths, ask=input):
         print(reply['error']['message'], file=sys.stderr)
         return 1
     print(f'连接电脑：{reply["name"]} 等待电脑配对（端口 {reply["port"]}，手机 id {reply["phoneId"][:16]}）。Ctrl-C 结束。', flush=True)
+    queue = []           # events arrived and not handled yet
+    quiet = set()        # requests whose end needs no more words: never shown, or already told gone
     while True:
-        event = control.receive()
+        event = queue.pop(0) if queue else control.receive()
+        queue += control.waiting()
         kind = event.get('event')
         if kind == 'confirm':
+            number = event['request']
+            if any(ended(number, e) or (e.get('event') == 'confirm' and e.get('computerId') == event['computerId'])
+                   for e in queue):
+                quiet.add(number)        # its connection is gone already, or that computer started again
+                continue
             code = event['code']
             grants = [g for g in event['grants'] if g not in OPT_IN]
             print(f'\n电脑：{event["name"]}（{event["platform"]}，{event["computerId"][:16]}）\n'
@@ -89,12 +111,28 @@ def pair(paths, ask=input):
             for extra in (g for g in event['grants'] if g in OPT_IN and answer):
                 if ask(f'也允许{GRANT_NAMES.get(extra, extra)}吗？手机里所有应用的内容都会在电脑上看到 [y/N] ').strip().lower() in ('y', 'yes', '是'):
                     grants.append(extra)
-            control.send({'op': 'confirm', 'request': event['request'], 'accept': answer, 'grants': grants})
+            queue += control.waiting()
+            if any(ended(number, e) for e in queue):
+                quiet.add(number)        # it died while the person was reading
+                print(GONE, flush=True)
+                continue
+            control.send({'op': 'confirm', 'request': number, 'accept': answer, 'grants': grants})
         elif kind == 'paired':
             print(f'已配对：{event["name"]}（{event["computerId"][:16]}）')
             return 0
-        elif kind == 'failed':
+        elif kind == 'failed' and event.get('request') not in quiet:
             print(f'未配对：{event["name"]}。继续等待。', flush=True)
+        elif kind == 'gone' and event.get('request') not in quiet:
+            quiet.add(event.get('request'))  # the answer crossed its end on the way
+            print(GONE, flush=True)
+
+
+GONE = '这次配对已经断开，不用回答；等电脑重新发起。'
+
+
+def ended(number, event):
+    """`event` says request `number` is over (paired is not: only this command's answer pairs)."""
+    return event.get('event') in ('failed', 'gone') and event.get('request') == number
 
 
 def peers(paths):

@@ -104,7 +104,7 @@ class Gateway:
         self.handshake_timeout, self.with_control = handshake_timeout, control
         self.lockout = pairing.Lockout()
         self.confirmer = None            # set while the phone is in pairing mode (“连接电脑”)
-        self._pairing = False
+        self._pairing = None             # (computer id, supersede) of the pairing in progress
         self.sessions = set()            # rl-ctl sessions
         self.audio = set()               # AudioStats of the rl-audio relays now running
         self.audio_log_every = 30.0
@@ -211,14 +211,21 @@ class Gateway:
     def phone_id(self):
         return self.identity.id
 
-    def pairing_claim(self):
-        if self._pairing:
-            return False
-        self._pairing = True
-        return True
+    def pairing_claim(self, computer_id, supersede):
+        """One pairing at a time (§4): the claim, or None while another computer pairs. A newer
+        attempt of the computer already pairing takes the claim over and supersede()s the older one
+        (whose connection may be dead without our knowing)."""
+        held = self._pairing
+        if held is not None:
+            if held[0] != computer_id:
+                return None
+            held[1]()
+        self._pairing = claim = (computer_id, supersede)
+        return claim
 
-    def pairing_release(self):
-        self._pairing = False
+    def pairing_release(self, claim):
+        if self._pairing is claim:           # not the newer attempt's claim, after a supersede
+            self._pairing = None
 
     def paired(self, der, name, platform, grants):
         peer = self.store.add(der, name, platform, grants)
@@ -542,7 +549,9 @@ class Gateway:
                         confirmer = self.confirmer = ControlConfirmer(write)
                         await write(ok(request_id, name=self.name, phoneId=self.phone_id, port=self.port))
                     elif op == 'confirm' and confirmer is not None:
-                        confirmer.answer(frame.get('request'), frame.get('accept') is True, frame.get('grants'))
+                        if not confirmer.answer(frame.get('request'), frame.get('accept') is True, frame.get('grants')):
+                            # Answered too late: that computer left, timed out or started again.
+                            await write({'event': 'gone', 'request': frame.get('request')})
                     else:
                         raise LinkError('invalid', f'unknown control op {op!r}')
                 except LinkError as e:
@@ -655,14 +664,18 @@ async def relay(a_reader, a_writer, b_reader, b_writer, chunk=65536, counts=None
 
 class ControlConfirmer(pairing.Confirmer):
     """The `rungic-link pair` command as the phone's confirmation UI: the request goes to it as an
-    event, its y/n comes back as `confirm`. Its going away is “不一致”."""
+    event, its y/n comes back as `confirm`. Its going away is “不一致”. Every event names its
+    request number, so the command line can tell a `failed` apart from the request it is asking
+    about; an answer to a request no longer pending is told `gone`."""
 
     def __init__(self, write):
         self.write, self.pending, self.counter = write, {}, 0
+        self.numbers = {}            # id(PairingRequest) -> its number, until finished()
 
     async def confirm(self, request):
         self.counter += 1
         number_ = self.counter
+        self.numbers[id(request)] = number_   # pairing.serve holds the request until finished()
         future = asyncio.get_running_loop().create_future()
         self.pending[number_] = (future, request)
         try:
@@ -675,15 +688,21 @@ class ControlConfirmer(pairing.Confirmer):
             self.pending.pop(number_, None)
 
     def answer(self, number_, accept, grants):
-        future, request = self.pending.get(number_, (None, None))
-        if future is not None and not future.done():
-            chosen = [g for g in request.grants if grants is None or g in grants]
-            future.set_result(chosen if accept else None)
+        """False: request `number_` is not waiting for an answer (any more)."""
+        known = isinstance(number_, int) and not isinstance(number_, bool)
+        future, request = self.pending.get(number_, (None, None)) if known else (None, None)
+        if future is None or future.done():
+            return False
+        chosen = [g for g in request.grants if grants is None or g in grants]
+        future.set_result(chosen if accept else None)
+        return True
 
     def finished(self, request, paired):
+        number_ = self.numbers.pop(id(request), None)    # None: ended before it was ever shown
+
         async def tell():
             try:
-                await self.write({'event': 'paired' if paired else 'failed', 'name': request.name,
+                await self.write({'event': 'paired' if paired else 'failed', 'request': number_, 'name': request.name,
                                   'computerId': request.computer_id})
             except (ConnectionError, OSError):
                 pass

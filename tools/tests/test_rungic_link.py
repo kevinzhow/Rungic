@@ -832,6 +832,127 @@ def test_an_unconfirmed_pairing_times_out(home):
         assert PeerStore(paths.peers).all() == []
 
 
+class Waiting(pairing.Confirmer):
+    """The person has not answered yet: request i waits for answers[i]; how each ended is recorded."""
+
+    def __init__(self):
+        self.requests, self.answers, self.ended = [], [], []
+
+    async def confirm(self, request):
+        self.requests.append(request)
+        self.answers.append(asyncio.get_running_loop().create_future())
+        return await self.answers[-1]
+
+    def finished(self, request, paired):
+        self.ended.append((request.code, paired))
+
+
+def wait_until(condition, seconds=5):
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert condition()
+
+
+def begin_pairing(client, where, name='laptop'):
+    """pair.begin and pair.reveal on a connection left open: (connection, code), or (None, the error)."""
+    connection = client.connect(where, protocol.ALPN_PAIR, certificate=False)
+    n_m = os.urandom(32)
+    connection.send({'id': 2, 'op': 'pair.begin', 'name': name, 'platform': 'linux',
+                     'cert': base64.b64encode(client.identity.der).decode(), 'commit': pairing.commitment(n_m)})
+    begun = connection.receive()
+    if not begun.get('ok'):
+        connection.close()
+        return None, begun
+    connection.send({'id': 3, 'op': 'pair.reveal', 'nonce': n_m.hex()})
+    assert connection.receive() == {'id': 3, 'ok': True}
+    n_p = bytes.fromhex(begun['nonce'])
+    return connection, pairing.pair_code(bytes.fromhex(connection.phone_id), bytes.fromhex(client.id), n_p, n_m)
+
+
+# covers: desktop.rungic-link/E1
+@pytest.mark.parametrize('confirmed_on_the_computer', [False, True])
+def test_a_newer_attempt_from_the_same_computer_supersedes_the_older(home, confirmed_on_the_computer):
+    root, paths = home
+    confirmer = Waiting()
+    with Running(make_gateway(paths, confirmer=confirmer)) as running:
+        client = Client(root / 'computer')
+        first, first_code = begin_pairing(client, running.where)
+        wait_until(lambda: len(confirmer.requests) == 1)
+        if confirmed_on_the_computer:
+            first.send({'id': 4, 'op': 'pair.confirm'})            # waiting for the phone
+            time.sleep(0.3)
+        # The person read the digits and switched apps; the computer gave that attempt up without the
+        # phone noticing, and starts again: the newer attempt takes over, it is not told `busy`.
+        second, second_code = begin_pairing(client, running.where)
+        assert second is not None, second_code
+        superseded = first.receive()
+        assert superseded['ok'] is False and superseded['error']['code'] == 'superseded'
+        assert superseded['id'] == (4 if confirmed_on_the_computer else None)
+        with pytest.raises((LinkFailure, ConnectionError, ssl.SSLError)):
+            first.receive()                                          # and the older connection is closed
+        wait_until(lambda: len(confirmer.requests) == 2 and confirmer.ended == [(first_code, False)])
+        assert confirmer.requests[1].code == second_code and running.call(confirmer.answers[0].cancelled)
+        assert not running.gateway.lockout.history.get('127.0.0.1'), 'superseded is not a failed pairing'
+        running.call(confirmer.answers[1].set_result, ['sms'])
+        second.send({'id': 4, 'op': 'pair.confirm'})
+        assert second.receive() == {'id': 4, 'ok': True, 'grants': ['sms']}
+        second.close()
+        wait_until(lambda: confirmer.ended == [(first_code, False), (second_code, True)])
+        assert [(p['id'], p['grants']) for p in PeerStore(paths.peers).all()] == [(client.id, ['sms'])]
+
+
+# covers: desktop.rungic-link/E1
+def test_another_computer_is_told_busy_while_one_is_pairing(home):
+    root, paths = home
+    confirmer = Waiting()
+    with Running(make_gateway(paths, confirmer=confirmer)) as running:
+        one, two = Client(root / 'one'), Client(root / 'two')
+        first, _ = begin_pairing(one, running.where)
+        wait_until(lambda: len(confirmer.requests) == 1)
+        other, refused = begin_pairing(two, running.where)
+        assert other is None and refused['error']['code'] == 'busy' and 'another computer' in refused['error']['message']
+        running.call(confirmer.answers[0].set_result, ['sms'])
+        first.send({'id': 4, 'op': 'pair.confirm'})
+        assert first.receive() == {'id': 4, 'ok': True, 'grants': ['sms']}
+        first.close()
+        assert [p['id'] for p in PeerStore(paths.peers).all()] == [one.id]
+
+
+# covers: desktop.rungic-link/E1
+def test_control_events_name_their_request_and_a_late_answer_is_told_it_is_gone(home):
+    root, paths = home
+    with Running(make_gateway(paths)) as running, socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(10)
+        sock.connect(str(paths.control))
+        stream = sock.makefile('rb')
+
+        def say(frame):
+            sock.sendall(json.dumps(frame).encode() + b'\n')
+
+        def heard():
+            return json.loads(stream.readline())
+        say({'id': 1, 'op': 'pair'})
+        assert heard()['ok']
+        client = Client(root / 'computer')
+        first, first_code = begin_pairing(client, running.where)
+        asked = heard()
+        assert (asked['event'], asked['request'], asked['code']) == ('confirm', 1, first_code)
+        second, second_code = begin_pairing(client, running.where)
+        events = [heard(), heard()]
+        assert {'event': 'failed', 'request': 1, 'name': 'laptop', 'computerId': client.id} in events
+        newer = next(e for e in events if e['event'] == 'confirm')
+        assert (newer['request'], newer['code']) == (2, second_code)
+        say({'op': 'confirm', 'request': 1, 'accept': True, 'grants': ['sms']})       # the person answered late
+        assert heard() == {'event': 'gone', 'request': 1}
+        say({'op': 'confirm', 'request': 2, 'accept': True, 'grants': ['sms']})
+        second.send({'id': 4, 'op': 'pair.confirm'})
+        assert second.receive()['grants'] == ['sms']
+        assert heard() == {'event': 'paired', 'request': 2, 'name': 'laptop', 'computerId': client.id}
+        first.close()
+        second.close()
+
+
 # covers: desktop.rungic-link/E3
 def test_control_framing_errors_and_heartbeat(home):
     root, paths = home
@@ -1169,6 +1290,107 @@ def test_the_command_line_pairs_lists_and_forgets(home, monkeypatch, capsys):
             connection.receive()
         assert cli.main(['forget', client.id[:8]]) == 1
     assert PeerStore(paths.peers).all() == []
+
+
+class FakeControl:
+    """The gateway's control socket, scripted: `pair` is answered together with the events in
+    `at_start`; a `confirm` for request n is answered with `on_answer[n]`. What the command line
+    sent is in `received`."""
+
+    def __init__(self, path, at_start=(), on_answer=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(str(path))
+        self.server.listen(1)
+        self.at_start, self.on_answer, self.received, self.peer = list(at_start), on_answer or {}, [], None
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def send(self, *frames):
+        self.peer.sendall(b''.join(json.dumps(f, ensure_ascii=False).encode() + b'\n' for f in frames))
+
+    def serve(self):
+        self.peer, _ = self.server.accept()
+        with self.peer, self.server:
+            for line in self.peer.makefile('rb'):
+                frame = json.loads(line)
+                self.received.append(frame)
+                if frame.get('op') == 'pair':
+                    self.send({'id': frame['id'], 'ok': True, 'name': 'G100', 'phoneId': 'ab' * 32, 'port': 47390}, *self.at_start)
+                elif frame.get('op') == 'confirm':
+                    self.send(*self.on_answer.get(frame['request'], ()))
+
+
+def confirm_event(number, code, computer='cd' * 32):
+    return {'event': 'confirm', 'request': number, 'name': 'laptop', 'platform': 'linux', 'computerId': computer,
+            'code': code, 'grants': ['sms', 'calls', 'desktop', 'android']}
+
+
+def ended(kind, number, computer='cd' * 32):
+    return {'event': kind, 'request': number, 'name': 'laptop', 'computerId': computer}
+
+
+def run_pair(paths, ask):
+    outcome = {}
+    thread = threading.Thread(target=lambda: outcome.setdefault('code', cli.pair(paths, ask)), daemon=True)
+    thread.start()
+    thread.join(10)
+    return outcome.get('code')
+
+
+def answers(asked, *replies):
+    def ask(prompt):
+        asked.append(prompt)
+        return replies[len(asked) - 1]
+    return ask
+
+
+# covers: desktop.rungic-link/E1
+def test_the_command_line_asks_only_about_the_newest_attempt(home, capsys):
+    root, paths = home
+    # Waiting when it looks: an attempt whose connection already died, and the computer's newer one.
+    fake = FakeControl(paths.control, at_start=[confirm_event(1, '166029'), ended('failed', 1), confirm_event(2, '063859')],
+                       on_answer={2: [ended('paired', 2)]})
+    asked = []
+    assert run_pair(paths, answers(asked, 'y', '')) == 0
+    assert len(asked) == 2 and 'Android' in asked[1]                   # the code once, then Android's screen
+    shown = capsys.readouterr().out
+    assert '063 859' in shown and '166 029' not in shown and '未配对' not in shown
+    assert [f['request'] for f in fake.received if f.get('op') == 'confirm'] == [2]
+
+
+# covers: desktop.rungic-link/E1
+def test_the_command_line_shows_only_the_latest_code_of_one_computer(home, capsys):
+    root, paths = home
+    # A newer attempt from the same computer is waiting, its older one's end not reported yet.
+    fake = FakeControl(paths.control, at_start=[confirm_event(1, '166029'), confirm_event(2, '063859')],
+                       on_answer={2: [ended('failed', 1), ended('paired', 2)]})
+    asked = []
+    assert run_pair(paths, answers(asked, 'y', '')) == 0
+    shown = capsys.readouterr().out
+    assert len(asked) == 2 and '063 859' in shown and '166 029' not in shown and '未配对' not in shown
+    assert [f['request'] for f in fake.received if f.get('op') == 'confirm'] == [2]
+
+
+# covers: desktop.rungic-link/E1
+@pytest.mark.parametrize('gone_before_answer', [True, False])
+def test_an_answer_to_an_attempt_that_died_meanwhile_is_not_counted(home, capsys, gone_before_answer):
+    root, paths = home
+    later = [ended('failed', 1), confirm_event(2, '063859')]
+    fake = FakeControl(paths.control, at_start=[confirm_event(1, '166029')],
+                       on_answer={1: [{'event': 'gone', 'request': 1}, *later], 2: [ended('paired', 2)]})
+    asked = []
+
+    def ask(prompt):
+        if not asked and gone_before_answer:
+            fake.send(*later)                  # the connection died while the person was reading
+        asked.append(prompt)
+        return ['y', 'y', ''][len(asked) - 1]
+    assert run_pair(paths, ask) == 0
+    shown = capsys.readouterr().out
+    assert shown.count('这次配对已经断开，不用回答；等电脑重新发起。') == 1 and '未配对' not in shown
+    assert '063 859' in shown and len(asked) == 3
+    sent = [f['request'] for f in fake.received if f.get('op') == 'confirm']
+    assert sent == ([2] if gone_before_answer else [1, 2])
 
 
 # ---- slice 2: the port the forwarders read, discovery, the mesh helper ----------------------------

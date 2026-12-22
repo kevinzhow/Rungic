@@ -7,6 +7,11 @@ nP ‖ nM)[0..4]) mod 1000000; the phone writes peers.json only after both peopl
 Confirmer and the computer's pair.confirm), within 120 s of pair.begin. Three failures from one source
 within 10 minutes pause pairing from that source for 10 minutes.
 
+One pairing at a time: a pair.begin from another computer is told `busy`, but a newer pair.begin
+from the computer already pairing (the same certificate) supersedes its older attempt, whose
+connection may be dead without the phone knowing: the older one is told `superseded` and closed,
+its Confirmer request ends, and it does not count as a failure.
+
 The phone-side confirmation is a Confirmer: today the `rungic-link pair` command line (gateway.py's
 control socket), later an Android or Plasma dialog, without touching this module.
 """
@@ -142,19 +147,39 @@ def outcome(decision):
 
 async def serve(gateway, reader, write, source):
     """One rl-pair/1 connection. `gateway` gives: phone_id (hex), name, confirmer (None: not in
-    pairing mode), lockout, pairing_claim()/pairing_release() (one pairing at a time), paired(der,
-    name, platform, grants) and pair_timeout. Returns when the connection should close."""
+    pairing mode), lockout, pairing_claim(computer_id, supersede) -> a claim or None (busy) and
+    pairing_release(claim) (one pairing at a time; supersede() is called when a newer attempt of
+    the same computer takes the claim over), paired(der, name, platform, grants) and pair_timeout.
+    Returns when the connection should close."""
     loop = asyncio.get_running_loop()
-    state = {}                 # name, platform, der, commit, n_p, then code and decision
-    decision = frame_task = None
+    state = {}                 # name, platform, der, computer, commit, n_p, then code and decision
+    decision = frame_task = claim = None
+    superseded = loop.create_future()
     deadline = loop.time() + gateway.pair_timeout     # an idle probe is not kept open either
-    claimed = shown = succeeded = False
+    shown = succeeded = False
+
+    def supersede():
+        if not superseded.done():
+            superseded.set_result(None)
+
+    async def give_way(request_id):
+        # The newer attempt holds the claim already. The Confirmer's request ends now, not after a
+        # write to a connection that may be dead (that write gets a few seconds at most).
+        if decision is not None:
+            decision.cancel()
+        try:
+            await asyncio.wait_for(write(error(request_id, 'superseded', 'a newer pairing from this computer replaced this one')), 5)
+        except (asyncio.TimeoutError, ConnectionError, OSError):
+            pass
     try:
         while True:
             if frame_task is None:
                 frame_task = asyncio.ensure_future(read_frame(reader))
-            waits = {frame_task} | ({decision} if decision is not None and not decision.done() else set())
+            waits = {frame_task, superseded} | ({decision} if decision is not None and not decision.done() else set())
             done, _ = await asyncio.wait(waits, timeout=max(0.0, deadline - loop.time()), return_when=asyncio.FIRST_COMPLETED)
+            if superseded.done():
+                await give_way(None)
+                return
             if not done and not state:
                 return
             if not done or (decision in done and outcome(decision) is None):
@@ -192,11 +217,13 @@ async def serve(gateway, reader, write, source):
                     if left:
                         raise LinkError('busy', f'too many failed pairings; try again in {int(left // 60) + 1} min')
                     name, platform, der, commit = computer_fields(frame)
-                    if not gateway.pairing_claim():
+                    computer = cert_id(der)
+                    claim = gateway.pairing_claim(computer, supersede)
+                    if claim is None:
                         raise LinkError('busy', 'another computer is pairing')
-                    claimed = True
                     n_p = secrets.token_bytes(32)
-                    state.update(name=name, platform=platform, der=der, commit=commit, n_p=n_p, confirmer=confirmer)
+                    state.update(name=name, platform=platform, der=der, computer=computer, commit=commit, n_p=n_p,
+                                 confirmer=confirmer)
                     deadline = loop.time() + gateway.pair_timeout
                     await write(ok(request_id, nonce=n_p.hex()))
                 elif op == 'pair.reveal':
@@ -207,7 +234,7 @@ async def serve(gateway, reader, write, source):
                         gateway.lockout.fail(source)
                         await write(error(request_id, 'bad_commit', 'the nonce does not match the commitment'))
                         return
-                    computer = cert_id(state['der'])
+                    computer = state['computer']
                     state['code'] = pair_code(bytes.fromhex(gateway.phone_id), bytes.fromhex(computer), state['n_p'], n_m)
                     request = PairingRequest(state['name'], state['platform'], computer, state['code'], GRANTS)
                     state['request'] = request
@@ -217,10 +244,12 @@ async def serve(gateway, reader, write, source):
                 elif op == 'pair.confirm':
                     if decision is None:
                         raise LinkError('invalid', 'pair.confirm comes after pair.reveal')
-                    try:
-                        await asyncio.wait_for(asyncio.shield(decision), max(0.0, deadline - loop.time()))
-                    except Exception:
-                        pass               # timed out or failed: outcome() says None
+                    # Not decided in time, or failed: outcome() says None.
+                    await asyncio.wait({decision, superseded}, timeout=max(0.0, deadline - loop.time()),
+                                       return_when=asyncio.FIRST_COMPLETED)
+                    if superseded.done():
+                        await give_way(request_id)
+                        return
                     grants = outcome(decision)
                     if grants is None:
                         await write(error(request_id, 'rejected', 'not confirmed on the phone'))
@@ -239,9 +268,12 @@ async def serve(gateway, reader, write, source):
         for task in (frame_task, decision):
             if task is not None and not task.done():
                 task.cancel()
-        if shown and not succeeded:
+        # A superseded attempt is not a failure: the same computer started again, and its newer
+        # attempt counts if that one fails. Counting it would lock out a person whose computer
+        # retried a few times while they were away from the phone.
+        if shown and not succeeded and not superseded.done():
             gateway.lockout.fail(source)
         if shown:
             state['confirmer'].finished(state['request'], succeeded)
-        if claimed:
-            gateway.pairing_release()
+        if claim is not None:
+            gateway.pairing_release(claim)
