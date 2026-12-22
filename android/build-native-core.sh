@@ -25,8 +25,21 @@ task_native_out=${RUNGIC_NATIVE_OUT:-$task_root/.work/refs/plasma-mobile-2026092
 # Local Android build of libxkbcommon, else the copy shipped in the installed APK
 # (tools/pull_installed_native_libs.py).
 export RUNGIC_XKBCOMMON_LIB=${RUNGIC_XKBCOMMON_LIB:-$task_root/.work/deps/libxkbcommon/build-android/libxkbcommon.so}
-[ -s "$RUNGIC_XKBCOMMON_LIB" ] || RUNGIC_XKBCOMMON_LIB="$RUNGIC_JNI_LIBS_DIR/libxkbcommon.so"
+if [ ! -s "$RUNGIC_XKBCOMMON_LIB" ]; then
+    # The copy in RUNGIC_JNI_LIBS_DIR is also where the host's build.rs copies the library to. It skips the
+    # copy only when the paths are equal after canonicalizing the source alone, so through a symlinked
+    # directory (~/github/range-dev/.work on K8) fs::copy copied the file onto itself and left it 0 bytes:
+    # the APKs of 2026-12-22 shipped an empty libxkbcommon.so and the launcher crashed. Copy it aside first.
+    [ -s "$RUNGIC_JNI_LIBS_DIR/libxkbcommon.so" ] || { echo "no non-empty libxkbcommon.so: build libxkbcommon or run tools/pull_installed_native_libs.py" >&2; exit 1; }
+    task_xkb=$(mktemp -d)
+    trap 'rm -rf "$task_xkb"' EXIT
+    cp "$RUNGIC_JNI_LIBS_DIR/libxkbcommon.so" "$task_xkb/libxkbcommon.so"
+    RUNGIC_XKBCOMMON_LIB=$task_xkb/libxkbcommon.so
+fi
 cargo build --manifest-path "$task_native/Cargo.toml" --locked --lib --release --target aarch64-linux-android --features smithay_android -j8
 mkdir -p "$task_native_out"
 [ "$RUNGIC_XKBCOMMON_LIB" -ef "$task_native_out/libxkbcommon.so" ] || cp "$RUNGIC_XKBCOMMON_LIB" "$task_native_out/libxkbcommon.so"
 cp "$CARGO_TARGET_DIR/aarch64-linux-android/release/libuniffi_winland_core.so" "$task_native_out/"
+for task_lib in "$task_native_out"/*.so; do
+    [ -s "$task_lib" ] || { echo "$task_lib is empty" >&2; exit 1; }
+done

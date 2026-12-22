@@ -1470,7 +1470,19 @@ def build_apk_file(out):
     if built.returncode or not apks:
         raise SystemExit('android/build-apk.sh failed (its native libraries come from android/build-native-core.sh); '
                          'or pass --apk FILE, or --no-apk')
+    empty = empty_native_libs(apks[-1])
+    if empty:
+        raise SystemExit(f'{apks[-1].name}: empty native libraries {", ".join(empty)}; Android cannot load them '
+                         '(an APK of 2026-12-22 shipped a 0-byte libxkbcommon.so and the launcher crashed)')
     return apks[-1]
+
+
+def empty_native_libs(apk):
+    """The lib/<abi>/*.so entries of `apk` that are 0 bytes long."""
+    import zipfile
+    with zipfile.ZipFile(apk) as z:
+        return sorted(i.filename for i in z.infolist()
+                      if i.filename.startswith('lib/') and i.filename.endswith('.so') and i.file_size == 0)
 
 
 def release_apk(given=None):
