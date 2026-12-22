@@ -17,6 +17,9 @@ dependencies:
   basic_utils: ^5.8.2
   bonsoir: ^7.1.5
   path_provider: ^2.1.6
+  # The Swift shared by the macOS and iOS runners (keychain, call audio, notifications).
+  rungic_link_native:
+    path: packages/rungic_link_native
   # Rungic's stroke icons (desktop/design/icons) drawn from their SVG path data (lib/src/ui/rungic/icon.dart).
   path_parsing: ^1.1.0
   # The app shell (MaterialApp with themes), text editing and tooltips; RemoteSurface's design

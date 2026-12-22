@@ -1,0 +1,25 @@
+name: rungic_link_native
+description: "The native half of Rungic Link shared by the macOS and iOS runners (docs/123): keychain, call audio, notifications."
+publish_to: 'none'
+version: 0.1.0
+
+environment:
+  sdk: ^3.13.0
+  flutter: ">=3.47.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+# One Swift source folder (darwin/) compiled into both runners through Swift Package Manager. Each
+# runner keeps its own channel handler (macos/Runner/RungicLinkNative.swift,
+# ios/Runner/RungicLinkNative.swift) and hands the shared methods to RungicLinkCore.
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: RungicLinkNativePlugin
+        sharedDarwinSource: true
+      macos:
+        pluginClass: RungicLinkNativePlugin
+        sharedDarwinSource: true

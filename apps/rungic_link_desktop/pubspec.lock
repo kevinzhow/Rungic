@@ -514,6 +514,13 @@ packages:
       url: "https://github.com/Myoland/RemoteSurface.git"
     source: git
     version: "0.1.0"
+  rungic_link_native:
+    dependency: "direct main"
+    description:
+      path: "packages/rungic_link_native"
+      relative: true
+    source: path
+    version: "0.1.0"
   sky_engine:
     dependency: transitive
     description: flutter

@@ -1,34 +1,35 @@
-import AVFoundation
 import Cocoa
 import FlutterMacOS
-import Security
-import UserNotifications
+import rungic_link_native
 
-/// The macOS half of Rungic Link (docs/123): the menu-bar item, the system notifications for new
-/// SMS and incoming calls, the keychain item holding this computer's identity, and call audio.
-/// Everything else (the protocol, the screens) is Flutter, shared with the later Windows and
-/// Linux builds. One method channel, plus an event channel for the microphone.
-final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, FlutterStreamHandler {
+/// The macOS half of Rungic Link (docs/123): the menu-bar item and the window. The system
+/// notifications for new SMS and incoming calls, the keychain item holding this computer's
+/// identity, call audio and the microphone are RungicLinkCore's (packages/rungic_link_native,
+/// shared with the iPhone). Everything else (the protocol, the screens) is Flutter. One method
+/// channel, plus an event channel for the microphone.
+final class RungicLinkNative: NSObject {
   private let channel: FlutterMethodChannel
-  private let microphone: FlutterEventChannel
+  private let core: RungicLinkCore
   private weak var window: NSWindow?
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-  private let audio = CallAudioEngine()
-  private var microphoneSink: FlutterEventSink?
   private var large = false
 
   init(messenger: FlutterBinaryMessenger, window: NSWindow) {
     channel = FlutterMethodChannel(name: "rungic_link/native", binaryMessenger: messenger)
-    microphone = FlutterEventChannel(name: "rungic_link/microphone", binaryMessenger: messenger)
+    core = RungicLinkCore(messenger: messenger)
     self.window = window
     super.init()
     channel.setMethodCallHandler { [weak self] call, result in self?.handle(call, result) }
-    microphone.setStreamHandler(self)
+    core.notifications.onAction = { [weak self] args in
+      guard let self else { return }
+      self.channel.invokeMethod("notificationAction", arguments: args)
+      if LinkNotifications.opens(args) { self.showWindow() }
+    }
     setUpStatusItem()
-    setUpNotifications()
   }
 
   private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    if core.handle(call, result) { return }
     let args = call.arguments as? [String: Any] ?? [:]
     switch call.method {
     case "status":
@@ -44,92 +45,14 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
     case "windowMode":
       setLarge(args["large"] as? Bool ?? false)
       result(nil)
-    case "keychainRead":
-      result(Keychain.read(args["key"] as? String ?? ""))
-    case "keychainWrite":
-      let status = Keychain.write(args["key"] as? String ?? "", args["value"] as? String ?? "")
-      result(status == errSecSuccess ? nil : FlutterError(code: "keychain", message: SecCopyErrorMessageString(status, nil) as String?, details: Int(status)))
-    case "notify":
-      notify(id: args["id"] as? String ?? UUID().uuidString, kind: args["kind"] as? String ?? "",
-             title: args["title"] as? String ?? "", body: args["body"] as? String ?? "",
-             info: args["info"] as? [String: String] ?? [:])
-      result(nil)
-    case "unnotify":
-      let ids = [args["id"] as? String ?? ""]
-      UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
-      UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
-      result(nil)
-    case "audioStart":
-      // No input device (a Mac mini) or no access: the call still plays here, the uplink is silence.
-      // 麦克风测试 starts the same way, optionally without voice processing.
-      let voiceProcessing = args["voiceProcessing"] as? Bool ?? true
-      let pinInput = args["pinInput"] as? String ?? "none"
-      let begin: (Bool, String?) -> Void = { [weak self] microphone, reason in
-        DispatchQueue.main.async {
-          guard let self else { return }
-          do {
-            try self.audio.start(microphone: microphone, voiceProcessing: voiceProcessing, pinInput: pinInput) { [weak self] chunk in
-              self?.microphoneSink?(FlutterStandardTypedData(bytes: chunk))
-            }
-            result(self.captureInfo(microphone: microphone, reason: reason))
-          } catch {
-            result(FlutterError(code: "audio", message: error.localizedDescription, details: nil))
-          }
-        }
-      }
-      if AVCaptureDevice.default(for: .audio) == nil {
-        begin(false, "noDevice")
-      } else {
-        AVCaptureDevice.requestAccess(for: .audio) { granted in begin(granted, granted ? nil : "denied") }
-      }
-    case "audioSetVoiceProcessing":
-      do {
-        try audio.setVoiceProcessing(args["on"] as? Bool ?? true)
-        result(captureInfo(microphone: true, reason: nil))
-      } catch {
-        result(FlutterError(code: "audio", message: error.localizedDescription, details: nil))
-      }
-    case "micInfo":
-      let authorization = switch AVCaptureDevice.authorizationStatus(for: .audio) {
-      case .notDetermined: "notDetermined"
-      case .denied: "denied"
-      case .restricted: "restricted"
-      case .authorized: "authorized"
-      @unknown default: "unknown"
-      }
-      result([
-        "authorization": authorization,
-        "captureDefault": AVCaptureDevice.default(for: .audio)?.localizedName ?? NSNull(),
-        "defaultInput": AudioInputs.defaultInput().map(AudioInputs.describe) ?? NSNull(),
-        "inputs": AudioInputs.all().map(AudioInputs.describe),
-      ] as [String: Any])
-    case "micRequestAccess":
-      AVCaptureDevice.requestAccess(for: .audio) { granted in DispatchQueue.main.async { result(granted) } }
     case "micOpenSettings":
       if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
         NSWorkspace.shared.open(url)
       }
       result(nil)
-    case "audioPlay":
-      result(audio.play((args["pcm"] as? FlutterStandardTypedData)?.data ?? Data()))
-    case "audioStats":
-      result(audio.stats())
-    case "audioStop":
-      audio.stop()
-      result(nil)
     default:
       result(FlutterMethodNotImplemented)
     }
-  }
-
-  /// What a call's capture reads, for 麦克风测试 and the call's hint.
-  private func captureInfo(microphone: Bool, reason: String?) -> [String: Any] {
-    var info: [String: Any] = ["microphone": microphone, "voiceProcessing": audio.voiceProcessing]
-    if let reason { info["reason"] = reason }
-    if let format = audio.captureFormat { info["format"] = "\(Int(format.sampleRate)) Hz, \(format.channelCount) ch" }
-    if let device = audio.captureDevice { info["device"] = AudioInputs.name(device) ?? "\(device)" }
-    info["diagnostics"] = audio.diagnostics()
-    return info
   }
 
   // MARK: menu bar
@@ -219,91 +142,5 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
     origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - size.width - 8)
     origin.y = min(max(origin.y, visible.minY), visible.maxY - size.height)
     window.setFrameOrigin(origin)
-  }
-
-  // MARK: notifications
-
-  private func setUpNotifications() {
-    let center = UNUserNotificationCenter.current()
-    center.delegate = self
-    let reply = UNTextInputNotificationAction(identifier: "reply", title: "回复", options: [],
-                                              textInputButtonTitle: "发送", textInputPlaceholder: "短信")
-    let answer = UNNotificationAction(identifier: "answer", title: "接听", options: [.foreground])
-    let hangup = UNNotificationAction(identifier: "hangup", title: "挂断", options: [.destructive])
-    center.setNotificationCategories([
-      UNNotificationCategory(identifier: "sms", actions: [reply], intentIdentifiers: []),
-      UNNotificationCategory(identifier: "call", actions: [answer, hangup], intentIdentifiers: []),
-    ])
-    center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
-  }
-
-  private func notify(id: String, kind: String, title: String, body: String, info: [String: String]) {
-    let content = UNMutableNotificationContent()
-    content.title = title
-    content.body = body
-    content.categoryIdentifier = kind
-    content.userInfo = info
-    content.sound = kind == "call" ? .defaultCritical : .default
-    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
-  }
-
-  func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
-                              withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-    completionHandler([.banner, .sound])
-  }
-
-  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-                              withCompletionHandler completionHandler: @escaping () -> Void) {
-    var args: [String: Any] = [
-      "id": response.notification.request.identifier,
-      "action": response.actionIdentifier,
-      "info": response.notification.request.content.userInfo,
-    ]
-    if let input = response as? UNTextInputNotificationResponse { args["text"] = input.userText }
-    channel.invokeMethod("notificationAction", arguments: args)
-    if response.actionIdentifier == UNNotificationDefaultActionIdentifier || response.actionIdentifier == "answer" {
-      showWindow()
-    }
-    completionHandler()
-  }
-
-  // MARK: microphone events
-
-  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
-    microphoneSink = events
-    return nil
-  }
-
-  func onCancel(withArguments arguments: Any?) -> FlutterError? {
-    microphoneSink = nil
-    return nil
-  }
-}
-
-/// This computer's identity as one generic-password item in the login keychain: local to this
-/// Mac and never synchronised (docs/123 §1).
-enum Keychain {
-  private static let service = "com.rungic.link"
-
-  private static func query(_ key: String) -> [String: Any] {
-    [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
-  }
-
-  static func read(_ key: String) -> String? {
-    var query = query(key)
-    query[kSecReturnData as String] = true
-    query[kSecMatchLimit as String] = kSecMatchLimitOne
-    var item: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-    return String(data: data, encoding: .utf8)
-  }
-
-  static func write(_ key: String, _ value: String) -> OSStatus {
-    SecItemDelete(query(key) as CFDictionary)
-    var item = query(key)
-    item[kSecValueData as String] = Data(value.utf8)
-    item[kSecAttrSynchronizable as String] = false
-    item[kSecAttrLabel as String] = "Rungic Link identity"
-    return SecItemAdd(item as CFDictionary, nil)
   }
 }
