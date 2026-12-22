@@ -52,6 +52,7 @@ void main() {
     expect([ios.touchFirst, ios.systemCallUi], everyElement(isTrue));
     expect(ios.here, '这台设备');
     expect([LinkCapabilities.macos.systemCallUi, LinkCapabilities.android.systemCallUi], everyElement(isFalse));
+    expect([ios.pushes, LinkCapabilities.macos.pushes, LinkCapabilities.android.pushes], [true, false, false]);
   });
 
   // covers: desktop.rungic-link-ios-client/E2
@@ -66,6 +67,8 @@ void main() {
 
     expect(sent.where((c) => c.$2 == 'notify'), isEmpty);
     expect(sent.lastWhere((c) => c.$2 == 'calls').$3, {
+      'online': true,
+      'seen': 0,
       'calls': [{'id': 'c1', 'number': '10086', 'state': 'ringing', 'incoming': true, 'here': false}],
     });
 
@@ -86,7 +89,7 @@ void main() {
     // The phone says the call is over: CallKit is told it has no live call.
     link.emit(const Event('call.state', {'calls': []}));
     await settle();
-    expect(sent.lastWhere((c) => c.$2 == 'calls').$3, {'calls': <Object?>[]});
+    expect(sent.lastWhere((c) => c.$2 == 'calls').$3, {'online': true, 'seen': 0, 'calls': <Object?>[]});
   });
 
   // covers: desktop.rungic-link-mac/E5

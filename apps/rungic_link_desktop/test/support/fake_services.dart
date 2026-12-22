@@ -102,8 +102,17 @@ class FakeLink extends PhoneLink {
     return answer?.call(op, params) ?? fixtures[op] ?? const {};
   }
 
+  /// How often [connectNow] was asked.
+  int connectsAsked = 0;
+
   @override
-  void connectNow() {}
+  void connectNow() => connectsAsked++;
+
+  /// The link goes [to] (listeners told, as PhoneLink does).
+  void setStatus(LinkStatus to) {
+    statusNow = to;
+    notifyListeners();
+  }
 }
 
 /// A call's sound “on this computer” for renders: only its id is ever read by the pages.

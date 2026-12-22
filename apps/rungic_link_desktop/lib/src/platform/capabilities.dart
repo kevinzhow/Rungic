@@ -19,6 +19,7 @@ class LinkCapabilities {
     required this.saveTo,
     required this.reveal,
     this.systemCallUi = false,
+    this.pushes = false,
   });
 
   /// macOS: the menu-bar app (macos/Runner).
@@ -68,6 +69,7 @@ class LinkCapabilities {
     saveTo: '存到这台设备',
     reveal: '打开',
     systemCallUi: true,
+    pushes: true,
   );
 
   /// The one place the running platform is read.
@@ -116,4 +118,8 @@ class LinkCapabilities {
   /// The system shows calls itself (iOS: CallKit): a ringing call is reported there instead of
   /// notified, and its buttons (answer, hang up, keys) come back like a notification's.
   final bool systemCallUi;
+
+  /// Calls and texts reach the app while it is away through the gateway's pushes (iOS, docs/125):
+  /// the app registers for them on every connection.
+  final bool pushes;
 }

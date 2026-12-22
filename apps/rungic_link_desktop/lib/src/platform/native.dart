@@ -27,6 +27,19 @@ class NotificationAction {
   final Map<String, String> info;
 }
 
+/// From the iOS push half (ios/Runner/LinkPush.swift, docs/125 §5).
+class PushEvent {
+  const PushEvent.changed() : wake = false, call = '', seq = 0;
+  const PushEvent.wake({required this.call, required this.seq}) : wake = true;
+
+  /// A VoIP push announced [call] (already on CallKit's screen); otherwise a token changed.
+  final bool wake;
+  final String call;
+
+  /// The push's number, for [NativeBridge.reportCalls]' `seen`.
+  final int seq;
+}
+
 class NativeBridge {
   NativeBridge() {
     _channel.setMethodCallHandler((call) async {
@@ -44,6 +57,13 @@ class NativeBridge {
         ));
       } else if (call.method == 'windowHidden') {
         _hidden.add(null);
+      } else if (call.method == 'pushChanged') {
+        _push.add(const PushEvent.changed());
+      } else if (call.method == 'pushWake' && call.arguments is Map) {
+        final args = call.arguments as Map;
+        _push.add(PushEvent.wake(call: args['call'] as String? ?? '', seq: args['seq'] as int? ?? 0));
+      } else if (call.method == 'pushAway' && call.arguments is Map) {
+        await onPushAway?.call((call.arguments as Map)['away'] == true);
       }
     });
     _android.setMethodCallHandler((call) async {
@@ -64,6 +84,43 @@ class NativeBridge {
 
   /// The window was closed (hidden: the app stays in the menu bar).
   Stream<void> get windowHidden => _hidden.stream;
+
+  final _push = StreamController<PushEvent>.broadcast();
+
+  /// iOS (docs/125 §5): a push token arrived or changed, or a VoIP push announced a call.
+  Stream<PushEvent> get pushEvents => _push.stream;
+
+  /// iOS: the app went to the background (true) or came back; the native half waits for the
+  /// returned future (iOS gives it a few seconds).
+  Future<void> Function(bool away)? onPushAway;
+
+  /// iOS: the newest VoIP push so far, or null. A push that launched the app is sent before Flutter
+  /// listens and its [pushEvents] wake is lost, so [PushRegistration] asks once at start.
+  Future<PushEvent?> lastWake() async {
+    try {
+      final wake = await _channel.invokeMethod<Map<Object?, Object?>>('pushWoken');
+      if (wake == null) return null;
+      return PushEvent.wake(call: wake['call'] as String? ?? '', seq: wake['seq'] as int? ?? 0);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// iOS: what `push.register` carries for [device] (this app's identity id): the tokens, topic,
+  /// environment, sealing key and whether the app is in the background; null before there is a
+  /// token, and where there are no pushes.
+  Future<Map<String, Object?>?> pushInfo(String device) async {
+    try {
+      final info = await _channel.invokeMethod<Map<Object?, Object?>>('pushInfo', {'device': device});
+      return info?.cast<String, Object?>();
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
 
   /// The menu-bar item: [title] beside the icon (e.g. the battery), [tooltip] on hover. On Android
   /// the ongoing notification, shown (and the link kept alive) while a phone is [paired].
@@ -102,8 +159,13 @@ class NativeBridge {
 
   /// The phone's live calls for the system's call screen (iOS CallKit, LinkCapabilities.systemCallUi);
   /// [here]: the calls whose sound is on this device. Its buttons come back as [notificationActions]
-  /// (`answer`, `hangup`, `dtmf` with the key in `text`).
-  Future<void> reportCalls(List<Call> calls, {required Set<String> here}) => _channel.invokeMethod('calls', {
+  /// (`answer`, `hangup`, `dtmf` with the key in `text`). [online]: the link is up. [seen]: the
+  /// newest [PushEvent.wake] the list was asked for after (a pushed call missing from an older list
+  /// is not over).
+  Future<void> reportCalls(List<Call> calls, {required Set<String> here, bool online = true, int seen = 0}) =>
+      _channel.invokeMethod('calls', {
+    'online': online,
+    'seen': seen,
     'calls': [
       for (final call in calls.where((c) => c.live))
         {

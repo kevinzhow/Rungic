@@ -58,11 +58,24 @@ class CallCenter extends ChangeNotifier {
 
   List<Call> get live => calls.where((c) => c.live).toList();
 
+  /// The newest VoIP push's number (iOS, [woken]), and the newest one the list was asked for after.
+  int _wakes = 0;
+  int _listedAfter = 0;
+
+  /// iOS: a VoIP push put a call on CallKit's screen while away (docs/125 §5); the list is asked
+  /// for again (now, or when the link is back) so the screen learns whether the call still rings.
+  void woken(int seq) {
+    if (seq > _wakes) _wakes = seq;
+    if (link.status == LinkStatus.online) unawaited(refresh());
+  }
+
   Future<void> refresh() async {
     if (!granted) return;
+    final asked = _wakes;
     try {
       final status = await link.request('call.status');
       accounts = [for (final a in status['accounts'] as List? ?? const []) VoiceAccount.fromJson(a as Map<String, Object?>)];
+      if (asked > _listedAfter) _listedAfter = asked;
       _update(_calls(status));
       error = null;
     } on LinkError catch (e) {
@@ -247,7 +260,10 @@ class CallCenter extends ChangeNotifier {
   void notifyListeners() {
     if (_disposed) return;
     super.notifyListeners();
-    if (systemCallUi) unawaited(native.reportCalls(calls, here: {?audio?.callId, ..._wanted}).catchError((Object _) {}));
+    if (systemCallUi) {
+      unawaited(native.reportCalls(calls, here: {?audio?.callId, ..._wanted}, online: link.status == LinkStatus.online,
+                                   seen: _listedAfter).catchError((Object _) {}));
+    }
   }
 
   @override

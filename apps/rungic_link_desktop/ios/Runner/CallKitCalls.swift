@@ -13,6 +13,12 @@ import rungic_link_native
 /// notification actions (`answer`, `hangup`, `dtmf`), the same contract as the Mac's call
 /// notification. Muting and holding are refused: the app has neither (docs/123 E8).
 ///
+/// A call announced by a VoIP push while the app was away (docs/125 §5, [reportPushed]) is on the
+/// screen before Flutter has connected: it is confirmed once Flutter, connected again, lists it;
+/// until then answering and hanging up wait, and after 10 s without a connection the call ends as
+/// failed with a notification. Only a list read after the push may end it: one read before (still
+/// in the socket of the suspended app) does not have it yet.
+///
 /// CallKit owns the audio session during a call: it activates it after an answer or a dial, and
 /// the engine starts only then ([audioWillStart]).
 final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
@@ -25,7 +31,17 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
     var answeredAt: Date?
     var connecting = false
     var connected = false
+    /// Announced by a push (its number among pushes, LinkPush's `pushWake` `seq`) and not yet
+    /// listed by a connected Flutter; 0: not pending.
+    var pushSeq = 0
+    /// What the push carried; nil: the screen says 来电 until the phone's list gives the number.
+    var number: String?
+
+    var pending: Bool { pushSeq != 0 }
   }
+
+  /// How long a pushed call waits for the link before it ends as failed (docs/125 §5).
+  static let pushWait: TimeInterval = 10
 
   private let provider: CXProvider
   private let controller = CXCallController()
@@ -38,6 +54,11 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
   private var refused: Set<String> = []
   private var sessionActive = false
   private var waiting: [(Error?) -> Void] = []
+  /// Buttons pressed on a pushed call before the link was back: sent once Flutter lists the call.
+  private var queued: [(callId: String, action: String, at: Date)] = []
+  private var pushes = 0
+  /// A pushed call could not be confirmed in time (the call id): the app tells the person.
+  var onPushFailed: ((String) -> Void)?
 
   init(send: @escaping (_ action: String, _ callId: String, _ text: String?) -> Void) {
     self.send = send
@@ -56,10 +77,17 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
 
   private func callId(_ uuid: UUID) -> String? { shown.first { $0.value.uuid == uuid }?.key }
 
-  private func update(number: String) -> CXCallUpdate {
+  /// [number] nil: a pushed call whose number is not known yet.
+  private func update(number: String?) -> CXCallUpdate {
     let update = CXCallUpdate()
-    update.remoteHandle = number.isEmpty ? CXHandle(type: .generic, value: "未知号码") : CXHandle(type: .phoneNumber, value: number)
-    update.localizedCallerName = number.isEmpty ? "未知号码" : number
+    if let number, !number.isEmpty {
+      update.remoteHandle = CXHandle(type: .phoneNumber, value: number)
+      update.localizedCallerName = number
+    } else {
+      let name = number == nil ? "来电" : "未知号码"
+      update.remoteHandle = CXHandle(type: .generic, value: name)
+      update.localizedCallerName = name
+    }
     update.hasVideo = false
     update.supportsDTMF = true
     update.supportsHolding = false
@@ -68,11 +96,22 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
     return update
   }
 
-  /// Flutter's `calls`: [{id, number, state, incoming, here}] for every live call.
-  func report(_ calls: [[String: Any]]) {
+  /// Flutter's `calls`: [{id, number, state, incoming, here}] for every live call. [online]: the
+  /// link is up, so pressed buttons can go out. [seen]: the newest push the list was asked for
+  /// after (CallCenter asks the phone again on `pushWake`).
+  func report(_ calls: [[String: Any]], online: Bool = true, seen: Int = 0) {
     let live = Dictionary(calls.compactMap { call in (call["id"] as? String).map { ($0, call) } }, uniquingKeysWith: { a, _ in a })
-    refused.formIntersection(live.keys)
+    // A call turned down before the link was back stays refused until its hang-up has gone out.
+    refused = refused.filter { id in live[id] != nil || queued.contains { $0.callId == id } }
     for (id, entry) in shown {
+      if entry.pending {
+        if online, let call = live[id] {
+          confirm(id, entry, number: call["number"] as? String ?? "")
+        } else if online && seen >= entry.pushSeq && live[id] == nil {
+          end(id, entry, reason: .remoteEnded)          // over before the link was back
+        }
+        continue
+      }
       guard let call = live[id] else {
         end(id, entry, reason: .remoteEnded)
         continue
@@ -92,7 +131,7 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
       let state = call["state"] as? String ?? ""
       let here = call["here"] as? Bool ?? false
       let incoming = call["incoming"] as? Bool ?? true
-      if refused.contains(id) { continue }
+      if refused.contains(id) || shown[id]?.pending == true { continue }
       if var entry = shown[id] {
         if entry.kind == .incoming && here && !entry.answered {
           // Answered in the app: CallKit's screen follows.
@@ -138,6 +177,61 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
         }
       }
     }
+    if online { flush(live) }
+  }
+
+  /// A VoIP push's call (docs/125 §5). iOS ends an app that does not report a new incoming call
+  /// for every VoIP push, so one is reported even for a call already on the screen (CallKit
+  /// refuses the duplicate) or turned down here (ended at once). Returns the push's number (`seq`).
+  func reportPushed(callId: String, number: String?, completion: @escaping () -> Void) -> Int {
+    pushes += 1
+    if let entry = shown[callId] {
+      provider.reportNewIncomingCall(with: entry.uuid, update: update(number: number ?? entry.number)) { _ in completion() }
+      return pushes
+    }
+    let uuid = UUID()
+    if callId.isEmpty || refused.contains(callId) {
+      provider.reportNewIncomingCall(with: uuid, update: update(number: number)) { [weak self] _ in
+        DispatchQueue.main.async { self?.provider.reportCall(with: uuid, endedAt: nil, reason: .remoteEnded) }
+        completion()
+      }
+      return pushes
+    }
+    shown[callId] = Shown(uuid: uuid, kind: .incoming, pushSeq: pushes, number: number)
+    provider.reportNewIncomingCall(with: uuid, update: update(number: number)) { [weak self] error in
+      if let error { DispatchQueue.main.async { self?.refuse(callId, error) } }
+      completion()
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.pushWait) { [weak self] in
+      guard let self, let entry = self.shown[callId], entry.uuid == uuid, entry.pending else { return }
+      self.shown[callId] = nil
+      self.queued.removeAll { $0.callId == callId }
+      self.provider.reportCall(with: uuid, endedAt: nil, reason: .failed)
+      self.onPushFailed?(callId)
+    }
+    return pushes
+  }
+
+  /// A pushed call the phone lists: from now on like any other, with the phone's number.
+  private func confirm(_ id: String, _ entry: Shown, number: String) {
+    var confirmed = entry
+    confirmed.pushSeq = 0
+    confirmed.number = number
+    if confirmed.answered { confirmed.answeredAt = Date() }     // the answer reaches the phone only now
+    shown[id] = confirmed
+    if number != entry.number { provider.reportCall(with: entry.uuid, updated: update(number: number)) }
+  }
+
+  /// The presses that waited for the link, for calls the phone lists and no longer pending; a
+  /// minute later they are dropped.
+  private func flush(_ live: [String: [String: Any]]) {
+    queued.removeAll { Date().timeIntervalSince($0.at) > 60 }
+    let ready = { (press: (callId: String, action: String, at: Date)) in
+      live[press.callId] != nil && self.shown[press.callId]?.pending != true
+    }
+    let presses = queued.filter(ready)
+    queued.removeAll(where: ready)
+    for press in presses { send(press.action, press.callId, nil) }
   }
 
   private func refuse(_ id: String, _ error: Error) {
@@ -163,6 +257,7 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
   func providerDidReset(_ provider: CXProvider) {
     shown.removeAll()
     selfAnswered.removeAll()
+    queued.removeAll()
     sessionActive = false
   }
 
@@ -174,7 +269,11 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
     RungicLinkCore.prepareCallSession()
     shown[id]?.answered = true
     shown[id]?.answeredAt = Date()
-    if selfAnswered.remove(action.callUUID) == nil { send("answer", id, nil) }
+    if shown[id]?.pending == true {
+      queued.append((id, "answer", Date()))
+    } else if selfAnswered.remove(action.callUUID) == nil {
+      send("answer", id, nil)
+    }
     action.fulfill()
   }
 
@@ -185,9 +284,15 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
 
   func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
     if let id = callId(action.callUUID) {
+      let pending = shown[id]?.pending == true
       shown[id] = nil
       refused.insert(id)
-      send("hangup", id, nil)
+      if pending {
+        queued.removeAll { $0.callId == id }
+        queued.append((id, "hangup", Date()))
+      } else {
+        send("hangup", id, nil)
+      }
     }
     selfAnswered.remove(action.callUUID)
     action.fulfill()
