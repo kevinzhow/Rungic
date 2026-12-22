@@ -37,17 +37,17 @@ SmsSender smsSender({required String address, required String latestText, String
   final name = contact?.trim() ?? '';
   if (name.isNotEmpty) return SmsSender(title: name, number: number, preview: _oneLine(latestText));
   final digits = _digits(address);
+  final signed = incomingText == null ? null : smsSignature(incomingText);
+  // The preview drops the signature only when the latest message is the one that carries it.
+  final unsigned = signed != null && incomingText == latestText ? signed.rest : latestText;
   for (final MapEntry(key: prefix, value: carrier) in _carrierNumbers.entries) {
     if (digits.startsWith(prefix) && digits.length <= 8) {
-      return SmsSender(title: carrier, number: number, preview: _oneLine(latestText));
+      // 【中国移动】 under 中国移动 says nothing new; 【余额查询】 does.
+      final preview = signed?.brand == carrier ? unsigned : latestText;
+      return SmsSender(title: carrier, number: number, preview: _oneLine(preview));
     }
   }
-  final signed = incomingText == null ? null : smsSignature(incomingText);
-  if (signed != null) {
-    // The preview drops the signature only when the latest message is the one that carries it.
-    final preview = incomingText == latestText ? signed.rest : latestText;
-    return SmsSender(title: signed.brand, number: number, preview: _oneLine(preview), brand: signed.brand);
-  }
+  if (signed != null) return SmsSender(title: signed.brand, number: number, preview: _oneLine(unsigned), brand: signed.brand);
   return SmsSender(title: number, number: number, preview: _oneLine(latestText));
 }
 

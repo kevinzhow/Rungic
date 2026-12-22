@@ -52,6 +52,9 @@ void main() {
       s = smsSender(address: '10086', latestText: balance, incomingText: balance);
       expect((s.title, s.preview), ('中国移动', balance), reason: "a carrier's 【…】 is a topic, kept in the preview");
       expect(smsSender(address: '10086900', latestText: 'x', incomingText: 'x').title, '中国移动');
+      const usage = '【中国移动】您本月套餐内通用流量已使用 80%。';
+      expect(smsSender(address: '10086', latestText: usage, incomingText: usage).preview, '您本月套餐内通用流量已使用 80%。',
+             reason: 'the carrier signing as itself: no need to say it twice');
       expect(smsSender(address: '10010', latestText: 'x').title, '中国联通');
 
       s = smsSender(address: '+8613800138000', latestText: '好的，晚上七点楼下见。');
