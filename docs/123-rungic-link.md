@@ -294,7 +294,7 @@ python3 tools/feature_inventory.py check --strict
 
 ## 实现（电脑端第一版）：macOS
 
-2026-12-21，电脑端应用第一版，Mac 菜单栏应用：§1–§7 的电脑一侧。离线测试通过，在 Mac mini 上构建、签名并启动过；**没有和手机联调过**。相册（`rl-media/1`）协议里还没有，界面上是灰的“第二期”。
+2026-12-21，电脑端应用第一版，Mac 菜单栏应用：§1–§7 的电脑一侧。离线测试通过，在 Mac mini 上构建、签名并启动过；**没有和手机联调过**。相册（`rl-media/1`）协议里还没有，界面上不显示（2026-12-22 起；之前是灰的“第二期”）。
 
 ### 代码位置
 
@@ -303,7 +303,7 @@ python3 tools/feature_inventory.py check --strict
 - `lib/src/protocol/`：纯 Dart，以后 Windows、Linux 共用。`identity.dart`（§1，basic_utils 生成 P-256 自签名证书，id 为 DER 的 SHA-256）、`pairing.dart`（§4）、`connection.dart`（§3 与 §5：TLS 1.3、ALPN、核对手机 id、请求与回复按 id 对应、心跳、流头）、`race.dart`（§2 地址竞速）、`phone_link.dart`（配对记录、重连、跟随端口与局域网地址、`peer.forget`）、`streams.dart`（§6 通话音频、§7 本机回环端口）、`models.dart`、`store.dart`（Application Support 下的 `phones.json`）。帧是 `jsonEncode` 一个 Map、读回来用各模型的 `fromJson`。
 - `lib/src/app/`：短信、电话、远程桌面三块的逻辑（通知、接管通话声音、`remote_desktop.dart` 的屏幕尺寸与缩放）。
 - `lib/src/platform/`：原生通道（菜单栏、通知、钥匙串、麦克风与播放）与局域网发现（bonsoir 找 `_rungic-link._tcp`）。
-- `lib/src/ui/`：charcoal_ui 组件，主色 #28AA4B；菜单栏下的小窗（配对、状态、入口、设置），短信和远程桌面换成大窗。
+- `lib/src/ui/`：Rungic 设计系统（见下面“界面：Rungic 设计系统”）。菜单栏下的小窗（380×560：手机状态、正在进行的通话、短信 / 电话 / 远程桌面入口、设置），点任何一项打开主窗口（1100×720，最小 960×640：左侧栏是手机和这几页，设置在最下面）。窗口关掉后再点菜单栏回到小窗。
 - `macos/Runner/RungicLinkNative.swift`（NSStatusItem、UNUserNotificationCenter、SecItem）与 `CallAudioEngine.swift`（AVAudioEngine 语音处理做回声消除，转成 24 kHz 单声道 s16le，每块 960 字节）。语音处理只开在扬声器声音能传到的输入上：虚拟和聚合输入不开。2026-12-22 在 Mac mini 上实测，默认输入“UU远程虚拟音频设备”开了语音处理只出全零（对方听不到），关掉才有声音（Alice 的麦克风测试截图）。通话卡片上有“回声消除”开关（Kevin 2026-12-22 定），默认按上面的规则，通话中可以切换，麦克风重开、通话不断。开着却连续 1.5 秒只出全零时开关自动关掉，每次通话最多一次。设置 › 调试 › 麦克风测试显示权限、输入设备、发出去的电平，可以录音回放；也可以用内置测试语音代替麦克风（`lib/src/app/audio_debug.dart`）。只在窗口打开时进 Dock（`LSUIElement`，打开时切到 regular）。
 - 远程桌面用 RemoteSurfaceKit（Myoland/RemoteSurface `sam/remotesurface-kit`，pubspec 固定在 ef31d89）的 `RdpSessionController` 与 `SessionView`。
 
@@ -390,3 +390,37 @@ Mac 采集（AVAudioEngine，tap）→ 主线程切成 20 ms 块 → Dart → TL
 卡顿（网关暂停 2 秒，模拟 Wi-Fi 卡住）：旧 CallDaemon 下，“已收下、没进 AudioTrack”从 0–60 ms 变成 1920–1980 ms，直到挂断都不退，就是用户说的越说越晚。新 CallDaemon 丢掉 2000 ms（13 次），队列马上回到 0–20 ms，只多了 1 次 underrun。卡顿后 AudioTrack 时间戳算出的出声延迟从 129–144 ms 变成 100–207 ms，不再增长；原因没查清。下行同一次卡顿，电脑端丢掉约 2.2 秒积压。
 
 剩下的下限：INCALL_MUSIC 输出约 130 ms，在厂商 HAL 里，`PERFORMANCE_MODE_LOW_LATENCY` 减不了。SwiftWire 跨两个局域网的抖动要靠约 80 ms 的队列吸收；两台机器在同一个局域网直连时应该会小，没量。端到端（Mac 嘴到对方耳朵）没量：G100 S 没插 SIM，不能当对端。
+
+## 界面：Rungic 设计系统（2026-12-22）
+
+电脑端的界面照 Rungic 自己的设计系统做（`desktop/design/qml/Theme.qml` 与同目录的组件；docs/87、docs/102），去掉了原来的绿色主色，跟随系统的浅色 / 深色。
+
+### 代码位置
+
+- `lib/src/ui/rungic_theme.dart`：Theme.qml 的全部记号，一处：两套颜色、字号与行高、字重（400 / 500 / 600）、间距、圆角、控件高度、图标尺寸、状态（禁用透明度、按下后保留 150 ms 的 `tapShown`、焦点环宽 2 间隔 2）、动效时长与曲线，以及组件文件里的几何（开关、单选圈、通话控件等）。Link 自己加的只有三样，都在文件里注明：鼠标悬停色（在底色和按下色之间取一半；强调按钮向 `dim` 取 0.2）、侧栏宽 260、字体覆盖（只给离屏渲染用）。
+- `lib/src/ui/rungic/`：对照 QML 的组件，状态与 QML 一致（normal / pressed / disabled，加上 Mac 才有的 hover 与键盘焦点），轻点后按下色保留 150 ms：ListGroup / ListRow / ChoiceRow / ToggleRow / Toggle / RadioMark、NavItem、PrimaryButton / SecondaryButton / PillButton / IconButton / CircleButton、CallPanel / CallBar、SecretField 样式的输入框、Note、Progress、BusyRing、Wave、气泡、拨号盘。图标是 Rungic 的 33 个加上 Link 的 17 个（`tool/icons/*.svg`，`tool/make_icons.py` 生成 `icon_data.dart`），同一套 24 格、1.7 线宽。
+- `test/rungic_theme_test.dart` 读 `desktop/design/qml/Theme.qml`，逐项比对颜色、数字、字重和曲线，Theme.qml 改了这里就失败；还算了每种文字色在四种底色上的对比度。`test/ui_literals_test.dart` 守住：主题文件以外不许 `Color(0x…)` / `Colors.`；主题和组件以外不许数字字号、带数字的 `EdgeInsets` / `SizedBox`。
+- `test/screens_test.dart`：设 `RL_SHOTS`（输出目录）和 `RL_FONTS`（Noto Sans、Noto Sans CJK SC、Noto Sans Mono）时离屏渲染每个主界面和组件状态页（浅色、深色），平时跳过。
+
+### Charcoal 表达不了的
+
+charcoal-flutter 没有改。`rungicCharcoalPack` 只把颜色、间距、圆角交给 Charcoal（还在用的 Charcoal 部件只有 `CharcoalApp` 和远程桌面工具条的 `CharcoalTooltip`）；Link 的组件直接读 `RungicTokens`。对不上的地方：
+
+- 间距：Charcoal 8 档（`xxs`…`xxxl`），Rungic 9 档；`spaceXxs`（2）没有位置，映射从 4 开始。
+- 图标尺寸：Charcoal 4 档（`iconSm`…`iconXl`），Rungic 7 档（14、16、18、20、22、26、32）。
+- 动效：Charcoal 是按用途分的 `fast` / `standard` / `overlay` / 路由进出，Rungic 是 quick 100 / brisk 150 / normal 200 / slide 250；“轻点后按下色保留 150 ms”是组件行为，不是一个时长，Charcoal 的部件里没有（在 charcoal_ui 源码里搜 `forcedState`、`tapShown`、`keepPressed` 都没有）。
+- 组件：Rungic 的 ChoiceRow（整行是单选）、ToggleRow（整行是开关）、CallPanel / CallBar、强制状态（画廊用的 `forcedState`）在 Charcoal 里没有对应，所以组件都在 Link 里。
+- 字体：Theme.qml 用系统字体；Mac 上是 SF / 苹方，不另外指定。
+
+### 通话记录
+
+协议里没有通话记录：`call.status` 只列正在进行的通话（§5.3），网关也不提供历史。电话页的“最近通话”是这台电脑自己记的：连着手机时看到的每通电话结束后记一条（号码、方向、开始时间、接通了多久；来电没接通算未接），存在 Application Support 的 `recent-calls.json`，最多 100 条，移除手机时清空（`lib/src/app/recent_calls.dart`）。手机自己的通话记录同步不过来，页面上写明了。
+
+### 选卡
+
+`device.status` 的 `sims`（每张卡的名字、是不是默认）网关还没发，所以拨号时默认那一项只能写“手机的默认卡”（下面注明按手机设置里选的卡）；手机报了默认卡时写成“默认（中国移动）”。卡的名字来自 `call.status` 的 `accounts`。
+
+### 已知问题
+
+- Theme.qml 声称文字色在四种底色上都达到 4.5:1，浅色的 `attention` 在 `fill2` 上只有 4.46:1（`test/rungic_theme_test.dart` 单独列出）。Link 没有把 attention 文字放在 fill2 上。
+
