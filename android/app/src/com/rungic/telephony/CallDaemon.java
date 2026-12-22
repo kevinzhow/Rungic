@@ -25,6 +25,11 @@ public final class CallDaemon {
     private volatile AudioSession session;
     private long pendingAt=-15000;
     private final Set<String> dialTokens=new HashSet<>();
+    /** Uplink latency bounds (docs/123 通话延迟): the bounded queue keeps a standing queue of at
+     * most UPLINK_TARGET_MS and cuts back to it past UPLINK_LIMIT_MS; AudioTrack's own buffer is
+     * asked to be UPLINK_TRACK_MS. */
+    static final int UPLINK_TARGET_MS=40,UPLINK_LIMIT_MS=160,UPLINK_TRACK_MS=40,UPLINK_READ_BYTES=1920;
+    static final int UPLINK_PERFORMANCE_MODE=AudioTrack.PERFORMANCE_MODE_NONE;
     private CallDaemon(Context c){context=c;audio=c.getSystemService(AudioManager.class);telecom=c.getSystemService(TelecomManager.class);
         try(BufferedReader reader=new BufferedReader(new FileReader("dial-tokens"))){
             for(String line;(line=reader.readLine())!=null;)dialTokens.add(line);
@@ -70,17 +75,37 @@ public final class CallDaemon {
     private JSONObject audioDiagnostics() throws Exception {
         AudioSession current=session;
         if(current==null)return new JSONObject();
-        JSONObject d=new JSONObject().put("capturedBytes",current.sent).put("writtenBytes",current.received)
-            .put("writtenPeak",current.peak).put("microphoneMuted",audio.isMicrophoneMute());
+        JitterBuffer q=current.queue;long now=System.nanoTime(),written=current.received;
+        JSONObject d=new JSONObject().put("capturedBytes",current.sent).put("writtenBytes",written)
+            .put("writtenPeak",current.peak).put("microphoneMuted",audio.isMicrophoneMute())
+            .put("sessionMs",(now-current.started)/1000000)
+            // Uplink queues on this phone (docs/123 通话延迟), in bytes of 24 kHz s16le (48 a ms):
+            // still in the socket, waiting in the bounded queue, and what that queue dropped.
+            .put("readBytes",current.read).put("uplinkQueuedBytes",q.level()).put("uplinkQueuedPeak",q.peak())
+            .put("droppedBytes",q.dropped()).put("drops",q.drops());
+        try{InputStream in=current.in;if(in!=null)d.put("socketQueuedBytes",in.available());}catch(IOException ignored){}
         // No audio samples are persisted. Write success alone does not prove the remote
         // heard it: expose consumption, negotiated format and actual framework routes.
         try{
             AudioDeviceInfo tx=current.track.getRoutedDevice(),rx=current.record.getRoutedDevice();
+            long played=Integer.toUnsignedLong(current.track.getPlaybackHeadPosition());
             d.put("trackRate",current.track.getSampleRate()).put("recordRate",current.record.getSampleRate())
-                .put("playedFrames",Integer.toUnsignedLong(current.track.getPlaybackHeadPosition()))
+                .put("playedFrames",played)
                 .put("underruns",current.track.getUnderrunCount())
+                .put("trackQueuedFrames",written/2-played)
+                .put("trackBufferFrames",current.track.getBufferSizeInFrames())
+                .put("trackCapacityFrames",current.track.getBufferCapacityInFrames())
+                .put("trackPerformanceMode",current.track.getPerformanceMode())
                 .put("txDeviceType",tx==null?JSONObject.NULL:tx.getType())
                 .put("rxDeviceType",rx==null?JSONObject.NULL:rx.getType());
+            try{d.put("trackLatencyMs",(Integer)AudioTrack.class.getMethod("getLatency").invoke(current.track));}catch(ReflectiveOperationException ignored){}
+            // Written but not yet presented at the telephony sink, from the track's timestamp.
+            AudioTimestamp ts=new AudioTimestamp();
+            if(current.track.getTimestamp(ts))
+                d.put("uplinkPresentLagMs",(written/2-ts.framePosition-(now-ts.nanoTime)*24000/1000000000)/24);
+            // How long ago the newest downlink sample read was captured.
+            if(current.record.getTimestamp(ts,AudioTimestamp.TIMEBASE_MONOTONIC)==AudioRecord.SUCCESS)
+                d.put("downlinkCaptureLagMs",(now-ts.nanoTime)/1000000-(current.sent/2-ts.framePosition)/24);
         }catch(IllegalStateException ignored){d.put("closing",true);}
         return d;
     }
@@ -146,7 +171,9 @@ public final class CallDaemon {
     private final class AudioSession {
         final String id;final String lease=UUID.randomUUID().toString();final LocalSocket socket;
         volatile boolean closed;AudioRecord record;AudioTrack track;AudioDeviceInfo target;
-        volatile long received,sent;volatile int peak;
+        volatile long received,sent,read;volatile int peak;volatile InputStream in;
+        final long started=System.nanoTime();
+        final JitterBuffer queue=new JitterBuffer(UPLINK_TARGET_MS*48,UPLINK_LIMIT_MS*48,1000000000L,UPLINK_READ_BYTES);
         AudioSession(String id,LocalSocket s){this.id=id;socket=s;}
         void open() throws Exception {
             AudioFormat rx=new AudioFormat.Builder().setSampleRate(24000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build();
@@ -159,8 +186,12 @@ public final class CallDaemon {
             target=uplinkDevice();
             track=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(tx).build();
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(tx)
+                .setPerformanceMode(UPLINK_PERFORMANCE_MODE).build();
             if(!track.setPreferredDevice(target))throw new IOException("telephony-route-rejected");
+            // The track's own buffer is latency too: as small as the output accepts (the
+            // framework rounds it up to what its mixer needs; status shows the result).
+            track.setBufferSizeInFrames(UPLINK_TRACK_MS*24);
             // Telecom owns microphone mute across route changes. Restored when the lease ends.
             JSONObject muted=CallProtocol.request(new JSONObject().put("op","lease-acquire").put("id",id).put("lease",lease));
             if(muted.has("error"))throw new IOException("microphone-isolation-unavailable");
@@ -206,20 +237,34 @@ public final class CallDaemon {
                             || cs.getJSONObject(0).getInt("state")!=Call.STATE_ACTIVE)break;}
                 }catch(Exception e){}finally{close();}
             },"call-lifetime");guard.start();
-            byte[] buffer=new byte[960];InputStream in=socket.getInputStream();
+            // The socket is drained as fast as the computer sends (docs/123 通话延迟): a blocking
+            // track.write here would leave any burst queued in the sockets upstream for the rest of
+            // the call. The bounded queue keeps what waits short; its own thread feeds AudioTrack.
+            Thread writer=new Thread(this::play,"call-uplink");writer.start();
+            byte[] buffer=new byte[UPLINK_READ_BYTES];InputStream stream=in=socket.getInputStream();
             try{
                 while(!closed){
-                    int count=0;while(count<buffer.length){int n=in.read(buffer,count,buffer.length-count);if(n<0)throw new EOFException();count+=n;}
-                    checkUplink();
-                    for(int i=0;i+1<count;i+=2){
-                        int sample=(short)((buffer[i]&255)|(buffer[i+1]<<8));peak=Math.max(peak,Math.abs(sample));
-                    }
-                    int offset=0;while(offset<count){int n=track.write(buffer,offset,count-offset);if(n<=0)throw new IOException("uplink-ended");offset+=n;received+=n;}
+                    int n=stream.read(buffer,0,buffer.length);if(n<0)throw new EOFException();
+                    read+=n;queue.put(buffer,0,n,System.nanoTime());
                 }
             }finally{close();}
         }
+        private void play(){
+            byte[] chunk=new byte[960];
+            try{
+                while(!closed){
+                    int count=queue.take(chunk,chunk.length);if(count<0)break;
+                    checkUplink();
+                    for(int i=0;i+1<count;i+=2){
+                        int sample=(short)((chunk[i]&255)|(chunk[i+1]<<8));peak=Math.max(peak,Math.abs(sample));
+                    }
+                    int offset=0;while(offset<count){int n=track.write(chunk,offset,count-offset);if(n<=0)throw new IOException("uplink-ended");offset+=n;received+=n;}
+                }
+            }catch(Exception e){}finally{close();}
+        }
         synchronized void close(){
             if(closed)return;closed=true;
+            queue.close();
             try{socket.close();}catch(Exception ignored){}
             if(record!=null){
                 try{record.stop();}catch(Exception ignored){}

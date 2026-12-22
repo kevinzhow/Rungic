@@ -962,12 +962,12 @@ def test_rdp_bytes_reach_the_host_and_need_the_desktop_grant(home):
         assert caught.value.code == 'not_granted' and len(phone.requests) == 2
 
 
-# covers: desktop.rungic-link/E6
+# covers: desktop.rungic-link/E6 desktop.rungic-link/E10
 # covers[consumer]: iface:telephony
-def test_call_audio_is_relayed_to_the_call_daemon(home, monkeypatch):
+def test_call_audio_is_relayed_to_the_call_daemon(home, monkeypatch, capsys):
     root, paths = home
     uplink = bytearray()
-    done = threading.Event()
+    done, checked = threading.Event(), threading.Event()
 
     def audio(conn, stream, request):
         # CallDaemon's side after its ok line: 20 ms of the remote party, then what the computer said.
@@ -978,6 +978,7 @@ def test_call_audio_is_relayed_to_the_call_daemon(home, monkeypatch):
                 break
             uplink.extend(data)
         done.set()
+        checked.wait(5)                     # the relay stays up while its counters are read
     with contracts.StandIn('telephony', socket_name='calls', streams={'call-audio': audio}) as daemon:
         contracts.route(monkeypatch, daemon)
         with Running(make_gateway(paths, Backends(calls=backends.CallBackend()), confirmer=pairing.AutoConfirmer())) as running:
@@ -991,6 +992,18 @@ def test_call_audio_is_relayed_to_the_call_daemon(home, monkeypatch):
             assert bytes(downlink) == b'\x01\x02' * 480
             stream.sock.sendall(b'\x03\x04' * 960)
             assert done.wait(5) and bytes(uplink[:1920]) == b'\x03\x04' * 960
+            # docs/123 通话延迟: `rungic-link status` shows each running relay's bytes and queues.
+            [status] = control(paths, {'id': 1, 'op': 'status'})
+            [relayed] = status['audio']
+            assert relayed['call'] == 'call-1' and relayed['upBytes'] == 1920 and relayed['downBytes'] == 960
+            assert relayed['upBuffered'] == 0 and relayed['downBuffered'] == 0
+            assert relayed['upTcpUnread'] == 0 and relayed['downSocketUnread'] == 0
+            # `rungic-link audio`: the same counters with CallDaemon's, a JSON line per sample.
+            capsys.readouterr()
+            assert cli.audio(cli.Control(paths), 0, 1, phone=lambda: {'audioDiagnostics': {'droppedBytes': 0}}) == 0
+            sample = json.loads(capsys.readouterr().out)
+            assert sample['gateway'][0]['upBytes'] == 1920 and sample['phone'] == {'droppedBytes': 0}
+            checked.set()
             stream.close()
             with pytest.raises(LinkFailure) as caught:
                 client.stream(running.where, protocol.ALPN_AUDIO, {'call': 'call-1', 'format': 'opus', 'rate': 48000, 'channels': 1})

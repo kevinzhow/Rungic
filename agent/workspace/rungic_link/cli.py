@@ -8,6 +8,9 @@
   rungic-link allow ID GRANT   allow a paired computer one more thing (android: Android's own screen)
   rungic-link deny ID GRANT    stop allowing it (its connections are cut and come back without it)
   rungic-link status           whether the gateway runs, where it listens, who is connected
+  rungic-link audio [--every S] [--count N]
+                               during a call: a JSON line per sample with each rl-audio relay's bytes
+                               and queues and CallDaemon's audioDiagnostics (docs/123 通话延迟)
 
 The service is off by default: `systemctl --user enable --now rungic-link.service`. Settings in
 ~/.config/rungic-link/config.json: name, listen, port.
@@ -137,6 +140,28 @@ def grant(paths, prefix, name, allow):
     return 0
 
 
+def audio(control, every, count, phone=None):
+    """docs/123 通话延迟: the gateway's relays and CallDaemon's side of the call, read one right after
+    the other, so the queues of each hop are seen at (nearly) the same moment."""
+    if phone is None:
+        from .backends import cellular
+        module = cellular()
+        phone = (lambda: module.request('status')) if module else (lambda: {})
+    taken = 0
+    while not count or taken < count:
+        started = time.time()
+        gateway = control.request('status').get('audio')
+        try:
+            diagnostics = phone().get('audioDiagnostics')
+        except (OSError, RuntimeError, ValueError) as e:
+            diagnostics = {'error': e.__class__.__name__}
+        print(json.dumps({'time': round(started, 3), 'gateway': gateway, 'phone': diagnostics}, ensure_ascii=False), flush=True)
+        taken += 1
+        if not count or taken < count:
+            time.sleep(max(0.0, started + every - time.time()))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='rungic-link', description=__doc__.split('\n')[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -149,6 +174,9 @@ def main(argv=None):
     commands.add_parser('pair')
     commands.add_parser('peers')
     commands.add_parser('status')
+    sampling = commands.add_parser('audio')
+    sampling.add_argument('--every', type=float, default=1.0)
+    sampling.add_argument('--count', type=int, default=0, help='0: until interrupted')
     forgetting = commands.add_parser('forget')
     forgetting.add_argument('id')
     for verb in ('allow', 'deny'):
@@ -177,6 +205,8 @@ def main(argv=None):
         control = connect(paths)
         if control is None:
             return 1
+        if args.command == 'audio':
+            return audio(control, args.every, args.count)
         print(json.dumps(control.request('status'), ensure_ascii=False))
         return 0
     except KeyboardInterrupt:

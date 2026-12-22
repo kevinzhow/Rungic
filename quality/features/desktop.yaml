@@ -1013,6 +1013,9 @@ features:
       - id: E9
         text: SwiftWire 组网：rungic-link-mesh（root 服务，默认不启用）按设备实际情况三选一：Agent 在自己的网络命名空间里有 sw0 时进入该命名空间监听网关端口、把字节原样转到该命名空间的网关地址（pasta 映射到容器）；Agent 在容器网络里有 sw0 时不转发；没有 Agent（安卓 VPN 应用）时不转发并记一条日志。Agent 重启（新 PID、新命名空间）或端口改变后自动换掉转发；网关不在监听时不转发；转发进程监听后降为 nobody，TLS 端到端不变。
         device: Agent 所在命名空间、sw0、pasta 的网关映射和组网入站只在 G100 / G100 S 上存在，替身用假的 /proc 和本机回环测判断与转发。
+      - id: E10
+        text: 电脑接管通话声音后，电脑说的话在手机上排队的时间有上限，通话再长、Wi-Fi 卡顿后也不累积：CallDaemon 随到随读，上行只在有界队列里等，持续排队超过 40 ms 的部分在 1 秒窗口末丢掉，任何时刻超过 160 ms 立刻砍回 40 ms（丢最旧的，按整样本），丢弃计数可查；AudioTrack 自身缓冲按 40 ms 申请。`rungic-link status` 列出每路通话音频两个方向的字节数和此刻各处排队（TCP 未读、网关缓冲、unix socket），每 30 秒和结束时记一行日志。见 docs/123“通话延迟”。
+        device: 真实的排队、AudioTrack 实际缓冲与输出延迟、对方实际听到的延迟只能在通话中的 G100 上量。
     pitfalls:
       - text: 推送是临时的轮询（短信每 3 秒按时间水位、通话每 1 秒、设备状态每 10 秒），只在有电脑连着时运行。安卓侧 ContentObserver 与 InCallBridge 回调写好后，换掉 events.py 里的轮询器即可，协议层不动。
         docs: [docs/123-rungic-link.md]
