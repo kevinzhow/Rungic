@@ -953,6 +953,8 @@ features:
         text: 麦克风、相机、手机外放和 Agent 通话的声音由独立媒体后端提供（root 进程，不在 App 里）。App 被隐藏、冻结或强行停止时，进行中的 Agent 通话照常进行；App 回来后重新连上。桌面的麦克风和相机仍只在用户给了 Rungic 权限、桌面在前台时使用；App 不在时按不在前台处理。
         evidence:
           - {doc: docs/117-media-backend.md, date: 2026-10-06, note: "G100 S：通话中强行停止 App，后台接管音频模式，通话与唤醒锁保留；相机、录音场景通过"}
+      - id: E7
+        text: 更新 APK 后（pm install -r 删掉旧路径），设备、媒体和剪贴板后台在没有投屏、通话、采集或请求在进行时自己退出，监督脚本按新的 pm path 重新拉起；进行中的会话不打断，查不了的路径不算删掉。
     pitfalls:
       - text: root 进程用 CameraManager.openCamera 时，框架会读一项开发者设置；ActivityManager 不认识的进程读不了（SecurityException），要先预置框架里缓存它的静态字段。
         docs: [docs/117-media-backend.md]
@@ -961,6 +963,10 @@ features:
     code:
       - android/app/src/com/rungic/plasma/DeviceDaemon.java
       - android/app/src/com/rungic/plasma/MediaDaemon.java
+      - android/app/src/com/rungic/plasma/ApkWatch.java
+      - android/app/tests/ApkWatchTest.java
+      - android/app/src/com/rungic/clipboard/ClipboardDaemon.java
+      - system/android-clipboard
       - android/app/src/com/rungic/plasma/MediaLink.java
       - android/app/src/com/rungic/plasma/DeviceContext.java
       - android/app/src/com/rungic/plasma/DeviceOperations.java

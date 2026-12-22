@@ -29,8 +29,8 @@ public final class DeviceDaemon {
     private final AndroidSmsBridge sms;
     private final AndroidScreen screen;
     private final SharedFiles files=new SharedFiles();
-    private final ExecutorService clients=pool(8), watches=pool(4);
-    private static ExecutorService pool(int size) {
+    private final ThreadPoolExecutor clients=pool(8), watches=pool(4);
+    private static ThreadPoolExecutor pool(int size) {
         return new ThreadPoolExecutor(0,size,30,TimeUnit.SECONDS,new SynchronousQueue<Runnable>(),
                 new ThreadPoolExecutor.AbortPolicy());
     }
@@ -197,6 +197,10 @@ public final class DeviceDaemon {
             daemon.network.start();
             daemon.screen.recoverOnStartup();
             daemon.screen.watch();
+            // A replaced APK: end once no screen server runs and no request is being answered; the
+            // supervisor starts this backend again from the new path (ApkWatch). Event watches resume.
+            ApkWatch.start(args[1],() -> AndroidScreen.servers().isEmpty() && daemon.clients.getActiveCount()==0,
+                    ApkWatch.lifecycleLog("lifecycle.log"));
             new Thread(()->{
                 for(;;)try { daemon.accept(server.accept()); }
                 catch(IOException e) { System.exit(1); }

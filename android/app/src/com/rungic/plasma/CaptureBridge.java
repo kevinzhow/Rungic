@@ -101,6 +101,10 @@ final class CaptureBridge implements Closeable {
         updateCaptureService();
     }
     private boolean inCall() { return !communicationOutputs.isEmpty(); }
+    /** Nothing in use: no microphone, camera or phone output, no call (the backend may restart). */
+    boolean idle() {
+        return !microphoneBusy.get() && !cameraBusy.get() && !phoneOutputBusy.get() && communicationOutputs.isEmpty();
+    }
     /** The capture service (the notification Android shows) for what is in use; during a call the
      *  microphone stays in it even while muted, as it could not be started again from the background. */
     private boolean serviceMic, serviceCamera, serviceCall;
