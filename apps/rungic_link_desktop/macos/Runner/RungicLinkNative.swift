@@ -176,22 +176,31 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
     NSApp.activate(ignoringOtherApps: true)
   }
 
+  /// Flutter hears of it ("windowHidden"): the next click on the menu-bar item opens the panel.
   func hideWindow() {
     window?.orderOut(nil)
     NSApp.setActivationPolicy(.accessory)
+    channel.invokeMethod("windowHidden", arguments: nil)
   }
 
-  /// The panel hangs under the menu-bar item; a page with more to show (SMS, the remote desktop)
-  /// asks for a large window instead.
+  /// The panel (pairing, status, entries) hangs under the menu-bar item at a fixed size; the main
+  /// window (sidebar and pages) is resizable down to a size its sidebar and pages fit.
+  static let panelSize = NSSize(width: 380, height: 560)
+  static let mainSize = NSSize(width: 1100, height: 720)
+  static let mainMinSize = NSSize(width: 960, height: 640)
+
   private func setLarge(_ value: Bool) {
     guard let window, value != large else { return }
     large = value
     if value {
       window.styleMask.insert(.resizable)
-      window.setContentSize(NSSize(width: 1120, height: 740))
+      window.contentMinSize = Self.mainMinSize
+      window.setContentSize(Self.mainSize)
       window.center()
     } else {
-      window.setContentSize(NSSize(width: 400, height: 640))
+      window.styleMask.remove(.resizable)
+      window.contentMinSize = Self.panelSize
+      window.setContentSize(Self.panelSize)
       placeUnderStatusItem(window)
     }
   }

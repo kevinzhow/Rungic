@@ -35,6 +35,8 @@ class NativeBridge {
           text: args['text'] as String?,
           info: {for (final MapEntry(:key, :value) in (args['info'] as Map? ?? const {}).entries) '$key': '$value'},
         ));
+      } else if (call.method == 'windowHidden') {
+        _hidden.add(null);
       }
     });
     _android.setMethodCallHandler((call) async {
@@ -51,6 +53,11 @@ class NativeBridge {
 
   Stream<NotificationAction> get notificationActions => _actions.stream;
 
+  final _hidden = StreamController<void>.broadcast();
+
+  /// The window was closed (hidden: the app stays in the menu bar).
+  Stream<void> get windowHidden => _hidden.stream;
+
   /// The menu-bar item: [title] beside the icon (e.g. the battery), [tooltip] on hover.
   Future<void> setStatus({required String title, required String tooltip, required bool online}) =>
       _channel.invokeMethod('status', {'title': title, 'tooltip': tooltip, 'online': online});
@@ -59,7 +66,7 @@ class NativeBridge {
 
   Future<void> hideWindow() => _channel.invokeMethod('hideWindow');
 
-  /// The panel under the menu-bar item, or a large window for SMS and the remote desktop.
+  /// The panel under the menu-bar item, or the main window (sidebar and pages, resizable).
   Future<void> setLargeWindow(bool large) => _channel.invokeMethod('windowMode', {'large': large});
 
   /// [kind] `sms` (the notification offers 回复) or `call` (接听, 挂断).

@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:charcoal_icons/charcoal_icons.dart';
-import 'package:charcoal_ui/charcoal_ui.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter/material.dart' show MaterialPageRoute;
+import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:remote_surface_kit/remote_surface_kit.dart';
 
@@ -13,14 +11,17 @@ import '../app/android_keyboard.dart';
 import '../app/remote_desktop.dart';
 import '../protocol/connection.dart';
 import '../protocol/models.dart';
+import '../protocol/phone_link.dart';
 import '../protocol/streams.dart';
 import '../protocol/wire.dart';
 import 'android_screen.dart';
 import 'app.dart';
+import 'rungic/rungic.dart';
 
 /// The phone's remote desktop (docs/123 §5.4, §7): `desktop.session` gives the RDP login and the
 /// Host certificate's fingerprint, a loopback port carries the RDP bytes over `rl-rdp/1`, and
-/// RemoteSurfaceKit's session engine and view do the rest. The large window while open.
+/// RemoteSurfaceKit's session engine and view do the rest. It covers the main window (sidebar
+/// included) while open; 返回 disconnects.
 ///
 /// The switcher at the top picks the screen when the phone lists more than one (`desktop.screens`):
 /// the Linux desktop, or Android's own screen for a computer allowed it (docs/124: a second Host on
@@ -31,9 +32,12 @@ import 'app.dart';
 /// Android's screen also gets the emulator's side bar and shortcuts, the Mac's input method,
 /// two-way clipboard, file drop and the files panel while it is on view (docs/124 §7).
 class DesktopPage extends StatefulWidget {
-  const DesktopPage({required this.services, super.key});
+  const DesktopPage({required this.services, this.screen = 'desktop', super.key});
 
   final Services services;
+
+  /// The screen to open first: `desktop` (the Linux desktop) or `android`.
+  final String screen;
 
   @override
   State<DesktopPage> createState() => _DesktopPageState();
@@ -45,8 +49,8 @@ class _DesktopPageState extends State<DesktopPage> {
   RdpSessionController? _controller;
   RdpBridge? _bridge;
   _Phase _phase = _Phase.starting;
-  String _screen = 'desktop';
-  List<String> _screens = const ['desktop'];
+  late String _screen = widget.screen;
+  late List<String> _screens = [widget.screen];
   String? _androidState;
   String _problem = '';
   StreamSubscription<Event>? _events;
@@ -64,7 +68,6 @@ class _DesktopPageState extends State<DesktopPage> {
   @override
   void initState() {
     super.initState();
-    widget.services.native.setLargeWindow(true);
     _events = widget.services.link.events.listen(_event);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _open();
@@ -102,7 +105,6 @@ class _DesktopPageState extends State<DesktopPage> {
 
   @override
   void dispose() {
-    widget.services.native.setLargeWindow(false);
     unawaited(_events?.cancel());
     _close();
     _lockFocus.dispose();
@@ -310,12 +312,7 @@ class _DesktopPageState extends State<DesktopPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_androidState == 'locked')
-          CharcoalBanner(
-            icon: CharcoalIcons.lock,
-            message: 'Android 已锁定：在键盘上输入密码，或在手机上解锁',
-            action: CharcoalButton(onPressed: _typePin, child: const Text('输入密码')),
-          ),
+        if (_androidState == 'locked') _lockedNotice(),
         Expanded(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -351,7 +348,7 @@ class _DesktopPageState extends State<DesktopPage> {
               ),
               if (_filesOpen && transfers != null)
                 SizedBox(
-                  width: 340,
+                  width: RungicTokens.drawerWidth,
                   child: FilesPanel(
                     device: _device!,
                     transfers: transfers,
@@ -367,66 +364,172 @@ class _DesktopPageState extends State<DesktopPage> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) => CharcoalScaffold(
-    navigationBar: CharcoalNavigationBar(
-      leading: CharcoalIconButton(
-        icon: const CharcoalIconView(CharcoalIcons.chevronLeft),
-        semanticLabel: '断开并返回',
-        onPressed: Navigator.of(context).maybePop,
-      ),
-      title: _screens.length < 2
-          ? const Text('远程桌面 · 我的桌面')
-          : CharcoalSegmentedControl<String>(
-              semanticLabel: '选择屏幕',
-              segments: [
-                for (final id in _screens)
-                  CharcoalSegment(value: id, child: Text(id == 'android' ? 'Android' : 'Linux 桌面')),
-              ],
-              value: _screen,
-              onChanged: _switch,
-            ),
+  Widget _lockedNotice() => Padding(
+    padding: const EdgeInsets.fromLTRB(RungicTokens.spaceL, 0, RungicTokens.spaceL, RungicTokens.spaceS),
+    child: RNotice(
+      'Android 已锁定：在键盘上输入密码，或在手机上解锁',
+      tone: RTone.attention,
+      action: RPillButton(label: '输入密码', compact: true, onPressed: _typePin),
     ),
-    body: switch (_phase) {
-      _Phase.live when _screen == 'android' && _keyboard != null => _androidLive(),
-      _Phase.live => Column(
-        children: [
-          if (_screen == 'android' && _androidState == 'locked')
-            CharcoalBanner(
-              icon: CharcoalIcons.lock,
-              message: 'Android 已锁定：在键盘上输入密码，或在手机上解锁',
-              action: CharcoalButton(onPressed: _typePin, child: const Text('输入密码')),
-            ),
-          Expanded(
-            child: SessionView(
-              key: ValueKey(_screen),
-              controller: _controller!,
-              pointerMode: _screen == 'android' ? PointerMode.touch : PointerMode.trackpad,
-            ),
-          ),
+  );
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      RPageHeader(
+        title: _screens.length < 2 ? '远程桌面 · ${_screenName(_screen)}' : '远程桌面',
+        leading: RIconButton(icon: 'back', label: '断开并返回', onPressed: () => Navigator.of(context).maybePop()),
+        actions: [
+          if (_screens.length > 1)
+            for (final id in _screens) ...[
+              RPillButton(label: _screenName(id), compact: true, checked: id == _screen, onPressed: () => _switch(id)),
+              const SizedBox(width: RungicTokens.spaceS),
+            ],
         ],
       ),
-      _Phase.asleep => CharcoalEmptyState(
-        icon: CharcoalIcons.eyeClosed,
-        message: 'Android 已休眠',
-        actions: [CharcoalButton(variant: CharcoalButtonVariant.primary, onPressed: _wake, child: const Text('唤醒并查看'))],
+      Expanded(
+        child: switch (_phase) {
+          _Phase.live when _screen == 'android' && _keyboard != null => _androidLive(),
+          _Phase.live => Column(
+            children: [
+              if (_screen == 'android' && _androidState == 'locked') _lockedNotice(),
+              Expanded(
+                child: SessionView(
+                  key: ValueKey(_screen),
+                  controller: _controller!,
+                  pointerMode: _screen == 'android' ? PointerMode.touch : PointerMode.trackpad,
+                ),
+              ),
+            ],
+          ),
+          _Phase.asleep => REmptyState(
+            icon: 'eye-off',
+            message: 'Android 已休眠',
+            action: RPrimaryButton(label: '唤醒并查看', onPressed: _wake),
+          ),
+          _Phase.starting => const REmptyState(busy: true, message: '正在打开远程桌面…'),
+          _Phase.locked => Focus(
+            focusNode: _lockFocus,
+            autofocus: true,
+            onKeyEvent: _lockKey,
+            child: REmptyState(
+              icon: 'key',
+              message: '手机已锁屏，直接在键盘上输入密码',
+              detail: '${'●' * (_typing?.digits ?? 0)}${(_typing?.digits ?? 0) > 0 ? '\n' : ''}回车解锁，退格删除',
+              action: RSecondaryButton(label: '已在手机上解锁', onPressed: _open),
+            ),
+          ),
+          _Phase.failed => REmptyState(
+            icon: 'alert',
+            message: '没有打开远程桌面',
+            detail: _problem,
+            action: RPrimaryButton(label: '再试一次', onPressed: _open),
+          ),
+        },
       ),
-      _Phase.starting => const CharcoalLoadingState(semanticLabel: '正在打开远程桌面'),
-      _Phase.locked => Focus(
-        focusNode: _lockFocus,
-        autofocus: true,
-        onKeyEvent: _lockKey,
-        child: CharcoalEmptyState(
-          icon: CharcoalIcons.lock,
-          message: '手机已锁屏，直接在键盘上输 PIN\n${'●' * (_typing?.digits ?? 0)}\n回车解锁，退格删除',
-          actions: [CharcoalButton(onPressed: _open, child: const Text('已在手机上解锁'))],
+    ],
+  );
+}
+
+String _screenName(String id) => switch (id) {
+  'android' => 'Android',
+  'desktop' => '手机的桌面',
+  _ => id,
+};
+
+/// 远程桌面 in the main window: which of the phone's screens to open. The session then covers the
+/// window (DesktopPage) until 返回.
+class DesktopEntryPage extends StatefulWidget {
+  const DesktopEntryPage({required this.services, super.key});
+
+  final Services services;
+
+  @override
+  State<DesktopEntryPage> createState() => _DesktopEntryPageState();
+}
+
+class _DesktopEntryPageState extends State<DesktopEntryPage> {
+  /// `desktop.screens` (docs/123 §5.4): id → Android's state, when the phone lists it.
+  Map<String, String?> _screens = const {'desktop': null};
+
+  @override
+  void initState() {
+    super.initState();
+    widget.services.link.addListener(_listWhenOnline);
+    _listWhenOnline();
+  }
+
+  @override
+  void dispose() {
+    widget.services.link.removeListener(_listWhenOnline);
+    super.dispose();
+  }
+
+  bool _listed = false;
+
+  void _listWhenOnline() {
+    final link = widget.services.link;
+    final online = link.status == LinkStatus.online && link.grants.contains('desktop');
+    if (!online) {
+      _listed = false;
+      return;
+    }
+    if (_listed) return;
+    _listed = true;
+    unawaited(_list());
+  }
+
+  Future<void> _list() async {
+    try {
+      final listed = await widget.services.link.request('desktop.screens', const {});
+      final screens = {
+        for (final s in (listed['screens'] as List? ?? const []).whereType<Map<Object?, Object?>>())
+          if (s['id'] case final String id) id: s['state'] as String?,
+      };
+      if (mounted && screens.isNotEmpty) setState(() => _screens = screens);
+    } on Object {
+      // only the Linux desktop
+    }
+  }
+
+  void _openScreen(String id) => unawaited(Navigator.of(context).push(
+    MaterialPageRoute<void>(builder: (_) => DesktopPage(services: widget.services, screen: id)),
+  ));
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const RPageHeader(title: '远程桌面'),
+      Expanded(
+        child: RPageBody(
+          children: [
+            const RSectionLabel('打开哪个屏幕', inset: RungicTokens.spaceXs),
+            RListGroup(children: [
+              for (final MapEntry(key: id, value: state) in _screens.entries)
+                RListRow(
+                  title: _screenName(id),
+                  subtitle: switch ((id, state)) {
+                    ('desktop', _) => 'Rungic 的 Linux 桌面，用这台电脑的鼠标和键盘操作',
+                    ('android', 'asleep') => '已休眠，打开后可以唤醒',
+                    ('android', 'locked') => '已锁定，打开后可以在键盘上输入密码',
+                    ('android', _) => '手机上的 Android 画面，带返回、主屏幕等按键',
+                    _ => null,
+                  },
+                  leading: RIcon(id == 'android' ? 'phone' : 'monitor', size: RungicTokens.iconL),
+                  accessory: RAccessory.chevron,
+                  onTap: () => _openScreen(id),
+                ),
+            ]),
+            const SizedBox(height: RungicTokens.spaceS),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs),
+              child: RNote('打开后画面占满这个窗口；左上角的返回按钮断开连接，回到这里。'),
+            ),
+          ],
         ),
       ),
-      _Phase.failed => CharcoalEmptyState(
-        icon: CharcoalIcons.warnTriangle,
-        message: '没有打开远程桌面：$_problem',
-        actions: [CharcoalButton(variant: CharcoalButtonVariant.primary, onPressed: _open, child: const Text('再试一次'))],
-      ),
-    },
+    ],
   );
 }
