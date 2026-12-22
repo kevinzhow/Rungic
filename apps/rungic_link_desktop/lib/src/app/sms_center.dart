@@ -6,9 +6,11 @@ import '../platform/native.dart';
 import '../protocol/models.dart';
 import '../protocol/phone_link.dart';
 import '../protocol/wire.dart';
+import 'sms_text.dart';
 
-/// SMS on this computer (docs/123 §5.2): the conversations, one conversation's messages, sending,
-/// and a notification for each new message (with 回复 in it).
+/// SMS on this computer (docs/123 §5.2): the conversations, one conversation's messages (marked read
+/// on the phone when opened), who each conversation is with, sending, and a notification for each new
+/// message (with 回复 in it).
 class SmsCenter extends ChangeNotifier {
   SmsCenter(this.link, this.native) {
     _events = link.events.listen(_event);
@@ -24,6 +26,9 @@ class SmsCenter extends ChangeNotifier {
 
   List<SmsThread> threads = const [];
   final conversations = <String, List<SmsMessage>>{};
+
+  /// Why the phone did not mark a conversation's texts read, by address (they stay unread here too).
+  final readProblems = <String, LinkError>{};
   LinkError? error;
   bool loading = false;
 
@@ -54,10 +59,48 @@ class SmsCenter extends ChangeNotifier {
         ..sort((a, b) => a.date.compareTo(b.date));
       conversations[address] = messages;
       error = null;
+      // Not awaited: a reply sent from here (send) does not wait for it.
+      unawaited(_markRead(address, messages));
     } on LinkError catch (e) {
       error = e;
     }
     notifyListeners();
+  }
+
+  /// The person opened [address]: the received texts it shows that are unread become read on the phone
+  /// (§5.2 sms.read), then here. When the phone does not write them they stay unread here as well, and
+  /// [readProblems] says why.
+  Future<void> _markRead(String address, List<SmsMessage> shown) async {
+    final ids = [for (final m in shown) if (m.incoming && !m.read) m.id];
+    if (ids.isEmpty) return;
+    try {
+      await link.request('sms.read', {'ids': ids});
+    } on LinkError catch (e) {
+      readProblems[address] = e;
+      notifyListeners();
+      return;
+    }
+    readProblems.remove(address);
+    threads = [
+      for (final t in threads)
+        t.address == address ? SmsThread(address: t.address, last: t.last, count: t.count, contact: t.contact) : t,
+    ];
+    notifyListeners();
+    unawaited(refresh());
+  }
+
+  /// Who [address] is, as the list, the conversation's header, the menu-bar panel and the
+  /// notifications show it ([smsSender]): from its row in the list and the messages loaded for it,
+  /// the latest text for the preview, the latest one *they* sent for the 【brand】, the phone's name
+  /// for the number.
+  SmsSender sender(String address) {
+    final thread = threads.where((t) => t.address == address).firstOrNull;
+    final last = thread?.last;
+    final messages = conversations[address];
+    final latest = messages?.lastOrNull ?? last;
+    final incoming = last != null && last.incoming ? last : messages?.where((m) => m.incoming).lastOrNull;
+    final contact = thread?.contact ?? messages?.reversed.map((m) => m.contact).nonNulls.firstOrNull;
+    return smsSender(address: address, latestText: latest?.text ?? '', incomingText: incoming?.text, contact: contact);
   }
 
   /// Only when the person pressed 发送: the gateway does not retry (§5.2), nor does this.
@@ -85,7 +128,9 @@ class SmsCenter extends ChangeNotifier {
       unawaited(native.notify(
         id: 'sms-${message.box}-${message.id}',
         kind: 'sms',
-        title: message.address,
+        // Named as the list names it; the text in full (the code in it too).
+        title: smsSender(address: message.address, latestText: message.text, incomingText: message.text,
+                         contact: message.contact).title,
         body: message.text,
         info: {'address': message.address},
       ));
@@ -113,6 +158,7 @@ class SmsCenter extends ChangeNotifier {
       case LinkStatus.unpaired:            // the phone was removed: its messages go with it
         threads = const [];
         conversations.clear();
+        readProblems.clear();
         error = null;
         notifyListeners();
       case LinkStatus.connecting || LinkStatus.offline:

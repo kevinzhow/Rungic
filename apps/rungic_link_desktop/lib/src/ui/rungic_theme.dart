@@ -83,6 +83,10 @@ class RungicColors {
 
   /// Link: the negative fill under the pointer (hang up), the same rule.
   Color get negativeHover => Color.lerp(negative, dim, RungicTokens.strongHoverMix)!;
+
+  /// Link: secondary text on the strong fill (the selected conversation's preview and time), as
+  /// dim is on the ground: strongInk a little towards strong.
+  Color get strongDim => Color.lerp(strongInk, strong, RungicTokens.strongDimMix)!;
 }
 
 /// Theme.qml's light look.
@@ -277,6 +281,9 @@ class RungicTokens {
 
   /// Link: how far a strong or negative fill goes towards dim under the pointer.
   static const strongHoverMix = 0.2;
+
+  /// Link: how far strongDim goes from strongInk towards strong.
+  static const strongDimMix = 0.3;
 
   // ---- Motion (ms) ----
   static const quick = Duration(milliseconds: 100);

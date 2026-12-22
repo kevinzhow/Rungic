@@ -57,6 +57,8 @@ class Phone {
                        'accounts': [{'id': '1', 'label': '中国电信'}, {'id': '3', 'label': '中国移动'}]});
           case 'call.dial' when dialed != null:
             peer.send({'id': frame['id'], 'ok': true, 'call': dialed});
+          case 'sms.read':
+            peer.send({'id': frame['id'], 'ok': true, 'read': (frame['ids']! as List).length});
           case 'call.dial' || 'sms.send':
             peer.send({'id': frame['id'], 'ok': true});
         }
@@ -225,6 +227,9 @@ void main() {
     await phoneLink.start();
     await until(() => sms.threads.isNotEmpty && calls.calls.isNotEmpty);
     await sms.open('10086');
+    // Opening it marked its unread text read on the phone.
+    await until(() => running.received.any((f) => f['op'] == 'sms.read'));
+    expect(running.received.firstWhere((f) => f['op'] == 'sms.read')['ids'], [7]);
 
     await phoneLink.forget();
     expect(sms.threads, isEmpty);

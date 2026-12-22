@@ -261,7 +261,7 @@ class MenuPanel extends StatelessWidget {
                 RListRow(
                   title: '短信',
                   leading: const RIcon('message', size: RungicTokens.iconL),
-                  subtitle: notAllowed('sms') ?? (latest == null ? '没有短信' : '${latest.address}：${latest.last.text}'),
+                  subtitle: notAllowed('sms') ?? (latest == null ? '没有短信' : services.sms.sender(latest.address).line),
                   subtitleMaxLines: 1,
                   value: services.sms.unread > 0 ? '${services.sms.unread} 条未读' : null,
                   accessory: RAccessory.chevron,

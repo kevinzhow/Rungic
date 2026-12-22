@@ -32,11 +32,14 @@ void muteNativeChannels() {
 /// Online (or [status]) with fixtures instead of a gateway.
 class FakeLink extends PhoneLink {
   FakeLink({required super.identity, this.fixtures = const {}, this.statusNow = LinkStatus.online, this.deviceNow, this.grantsNow,
-           this.nameNow = 'G100'})
+           this.nameNow = 'G100', this.answer})
       : super(store: PhoneStore(File('${Directory.systemTemp.path}/rl-ui-fake-phones.json')));
 
   /// op → its reply.
   final Map<String, Map<String, Object?>> fixtures;
+
+  /// A phone that changes or fails: its reply (or throw) for a request, null for the fixture's.
+  Map<String, Object?>? Function(String op, Map<String, Object?> params)? answer;
   LinkStatus statusNow;
   DeviceStatus? deviceNow;
   List<String>? grantsNow;
@@ -77,11 +80,14 @@ class FakeLink extends PhoneLink {
   @override
   Stream<Event> get events => _events.stream;
 
+  /// The gateway pushes [event].
+  void emit(Event event) => _events.add(event);
+
   @override
   Future<Map<String, Object?>> request(String op, [Map<String, Object?> params = const {}]) async {
     if (statusNow != LinkStatus.online) throw const LinkError('unavailable', '手机不在线');
     requests.add((op, params));
-    return fixtures[op] ?? const {};
+    return answer?.call(op, params) ?? fixtures[op] ?? const {};
   }
 
   @override

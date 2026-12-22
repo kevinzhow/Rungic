@@ -76,7 +76,7 @@ void main() {
     await services.sms.refresh();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.text('106302099010322').first);
+    await tester.tap(find.text('华为').first);     // the row's title: the brand the texts sign with
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     return services;
@@ -98,11 +98,11 @@ void main() {
     final now = DateTime.now();
     // Received bubbles name their SIM; the sent one does not.
     expect(find.text('中国电信 · ${_hm(now.subtract(const Duration(minutes: 30)))}'), findsOneWidget);
-    expect(find.text('中国移动 · ${_hm(now.subtract(const Duration(minutes: 2)))}'), findsWidgets);   // bubble and thread row
+    expect(find.text('中国移动 · ${_hm(now.subtract(const Duration(minutes: 2)))}'), findsOneWidget);
     expect(find.text(_hm(now.subtract(const Duration(minutes: 20)))), findsOneWidget);
-    // The thread row says it too.
-    final row = find.ancestor(of: find.text('【华为】验证码 528114').first, matching: find.byType(RPressable)).first;
-    expect(find.descendant(of: row, matching: find.text('中国移动 · ${_hm(now.subtract(const Duration(minutes: 2)))}')), findsOneWidget);
+    // The thread row says it too, as a short tag.
+    final row = find.ancestor(of: find.text('验证码 528114').first, matching: find.byType(RPressable)).first;
+    expect(find.descendant(of: row, matching: find.widgetWithText(RTag, '移动')), findsOneWidget);
 
     // The SIM row (one ChoiceSheet row, as on 电话) starts on the latest received text's SIM, not the default.
     expect(find.byType(SimChoice), findsOneWidget);
@@ -139,7 +139,8 @@ void main() {
 
     final services = await open(tester, device: const DeviceStatus(battery: 80),
                                 accounts: const [{'id': '1', 'label': '电信卡'}, {'id': '3', 'label': '移动卡'}]);
-    expect(find.textContaining('移动卡 ·'), findsWidgets);
+    expect(find.textContaining('移动卡 ·'), findsOneWidget);
+    expect(find.widgetWithText(RTag, '移动'), findsOneWidget, reason: 'the row: the call account 移动卡 is 中国移动');
     expect(find.descendant(of: find.byType(SimChoice), matching: find.text('移动卡')), findsOneWidget);
     expect(await send(tester, services), 3);
     await tester.pumpWidget(const SizedBox());

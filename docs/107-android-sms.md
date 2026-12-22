@@ -2,7 +2,7 @@
 
 ## 范围与来源
 
-2026-10-04，按用户要求新分支实现安卓短信，经 Linux 命令向 10000 发测试短信并检查回复。Opus 提供初稿 8d04c20，mibook 接手实现与 USB G100 验收；不更改默认短信应用，不删除、标记或改写已有消息。
+2026-10-04，按用户要求新分支实现安卓短信，经 Linux 命令向 10000 发测试短信并检查回复。Opus 提供初稿 8d04c20，mibook 接手实现与 USB G100 验收；不更改默认短信应用，不删除、标记或改写已有消息。2026-12-22 起，按用户要求增加一项写入：电脑上打开会话时把其中收到的未读短信标为已读（`read`，见下）；其余照旧，不删除、不改写内容。
 
 使用 Android 官方 [SmsManager](https://developer.android.com/reference/android/telephony/SmsManager) 的短信分段、发送回调与送达 PDU，以及 [Telephony.Sms](https://developer.android.com/reference/android/provider/Telephony.Sms) 内容提供者。保留平台桥 UID 0/1000 校验；耗时发送在独立线程，主 UI 与其他请求不等待无线电。SEND_SMS/READ_SMS 是受限权限，需要安装允许及运行时授权；应用已有 root 授权路径按需授予并复核，失败明确返回。没有新增 RECEIVE_SMS 权限，收件通过系统短信库读取。
 
@@ -12,6 +12,12 @@
 - `status: sent|failed|pending`、`parts`、`sentParts`、`subscription`、`submittedAt`。全部分段无线电成功才是 sent；失败或缺少回报不自动重发。部分成功可伴随失败。
 - `delivery: delivered|failed|pending|unconfirmed`；根据回执 format 区分 3GPP 与 3GPP2，只接受实际 status-report PDU。只有每个分段收到已送达状态才给 `delivered: true`。受理、暂存、仅收到广播、缺失/未知格式、网络不提供回执或失败回执不能冒充送达。
 - `action: list, box: inbox|sent|all, from?, since?(毫秒), limit`；短号严格匹配，长号码允许国际前缀，按时间倒序读取。结果 `messages` 与 `truncated`；每条消息带 `subscription`：收到或发出它的 SIM（短信库的 `sub_id`），安卓没记的为 -1（2026-12-22）；扫描最多 2000 行，达到结果条数上限时再查一个匹配行，确有省略才标 truncated；扫描上限后的记录无法检查时也标 truncated。空 cursor 报错，超限不可宣称完整无消息。读取不写短信库。
+- `list` 的每条消息还带 `contact`（2026-12-22）：手机通讯录给这个号码的名字，用安卓的 `ContactsContract.PhoneLookup`（和拨号、短信应用认号码的方式一样，`+86` 和不带的都认）。没有名字、地址不是号码（银行一类的发件人名字）、或后台没有 READ_CONTACTS 时不带。经同样的外部 provider 方式读通讯录（`SystemProvider`）。每个号码一分钟内最多查一次（`ContactNames`，最多记 512 个号码），所以 100 条的列表只查其中不同的号码，而 3 秒一次的新短信轮询多半一次都不查；刚存的联系人最多一分钟后出现。root 后台读通讯录和读短信一样靠 AppOps 对 UID 0 放行（G100 上 UID 0 的 READ_CONTACTS uid mode 是 ignore，同上）；还没在手机上实际读过。
+- `action: read, ids`（2026-12-22）：把 `list` 给出的这些 id 里仍未读的收件箱短信标为已读（`read` 和 `seen` 置 1），和短信应用打开会话时做的一样；已读的、发出的、不存在的 id 不动。一次 1 到 100 个 id，重复的算一个。回 `{"read": 实际改了几条}`。
+  - 谁能写：安卓的短信库只让 WRITE_SMS 这个 app-op 允许的身份写，不允许时**不报错、直接当没写**。默认短信应用（G100 上是 com.android.messaging）有这个许可；我们的 root 后台（UID 0）在 Android 15 起由 AppOps 的 `runtime_permission_appops_mapping_enabled` 一律放行（AOSP `AppOpsService.isOpAllowedForUid`）。G100 2026-12-22 只读核对：这个开关 enabled，UID 0 的 `WRITE_SMS` 是默认的 ignore、`READ_SMS` 的 uid mode 也是 ignore，而后台一直读得到短信，说明放行在起作用。所以不用改默认短信应用。
+  - 写完按同样条件再查一遍，还有没标上的就报错 `Android did not mark N messages read`，不当成功。
+  - 旧 APK 没有这个动作，回 `Unknown sms action`。
+  - 还没在手机上实际写过（要装新 APK）；上面说能写，是按 AOSP android-16.0.0_r1 源码加只读核对推断的。
 - `rungic-sms send 10000 "查询话费"`；用返回的 submittedAt 执行 `rungic-sms list --from 10000 --after <submittedAt> --wait 60`。绝对时间避免漏掉发送接口返回前已收到的回复；等待超时退出 1 并给 timedOut。普通查询无消息退出 0；发送失败/未决退出 1，参数或接口错误退出 2。
 
 平台提供者验收只读查询，不会发短信；消息内容在契约检查报告中整体隐藏。实机发送另行人工授权，本次目标仅 10000，内容为查询，不办理业务。电信 [官方短信营业厅说明](https://m.gd.189.cn/gd/sms/) 列出的常规短信指令目标为 10001；本次仍遵循用户指定的 10000，未获回复时不宣称短信营业厅完整验收。

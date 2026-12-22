@@ -125,6 +125,38 @@ def test_a_message_says_which_sim_it_came_in_on():
     assert threads[0]['last']['subscription'] == 1
 
 
+# covers: desktop.rungic-link/E4
+def test_a_message_and_its_conversation_carry_the_contacts_name():
+    """§5.2: the phone's contact name for the address as `contact`; none when the bridge gives none,
+    an empty one or something else (an APK before it). A conversation's is its newest message's that
+    has one (+86 and local forms are one conversation)."""
+    assert backends.message({**row(1, '13800138000', 1), 'contact': ' 张三 '})['contact'] == '张三'
+    for none in (None, '', '  ', 3):
+        assert 'contact' not in backends.message({**row(1, '13800138000', 1), 'contact': none})
+    threads = backends.group_threads([row(3, '+8613800138000', 300), {**row(2, '13800138000', 200), 'contact': '张三'},
+                                      {**row(1, '13800138000', 100), 'contact': '张三（旧）'}, row(0, '10000', 50)])
+    assert [(t['address'], t.get('contact')) for t in threads] == [('+8613800138000', '张三'), ('10000', None)]
+
+
+# covers: desktop.rungic-link/E4
+def test_marking_read_asks_the_bridge_and_never_pretends(monkeypatch):
+    """sms.read: the ids go to the bridge's `read`; an APK without it is `unavailable`, a write
+    Android dropped is `failed`, so the computer keeps them unread."""
+    sms = backends.SmsBackend()
+    answers, asked = [{'read': 2}, {'error': 'Unknown sms action'}, {'error': 'Android did not mark 1 messages read'}], []
+
+    def bridge(data, timeout):
+        asked.append(data)
+        return answers.pop(0)
+    monkeypatch.setattr(sms, 'request', bridge)
+    assert sms.read([7, 9]) == {'read': 2}
+    assert asked == [{'op': 'sms', 'action': 'read', 'ids': [7, 9]}]
+    for code in ('unavailable', 'failed'):
+        with pytest.raises(protocol.LinkError) as caught:
+            sms.read([7])
+        assert caught.value.code == code
+
+
 class FakeSms:
     """The SMS backend's bridge calls, answered from a list of rows (newest first)."""
 
@@ -922,6 +954,26 @@ def test_send_and_dial_are_logged_without_text_and_follow_the_call_contract(home
     assert [(e['action'], e.get('to') or e.get('number')) for e in log if e['action'] != 'pair'] == \
         [('sms.send', '10000'), ('call.dial', '10000')]
     assert '查询' not in paths.actions.read_text() and 'secret' not in paths.actions.read_text()
+
+
+# covers: desktop.rungic-link/E4
+# covers[consumer]: iface:telephony
+def test_sms_read_reaches_the_bridge_with_checked_ids(home, monkeypatch):
+    root, paths = home
+    with contracts.StandIn('telephony', {'sms-read': {'read': 1}}) as bridge:
+        monkeypatch.setenv('RUNGIC_PLATFORM_SOCKET', bridge.path)
+        with Running(make_gateway(paths, confirmer=pairing.AutoConfirmer(grants=['sms']))) as running:
+            client = Client(root / 'computer')
+            client.pair(running.where, 'laptop')
+            connection, _ = client.control(running.where)
+            assert client.request(connection, 1, 'sms.read', ids=[7, 9])['read'] == 1
+            for n, bad in enumerate(([], [-1], ['7'], [True], list(range(101)), 7), start=2):
+                with pytest.raises(LinkFailure) as caught:
+                    client.request(connection, n, 'sms.read', ids=bad)
+                assert caught.value.code == 'invalid'
+            connection.close()
+        assert bridge.problems == []
+        assert [r for r in bridge.requests if r['op'] == 'sms'] == [{'op': 'sms', 'action': 'read', 'ids': [7, 9]}]
 
 
 # covers: desktop.rungic-link/E6 desktop.rungic-link-android/E1 desktop.rungic-link-android/E2

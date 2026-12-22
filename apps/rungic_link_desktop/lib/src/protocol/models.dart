@@ -94,6 +94,7 @@ class SmsMessage {
     required this.box,
     this.read = true,
     this.subscription,
+    this.contact,
   });
 
   factory SmsMessage.fromJson(Map<String, Object?> json) => SmsMessage(
@@ -104,6 +105,7 @@ class SmsMessage {
     box: json['box'] as String? ?? 'inbox',
     read: json['read'] as bool? ?? true,
     subscription: json['subscription'] as int?,
+    contact: json['contact'] as String?,
   );
 
   /// The phone's row id: unique together with [box].
@@ -120,24 +122,31 @@ class SmsMessage {
   /// Android recorded none.
   final int? subscription;
 
+  /// The name the phone's contacts give [address]; null when they give none, or from a gateway before it.
+  final String? contact;
+
   bool get incoming => box == 'inbox';
 }
 
 /// One conversation in `sms.threads` (§5.2).
 class SmsThread {
-  const SmsThread({required this.address, required this.last, this.count = 0, this.unread = 0});
+  const SmsThread({required this.address, required this.last, this.count = 0, this.unread = 0, this.contact});
 
   factory SmsThread.fromJson(Map<String, Object?> json) => SmsThread(
     address: json['address'] as String,
     last: SmsMessage.fromJson(json['last'] as Map<String, Object?>),
     count: json['count'] as int? ?? 0,
     unread: json['unread'] as int? ?? 0,
+    contact: json['contact'] as String?,
   );
 
   final String address;
   final SmsMessage last;
   final int count;
   final int unread;
+
+  /// The phone's contact name for the conversation (its newest message's that has one).
+  final String? contact;
 }
 
 enum CallDirection { incoming, outgoing }

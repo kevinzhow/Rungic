@@ -706,6 +706,7 @@ class CtlSession:
         self.handlers = {
             'device.status': self.device_status,
             'sms.threads': self.sms_threads, 'sms.list': self.sms_list, 'sms.send': self.sms_send,
+            'sms.read': self.sms_read,
             'call.status': self.call_status, 'call.dial': self.call_dial, 'call.answer': self.call_answer,
             'call.hangup': self.call_hangup, 'call.dtmf': self.call_dtmf, 'call.mute': self.call_mute,
             'desktop.screens': self.desktop_screens, 'desktop.session': self.desktop_session,
@@ -857,6 +858,13 @@ class CtlSession:
         before = self.integer(frame, 'before', None, 0)
         limit = self.integer(frame, 'limit', 50, 1, 100)
         return await asyncio.to_thread(self.gateway.backends.sms.conversation, address, before, limit)
+
+    async def sms_read(self, frame, peer):
+        ids = frame.get('ids')
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 100 or \
+                not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in ids):
+            raise LinkError('invalid', 'ids must be 1 to 100 message ids')
+        return await asyncio.to_thread(self.gateway.backends.sms.read, ids)
 
     async def sms_send(self, frame, peer):
         to = self.text(frame, 'to', longest=32)

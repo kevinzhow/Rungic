@@ -88,11 +88,12 @@
 
 ### 5.2 短信（需要 `sms`）
 
-- `sms.threads {limit?=50, before?}` → `threads: [{"address","last":{消息},"count","unread"}]`，按最后一条时间倒序；`before` 为毫秒时间戳，用于翻页。
+- `sms.threads {limit?=50, before?}` → `threads: [{"address","last":{消息},"count","unread","contact"?}]`，按最后一条时间倒序；`before` 为毫秒时间戳，用于翻页。`contact` 是会话里最新一条带名字的消息的 `contact`。
 - `sms.list {address, before?, limit?=50}` → `messages: [消息]`、`truncated`。
-- **消息**：`{"id","address","text","date"(毫秒),"box":"inbox"|"sent","read","subscription"?}`，字段含义同 [107](107-android-sms.md) 的 `list`。`subscription` 是收到或发出这条的 SIM（安卓短信库的 `sub_id`，与 `sims` 和 `sms.send` 的 `subscription` 同一个编号）；安卓没记、或网关和 APK 早于它时不带。`sms.threads` 的 `last`、`sms.received`、`sms.sent` 里的消息也一样。
+- **消息**：`{"id","address","text","date"(毫秒),"box":"inbox"|"sent","read","subscription"?,"contact"?}`，字段含义同 [107](107-android-sms.md) 的 `list`。`subscription` 是收到或发出这条的 SIM（安卓短信库的 `sub_id`，与 `sims` 和 `sms.send` 的 `subscription` 同一个编号）；安卓没记、或网关和 APK 早于它时不带。`contact` 是手机通讯录给这个号码的名字（107 的 `list`，安卓 PhoneLookup，每个号码一分钟内最多查一次）；没存的号码、发件人名字、或网关和 APK 早于它时不带。`sms.threads` 的 `last`、`sms.received`、`sms.sent` 里的消息也一样。
+- `sms.read {ids}` → `{"read": n}`（2026-12-22）：把这些收到的短信在手机上标为已读（107 的 `read`），`ids` 是 `sms.list` 给的 1 到 100 个 id。电脑打开一个会话时，对其中它显示出来的未读收件调用一次。手机没写进去（旧 APK 回 `unavailable`，安卓丢掉了写入回 `failed`）就报错，电脑那边照旧算未读，不假装已读。不推送：别的电脑下次 `sms.threads` 时看到。
 - `sms.send {to, text, subscription?}` → 结果字段同 107 的 `send`（`status`、`parts`、`sentParts`、`subscription`、`submittedAt`、`delivery`）。网关**不重试**；电脑端只在用户点“发送”时调用，不提供批量发送。
-- 推送 `sms.received {message}`：新收到的短信。实现在安卓侧监听短信库变化（ContentObserver），不新增 RECEIVE_SMS，不改默认短信应用，不标已读。
+- 推送 `sms.received {message}`：新收到的短信。实现在安卓侧监听短信库变化（ContentObserver），不新增 RECEIVE_SMS，不改默认短信应用；收到时不标已读（只有 `sms.read` 标）。
 - 推送 `sms.sent {message}`：手机上（或任一电脑上）新发出的短信，便于多端同步。
 
 ### 5.3 电话（需要 `calls`）
@@ -430,6 +431,16 @@ Kevin 的会话里看不出短信是哪张卡收的，回复的卡默认是“�
 - 回复默认用这个会话里最近一条收到的短信进来的那张卡（这张卡还在手机里时），否则用手机的默认卡；自己在“用哪张卡”里选过就按选的，换会话时重来。新短信默认手机的默认卡。
 - 选卡和电话页一样是一行“用哪张卡”加 ChoiceSheet（标题“用哪张卡发”），不再是一排三个按钮。
 - 手机一侧改了 `AndroidSmsBridge`（`list` 每条加 `subscription`）和 `AndroidTelephonyBridge`（`state` 加 `sims`：subscription、slot、卡名、运营商、是否默认短信卡和默认通话卡），要装新 APK 才有；网关 `backends.py` 的 `message()`、`device_status()`。测试：`tools/tests/test_rungic_link.py`、`apps/rungic_link_desktop/test/sms_sim_test.dart`。
+
+### 短信的已读和联系人名字（2026-12-22）
+
+Kevin 在 Mac 上打开会话后，列表上的未读圆点和侧栏的“31”一直不变；存过的联系人显示成号码；菜单栏小窗写的是 `106938415001853：【华…`。原因：电脑从不告诉手机“看过了”，手机一侧也没有能标已读的接口（107 当初定的就是不标）；平台桥的 `list` 不带名字；小窗自己拼了“号码：全文”，没有用会话列表的规则。
+
+- **标已读**：电脑打开一个会话（`sms.list` 回来后），把其中显示出来的、收到的、未读的那几条的 id 发给 `sms.read`；手机的 root 后台把它们在短信库里设成已读（107 的 `read`），之后电脑立刻去掉这个会话的未读，再取一次 `sms.threads`，侧栏和菜单栏的数字跟着变。手机上的短信应用看到的是同一个已读标记。不用把 Rungic 设成默认短信应用：安卓的短信库只让 WRITE_SMS app-op 放行的身份写，Android 15 起 UID 0 一律放行（107 有依据）。手机没写进去时，电脑照旧算未读，在会话标题下说明：旧 APK 是“手机上的 Rungic 要更新后，才能把这里的短信标为已读”，安卓丢掉了写入是“没能在手机上标为已读：…”。不在电脑上另记一份“已读”：那样手机和别的电脑都不知道，换台电脑又全是未读。
+- **名字**：平台桥 `list` 每条带 `contact`（安卓 PhoneLookup，每个号码一分钟内最多查一次），网关原样转，会话另带 `contact`。电脑的发件人规则第一条本来就是通讯录名字：有名字就用名字，号码放到会话标题下面。
+- **同一套规则**：谁发的（`smsSender`）现在由 `SmsCenter.sender()` 给出，会话列表、会话标题、菜单栏小窗（`华为：验证码：175343…`）和新短信通知的标题都用它。
+- 要装到手机上的：APK（`AndroidSmsBridge` 的 `read` 和 `contact`、`ContactNames`、`SystemProvider`）和网关（`backends.py`、`gateway.py`）。只换其中一边时：新网关配旧 APK，`sms.read` 回 `unavailable`、没有名字；旧网关配新电脑，`sms.read` 回 `invalid`（未知请求），电脑同样照旧算未读并说明。
+- 测试：`tools/tests/test_sms.py`（Java 的 id 校验与名字缓存）、`tools/tests/test_rungic_link.py`（`contact` 的转发、`sms.read` 的校验与报错）、`apps/rungic_link_desktop/test/sms_list_test.dart`（打开后发哪些 id、圆点与侧栏数字、手机不肯时的说明、小窗、联系人、通知标题）。手机上实际写已读、读通讯录还没验过。
 
 ### 悬停闪烁（2026-12-22）
 
