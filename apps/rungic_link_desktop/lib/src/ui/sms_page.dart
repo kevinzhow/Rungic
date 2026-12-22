@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../app/sms_text.dart';
 import '../protocol/models.dart';
 import 'app.dart';
 import 'rungic/rungic.dart';
@@ -10,12 +11,15 @@ import 'sim_choice.dart';
 
 /// 短信: conversations on the left, the open one on the right with the composer under it.
 class SmsPage extends StatefulWidget {
-  const SmsPage({required this.services, this.initialAddress, super.key});
+  const SmsPage({required this.services, this.initialAddress, this.clock = DateTime.now, super.key});
 
   final Services services;
 
   /// Renders and tests: the conversation open at first.
   final String? initialAddress;
+
+  /// Now, for the list's times (tests pin it).
+  final DateTime Function() clock;
 
   @override
   State<SmsPage> createState() => _SmsPageState();
@@ -142,6 +146,8 @@ class _SmsPageState extends State<SmsPage> {
     if (threads.isEmpty) {
       return loading ? const REmptyState(busy: true, message: '正在读取短信…') : const REmptyState(icon: 'message', message: '手机里最近没有短信');
     }
+    final now = widget.clock();
+    final sims = _sims;
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(RungicTokens.spaceS, 0, RungicTokens.spaceS, RungicTokens.spaceL),
       child: Column(
@@ -149,10 +155,14 @@ class _SmsPageState extends State<SmsPage> {
         children: [
           for (final thread in threads) ...[
             _ThreadRow(
-              thread: thread,
-              when: [?simName(thread.last.subscription, _sims), _when(thread.last.date)].join(' · '),
+              sender: _sender(thread.address),
+              when: smsWhen(thread.last.date, now),
+              sim: switch (simName(thread.last.subscription, sims)) { final name? => simTag(name), null => null },
+              unread: thread.unread,
+              code: thread.last.incoming ? verificationCode(thread.last.text) : null,
               current: thread.address == _address && !_composing,
               onTap: () => _select(thread.address),
+              onCopy: _copy,
             ),
             const SizedBox(height: RungicTokens.spaceXxs),
           ],
@@ -160,6 +170,19 @@ class _SmsPageState extends State<SmsPage> {
       ),
     );
   }
+
+  /// Who [address] is, from its row in the list and the messages loaded for it: the latest text
+  /// for the preview, the latest one *they* sent for the 【brand】.
+  SmsSender _sender(String address) {
+    final sms = widget.services.sms;
+    final last = sms.threads.where((t) => t.address == address).firstOrNull?.last;
+    final messages = sms.conversations[address];
+    final latest = messages?.lastOrNull ?? last;
+    final incoming = last != null && last.incoming ? last : messages?.where((m) => m.incoming).lastOrNull;
+    return smsSender(address: address, latestText: latest?.text ?? '', incomingText: incoming?.text);
+  }
+
+  Future<void> _copy(String code) => widget.services.native.pasteboard.writeText(code);
 
   Widget _conversation(List<SmsMessage>? messages) {
     final t = RungicTheme.of(context);
@@ -189,8 +212,9 @@ class _SmsPageState extends State<SmsPage> {
               onChanged: (_) => setState(() {}),
             ),
           )
-        else
-          RPageHeader(title: address!),
+        else if (_sender(address!) case final sender)
+          // 华为, and under it the number it came from.
+          RPageHeader(title: sender.title, subtitle: sender.named ? sender.number : null),
         Container(height: RungicTokens.hairline, color: t.colors.line),
         Expanded(
           child: _composing
@@ -204,11 +228,22 @@ class _SmsPageState extends State<SmsPage> {
                     for (final message in messages.reversed)
                       Padding(
                         padding: const EdgeInsets.only(top: RungicTokens.spaceS),
-                        child: RBubble(
-                          text: message.text,
-                          mine: !message.incoming,
-                          // Which SIM it came in on, when the phone has more than one: 「中国移动 · 00:40」.
-                          time: [if (message.incoming) ?simName(message.subscription, sims), _when(message.date)].join(' · '),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            RBubble(
+                              text: message.text,
+                              mine: !message.incoming,
+                              // Which SIM it came in on, when the phone has more than one: 「中国移动 · 00:40」.
+                              time: [if (message.incoming) ?simName(message.subscription, sims), _when(message.date)].join(' · '),
+                            ),
+                            if (message.incoming ? verificationCode(message.text) : null case final code?)
+                              Padding(
+                                // Under the time, in line with it.
+                                padding: const EdgeInsets.fromLTRB(RungicTokens.spaceS, RungicTokens.spaceXs, 0, 0),
+                                child: Align(alignment: Alignment.centerLeft, child: CopyCodeButton(code: code, onCopy: _copy)),
+                              ),
+                          ],
                         ),
                       ),
                   ],
@@ -258,8 +293,8 @@ class _SmsPageState extends State<SmsPage> {
     );
   }
 
-  static String _when(DateTime date) {
-    final now = DateTime.now();
+  String _when(DateTime date) {
+    final now = widget.clock();
     String two(int v) => v.toString().padLeft(2, '0');
     final time = '${two(date.hour)}:${two(date.minute)}';
     if (date.year == now.year && date.month == now.month && date.day == now.day) return time;
@@ -267,72 +302,171 @@ class _SmsPageState extends State<SmsPage> {
   }
 }
 
-/// A conversation in the list: NavItem's states (current while open), the number, the last
-/// message under it, the time and the unread count at the end.
+/// A conversation in the list: who sent it (bold with a dot before it while unread) and the compact
+/// time; under it the latest message, the SIM's tag (only with more than one SIM) and, for a
+/// verification code, 复制. The open conversation has the strong fill, so it never looks like the
+/// row under the pointer, whose fill is light.
 class _ThreadRow extends StatelessWidget {
-  const _ThreadRow({required this.thread, required this.when, required this.current, required this.onTap});
+  const _ThreadRow({
+    required this.sender,
+    required this.when,
+    required this.unread,
+    required this.current,
+    required this.onTap,
+    required this.onCopy,
+    this.sim,
+    this.code,
+  });
 
-  final SmsThread thread;
+  final SmsSender sender;
   final String when;
+  final String? sim;
+  final int unread;
+  final String? code;
   final bool current;
   final VoidCallback onTap;
+  final Future<void> Function(String code) onCopy;
 
   @override
   Widget build(BuildContext context) {
     final t = RungicTheme.of(context);
     final c = t.colors;
     final radius = BorderRadius.circular(RungicTokens.radiusItem);
+    final hover = c.hover(c.background, c.fill2);
+    final ink = current ? c.strongInk : c.text;
+    final inkDim = current ? c.strongDim : c.dim;
     return RPressable(
       onTap: onTap,
       radius: radius,
       selected: current,
-      semanticLabel: '${thread.address}，${thread.last.text}${thread.unread > 0 ? '，${thread.unread} 条未读' : ''}',
+      semanticLabel: [
+        sender.title,
+        if (sender.named) sender.number,
+        sender.preview,
+        when,
+        if (unread > 0) '$unread 条未读',
+      ].join('，'),
       builder: (context, visual) => AnimatedContainer(
         duration: RungicTokens.quick,
-        padding: const EdgeInsets.symmetric(horizontal: RungicTokens.spaceM, vertical: RungicTokens.spaceS),
+        padding: const EdgeInsets.fromLTRB(RungicTokens.spaceXs, RungicTokens.spaceS, RungicTokens.spaceM, RungicTokens.spaceS),
         decoration: BoxDecoration(
           borderRadius: radius,
+          // Clear is the hover colour at alpha 0: the fade in and out is in that colour (a1b2ddd).
           color: switch (visual) {
+            _ when current => c.strong,
             RVisual.pressed => c.fill2,
-            _ when current => c.fill2,
-            RVisual.hover => c.hover(c.background, c.fill2),
-            _ => rungicClear(c.fill2),
+            RVisual.hover => hover,
+            _ => rungicClear(hover),
           },
         ),
-        child: ExcludeSemantics(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: RungicTokens.spaceL,
+              height: RungicTokens.bodyLine,
+              child: unread > 0
+                  ? Center(
+                      child: Container(
+                        width: RungicTokens.dot,
+                        height: RungicTokens.dot,
+                        decoration: BoxDecoration(shape: BoxShape.circle, color: ink),
+                      ),
+                    )
+                  : null,
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: Text(thread.address, maxLines: 1, overflow: TextOverflow.ellipsis,
-                                style: t.text(RungicTokens.body, weight: thread.unread > 0 ? RungicTokens.weightStrong : null)),
-                  ),
-                  const SizedBox(width: RungicTokens.spaceS),
-                  Text(when, style: t.text(RungicTokens.label, color: c.dim, tabular: true)),
-                ],
-              ),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(thread.last.text, maxLines: 1, overflow: TextOverflow.ellipsis,
-                                style: t.text(RungicTokens.label, color: c.dim)),
-                  ),
-                  if (thread.unread > 0) ...[
-                    const SizedBox(width: RungicTokens.spaceS),
-                    Container(
-                      width: RungicTokens.dot,
-                      height: RungicTokens.dot,
-                      decoration: BoxDecoration(shape: BoxShape.circle, color: c.strong),
+                  ExcludeSemantics(
+                    child: Row(
+                      children: [
+                        // The title takes what the time leaves: the time is never longer than 2025/12/20.
+                        Expanded(
+                          child: Text(sender.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                      style: t.text(RungicTokens.body, color: ink,
+                                                    weight: unread > 0 ? RungicTokens.weightStrong : RungicTokens.weightRegular)),
+                        ),
+                        const SizedBox(width: RungicTokens.spaceS),
+                        Text(when, style: t.text(RungicTokens.label, color: inkDim, tabular: true)),
+                      ],
                     ),
-                  ],
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ExcludeSemantics(
+                          child: Text(sender.preview, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                      style: t.text(RungicTokens.label, color: inkDim)),
+                        ),
+                      ),
+                      if (sim case final sim?) ...[
+                        const SizedBox(width: RungicTokens.spaceS),
+                        ExcludeSemantics(child: RTag(sim, onStrong: current)),
+                      ],
+                      if (code case final code?) ...[
+                        const SizedBox(width: RungicTokens.spaceS),
+                        CopyCodeButton(code: code, onCopy: onCopy, onStrong: current),
+                      ],
+                    ],
+                  ),
                 ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
+    );
+  }
+}
+
+/// 「复制 175343」: puts a verification code on the clipboard and says 已复制 (positive, with a tick)
+/// for a moment. In a row it takes the click itself: the conversation does not open. As high as a
+/// label line, so a row with a code is as high as any other.
+class CopyCodeButton extends StatefulWidget {
+  const CopyCodeButton({required this.code, required this.onCopy, this.onStrong = false, super.key});
+
+  final String code;
+  final Future<void> Function(String code) onCopy;
+
+  /// In the selected row.
+  final bool onStrong;
+
+  /// How long 已复制 stays.
+  static const shown = Duration(milliseconds: 1500);
+
+  @override
+  State<CopyCodeButton> createState() => _CopyCodeButtonState();
+}
+
+class _CopyCodeButtonState extends State<CopyCodeButton> {
+  Timer? _copied;
+
+  @override
+  void dispose() {
+    _copied?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    await widget.onCopy(widget.code);
+    if (!mounted) return;
+    _copied?.cancel();
+    setState(() => _copied = Timer(CopyCodeButton.shown, () {
+      if (mounted) setState(() {});
+    }));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final copied = _copied?.isActive ?? false;
+    return RInlineButton(
+      label: copied ? '已复制' : '复制 ${widget.code}',
+      icon: copied ? 'check' : null,
+      color: copied ? RungicTheme.of(context).colors.positive : null,
+      onStrong: widget.onStrong,
+      onPressed: _copy,
     );
   }
 }
