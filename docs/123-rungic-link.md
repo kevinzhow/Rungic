@@ -418,7 +418,13 @@ charcoal-flutter 没有改。`rungicCharcoalPack` 只把颜色、间距、圆角
 
 ### 选卡
 
-`device.status` 的 `sims`（每张卡的名字、是不是默认）网关还没发，所以拨号时默认那一项只能写“手机的默认卡”（下面注明按手机设置里选的卡）；手机报了默认卡时写成“默认（中国移动）”。卡的名字来自 `call.status` 的 `accounts`。
+拨号盘下面是一行“用哪张卡”，值是现在选的卡，点开是 Rungic 的 ChoiceSheet（底部面板，标题、每张卡一行 ChoiceRow，选中后标记、稍后自己关上；点遮罩或 Esc 不选就关），和 Rungic 设置页“主题”那一行同一个做法。原来三行 ChoiceRow 直接摆在拨号盘下面，在默认窗口（内容 1100×720）里最后一行被固定在底部的“拨打”挡住一半（2026-12-22 Mac mini 实机截图）；一行加面板不管几张卡高度都不变。Link 的面板最宽 680、居中贴底，手机上是整屏宽。`test/layout_test.dart` 在 1100×720、1100×752、960×640 下检查电话页右栏和通话卡片的每一行、按钮、输入框都整个看得见（任何一层裁剪或滚动区挡住一点就失败）。
+
+`device.status` 的 `sims`（每张卡的名字、是不是默认）网关还没发（`agent/workspace/rungic_link/backends.py` 的 `device_status`），所以默认那一项只能写“手机的默认卡”（面板里注明按手机设置里选的卡）；手机报了默认卡时写成“默认（中国移动）”。卡的名字来自 `call.status` 的 `accounts`。
+
+### 手机的名字
+
+网关报的名字是配置里的 `name`，没配就是 `socket.gethostname()`（`agent/workspace/rungic_link/gateway.py:100`，配对时和 `hello` 里都发这个）；网关不报机型。在手机的 Linux 容器里这是一串十六进制（Mac mini 上配对记录里是 `875835dc9f84`，不是手机 id 的开头），旧版也原样显示。现在这种名字（8 到 64 位十六进制、`localhost`）和空名字都显示成“我的手机”；手机的编号和它报的原名只在 设置 › 高级 › 这台手机 里。
 
 ### 已知问题
 
