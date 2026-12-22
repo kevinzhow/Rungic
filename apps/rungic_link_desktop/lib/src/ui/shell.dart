@@ -103,6 +103,7 @@ class _LinkShellState extends State<LinkShell> {
       title: online && battery != null ? '$battery%' : '',
       tooltip: '${phoneName(link.phone?.name)} · ${statusLine(link)}',
       online: online,
+      paired: link.status != LinkStatus.unpaired,
     ));
   }
 
@@ -114,7 +115,11 @@ class _LinkShellState extends State<LinkShell> {
       final section = unpaired ? null : _section ?? (_panel ? null : Section.sms);
       // The system's bars and the phone's cut-outs (Android draws edge to edge), and the soft
       // keyboard (no Scaffold here to make room for it); all zero on a Mac.
-      return Padding(
+      // Its own ground as well as the frame's: under a page with a remote desktop the frame paints
+      // none (RungicFrame.seeThrough), and this page still shows while that one slides in.
+      return ColoredBox(
+        color: RungicTheme.of(context).colors.background,
+        child: Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
         child: SafeArea(
           child: LinkNav(
@@ -126,6 +131,7 @@ class _LinkShellState extends State<LinkShell> {
               ? MenuPanel(services: s)
               : MainWindow(services: s, section: section),
           ),
+        ),
         ),
       );
     },

@@ -83,15 +83,28 @@ class LinkNotifications(private val context: Context) {
                 if (replied != null) builder.setRemoteInputHistory(arrayOf(replied)).setOnlyAlertOnce(true)
             }
             "call" -> {
+                val answer = activity(id, kind, ANSWER, info)
+                val hangUp = broadcast(id, kind, HANGUP, info, mutable = false)
                 builder.setCategory(Notification.CATEGORY_CALL)
                     .setOngoing(true)
                     .setVisibility(Notification.VISIBILITY_PUBLIC)
-                    .addAction(Notification.Action.Builder(null as Icon?, "接听", activity(id, kind, ANSWER, info)).build())
-                    .addAction(Notification.Action.Builder(null as Icon?, "挂断", broadcast(id, kind, HANGUP, info, mutable = false)).build())
                 // A full-screen call screen when Android lets this app have one (granted at install
                 // before 14; on 14+ only if the user allows it); otherwise the high-importance
                 // channel shows it as a heads-up notification.
-                if (canUseFullScreen()) builder.setFullScreenIntent(activity(id, kind, FULL_SCREEN, info), true)
+                if (canUseFullScreen() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    // CallStyle (it requires the full-screen intent): Android treats it as a call. As a
+                    // plain notification it was bundled with the texts in the shade and posted
+                    // silent: no ringtone while a text sat there (emulator, API 36, 2026-12-22).
+                    val caller = android.app.Person.Builder().setName(body).setImportant(true).build()
+                    // The caller is the title; the line under it says what it is (来电), not the number again.
+                    builder.setFullScreenIntent(activity(id, kind, FULL_SCREEN, info), true)
+                        .setContentText(title)
+                        .setStyle(Notification.CallStyle.forIncomingCall(caller, hangUp, answer))
+                } else {
+                    if (canUseFullScreen()) builder.setFullScreenIntent(activity(id, kind, FULL_SCREEN, info), true)
+                    builder.addAction(Notification.Action.Builder(null as Icon?, "接听", answer).build())
+                        .addAction(Notification.Action.Builder(null as Icon?, "挂断", hangUp).build())
+                }
             }
             else -> builder.setAutoCancel(true)
         }

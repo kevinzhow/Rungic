@@ -13,8 +13,11 @@ class LinkCapabilities {
     required this.keyCapture,
     required this.revealFiles,
     required this.touchFirst,
+    required this.speakerChoice,
+    required this.videoBelow,
     required this.here,
     required this.saveTo,
+    required this.reveal,
   });
 
   /// macOS: the menu-bar app (macos/Runner).
@@ -25,8 +28,11 @@ class LinkCapabilities {
     keyCapture: true,
     revealFiles: true,
     touchFirst: false,
+    speakerChoice: false,
+    videoBelow: false,
     here: '这台电脑',
     saveTo: '存到 Mac',
+    reveal: '在 Finder 中显示',
   );
 
   /// Android: an ordinary phone or tablet paired with the Rungic phone (android/).
@@ -35,10 +41,13 @@ class LinkCapabilities {
     menuBar: false,
     fileDrop: false,
     keyCapture: false,
-    revealFiles: false,
+    revealFiles: true,
     touchFirst: true,
+    speakerChoice: true,
+    videoBelow: true,
     here: '这台设备',
     saveTo: '存到这台设备',
+    reveal: '打开',
   );
 
   /// The one place the running platform is read.
@@ -58,16 +67,29 @@ class LinkCapabilities {
   /// ⌘ keys reach Android's picture before the menu bar (docs/124 §7.2).
   final bool keyCapture;
 
-  /// A file brought from the phone can be shown in the file manager (在 Finder 中显示).
+  /// A file brought from the phone can be shown ([reveal]: in Finder; on Android opened in an app
+  /// that views it).
   final bool revealFiles;
 
   /// Fingers, not a pointer: the soft keyboard opens only when asked for (a tap on Android's
   /// picture is a tap on the phone, not a request for the keyboard).
   final bool touchFirst;
 
+  /// A call's sound goes to the earpiece unless the loudspeaker is chosen (a phone; a Mac has
+  /// only its output).
+  final bool speakerChoice;
+
+  /// The remote desktop's picture is a platform surface below Flutter's (remote_surface_kit's
+  /// video hole on Android), so nothing under the desktop page may paint the window's ground
+  /// (RungicFrame.seeThrough). On macOS it is a texture inside Flutter's picture.
+  final bool videoBelow;
+
   /// What the person calls the device Link runs on, in sentences (“允许这台电脑使用”).
   final String here;
 
   /// The action that saves a phone's file here.
   final String saveTo;
+
+  /// The action that shows a file brought from the phone.
+  final String reveal;
 }

@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 170 条功能、785 条体验，其中 736 条有检查。
+共 171 条功能、789 条体验，其中 740 条有检查。
 
 ## Agent 能力
 
@@ -2602,6 +2602,22 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - RemoteSurfaceKit 的 connect() 与 resize() 把 desktopScale 默认成 100，Host 会把它用到手机自己的屏幕上（手机上的界面变得很小）；必须显式传手机的缩放。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - Apple 的语音处理（VPIO）用在虚拟输入设备上只出全零：2026-12-22 Mac mini 默认输入是“UU远程虚拟音频设备”，开语音处理时采集设备变成“Mac mini Speakers”、1689 块全是零，关掉后有声音。对方听不到电脑这边的声音时先看“麦克风测试”。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - 远程桌面依赖 RemoteSurfaceKit（Myoland/RemoteSurface#26，未合并）的固定提交；原生库 librdpbridge.dylib 要先在 Mac 上用 RemoteSurface 的 native/build-macos.sh 编好，再由 apps/rungic_link_desktop/tool/build-macos.sh 放进应用。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+
+文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)
+
+#### Rungic Link 的 Android 客户端（第一版）（实验）
+
+`desktop.rungic-link-android-client` · Linux 系统功能 — 同一个 Flutter 应用（apps/rungic_link_desktop）在普通 Android 手机或平板上运行，和 Rungic 手机配对：短信、电话（通话声音可转到这台设备）、新短信和来电通知、远程桌面。原生层是 android/（Kotlin），通道和 macOS 相同。界面按窗口宽度分三档，Mac 窗口拉窄就是手机上的样子；平台只决定原生层有没有的能力。
+
+- **E1** Android 原生层实现 macOS 的通道：钥匙在 Android Keystore（AES-256-GCM），配对后前台服务和常驻通知保持连接（connectedDevice，通话声音在这台设备时加 microphone）；新短信通知可回复，来电通知（CallStyle 加全屏，锁屏时亮屏）可接听或拒接；通话声音用 AudioRecord（VOICE_COMMUNICATION，系统回声消除、降噪、自动增益）和 AudioTrack，24 kHz 单声道 16 位，每 20 ms 960 字节；电话页可切扬声器；麦克风和通知权限在用到时才问。Android 屏的工具条在窄屏横在画面下面，按钮是触控尺寸，有“键盘”。（单元测试；只能在手机上看：回声消除的实际效果、真实网关、锁屏密码下的来电、Android 屏（scrcpy）要在真手机上看；模拟器上看过配对、短信、通知、通话声音字节和来电通知（docs/123“在模拟器上看过的”）。）
+- **E2** 界面按窗口宽度分三档（compactBelow 600、expandedFrom 960，记号和 Rungic 记号放在一起）：窄是一栏，短信列表点进会话、返回或系统返回键回到列表，分区在底部；中是分区按钮一列加列表和详情并排；宽是原来的侧栏三栏。拉宽拉窄时打开的会话和输入的号码保留。（单元测试）
+- **E3** 平台只在一处读（LinkCapabilities）：有没有菜单栏和小窗、往窗口拖文件、⌘ 键先给画面、触屏优先、扬声器可选、远程桌面画面在 Flutter 下面、句子里称呼这台设备（这台电脑 / 这台设备）、配对时的 platform。页面不按平台排版。（单元测试）
+- **E4** 远程桌面在 Android 上沿用 RemoteSurface 的做法：librdpbridge.so 用 RemoteSurface 固定提交的 native/build-android.sh 按 ABI 编，tool/build-android.sh 放进 APK 并检查不为空；画面是 Flutter 下面的 SurfaceView，远程桌面页清出画面的洞并自己画底色，窗口底色在页面打开期间不画。页面避开状态栏和导航栏，软键盘弹起时让出位置。（单元测试；只能在手机上看：画面内容要接真实的 RemoteSurface Host；模拟器上接 Weston 14 只验证了引擎加载、连接和视频 Surface 建立，Weston 没有发画面。）
+
+注意：
+- Android 16 会把一个应用未分组的通知自动归成一组并把组员标成静音：普通通知形式的来电在通知栏里已有短信时不响铃。来电用 CallStyle（需要全屏 Intent）后不被这样分组。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- 通知的 Intent 带 data URI 时，FlutterActivity 默认把它当深链接推给 Flutter 的路由，Link 没有路由会抛异常；清单里要 flutter_deeplinking_enabled=false。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- remote_surface_kit 在 Android 上用 BlendMode.clear 清洞，只清它所在的图层；页面下面任何不透明的底色（包括应用根部的底色）都会把洞填成白色。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 
 文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)
 

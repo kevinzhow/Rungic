@@ -381,6 +381,17 @@ class _CallsPageState extends State<CallsPage> {
               ),
             ]),
           ],
+          if (here && widget.services.capabilities.speakerChoice) ...[
+            const SizedBox(height: RungicTokens.spaceM),
+            RListGroup(children: [
+              RToggleRow(
+                title: '扬声器',
+                subtitle: '关着时声音在听筒里，贴着耳朵听',
+                value: audio.speaker,
+                onChanged: (on) => unawaited(audio.setSpeaker(on)),
+              ),
+            ]),
+          ],
           if (here && audio.debug.loop) ...[
             const SizedBox(height: RungicTokens.spaceS),
             const RNote('正在用测试语音代替麦克风（设置 › 调试）', tone: RTone.attention),

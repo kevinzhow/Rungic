@@ -58,9 +58,10 @@ class NativeBridge {
   /// The window was closed (hidden: the app stays in the menu bar).
   Stream<void> get windowHidden => _hidden.stream;
 
-  /// The menu-bar item: [title] beside the icon (e.g. the battery), [tooltip] on hover.
-  Future<void> setStatus({required String title, required String tooltip, required bool online}) =>
-      _channel.invokeMethod('status', {'title': title, 'tooltip': tooltip, 'online': online});
+  /// The menu-bar item: [title] beside the icon (e.g. the battery), [tooltip] on hover. On Android
+  /// the ongoing notification, shown (and the link kept alive) while a phone is [paired].
+  Future<void> setStatus({required String title, required String tooltip, required bool online, bool paired = true}) =>
+      _channel.invokeMethod('status', {'title': title, 'tooltip': tooltip, 'online': online, 'paired': paired});
 
   /// The name people know this device by, as the platform keeps it (Android's device name); null
   /// where the native half has none to give (macOS: the host name is used).
@@ -212,6 +213,7 @@ class NativeCallAudio extends ChangeNotifier implements CallAudioDevice {
       _microphone = null;
       if (previous != null && !previous.isClosed) unawaited(previous.close());
       started = const {};
+      speaker = false;
       try {
         final auto = voiceProcessing == VoiceProcessing.auto;
         final on = switch (voiceProcessing) {
@@ -275,6 +277,15 @@ class NativeCallAudio extends ChangeNotifier implements CallAudioDevice {
       started = {...started, 'switchError': e.message ?? e.code};
       notifyListeners();
     }
+  }
+
+  /// The call's sound on the loudspeaker rather than the earpiece (a phone or tablet:
+  /// LinkCapabilities.speakerChoice). Starts off with every capture.
+  bool speaker = false;
+
+  Future<void> setSpeaker(bool on) async {
+    speaker = await _channel.invokeMethod<bool>('audioSpeaker', {'on': on}) ?? on;
+    notifyListeners();
   }
 
   @override

@@ -450,7 +450,40 @@ Kevin 在侧栏上移动鼠标时看到闪。原因不在悬停状态本身（�
 
 网关报的名字是配置里的 `name`，没配就是 `socket.gethostname()`（`agent/workspace/rungic_link/gateway.py:100`，配对时和 `hello` 里都发这个）；网关不报机型。在手机的 Linux 容器里这是一串十六进制（Mac mini 上配对记录里是 `875835dc9f84`，不是手机 id 的开头），旧版也原样显示。现在这种名字（8 到 64 位十六进制、`localhost`）和空名字都显示成“我的手机”；手机的编号和它报的原名只在 设置 › 高级 › 这台手机 里。
 
+### 响应式布局（2026-12-22）
+
+Kevin：“我们的界面要响应式”。界面按**窗口宽度**分三档，不按平台（`RungicWidth`，记号 `compactBelow` 600、`expandedFrom` 960 与 Rungic 记号放在一起，`lib/src/ui/rungic_theme.dart`）：
+
+- **宽**（≥ 960，Mac 主窗口打开时的样子）：侧栏、列表、详情三栏，和原来一样。
+- **中**（600–959，平板、窄一点的窗口）：侧栏换成一列分区按钮（`RSectionTab`：图标在上、名字在下，当前的图标垫 fill2 圆角块，短信带未读数），列表和详情并排，列表占页面的 42%（240–320）。手机离线的提示和正在进行的通话条放在页面上下。
+- **窄**（< 600，竖着拿的手机、拉窄的 Mac 窗口）：一次一栏，分区在底部一排同样的按钮（键盘弹起时收起）。短信列表点进会话，会话盖在列表上，标题左边“返回”或系统返回键回到列表；电话页右上角“拨号 / 最近通话”二选一；Android 屏的工具条横在画面下面（返回、主屏幕、最近任务、键盘在前，其余可横向滑动），按钮都是 44 的触控尺寸；文件面板盖在画面上。配对页在宽窗口里居中，不超过 440。
+
+几页在三档里是同一组部件，拉宽拉窄时打开的会话、输入的号码都保留（页面栈用 GlobalKey 换位置）。Mac 主窗口的最小宽度从 960 改成 360（`RungicLinkNative.swift` 的 `mainMinSize`），拉窄就是手机上的样子；这一处只在 Linux 上改了代码，没有在 Mac 上编过（未核）。
+
+平台只决定原生层有没有的东西（`lib/src/platform/capabilities.dart` 的 `LinkCapabilities`，只在 `main.dart` 读一次平台）：菜单栏和小窗（没有时直接打开短信页，状态交给原生层的常驻通知）、往窗口里拖文件、⌘ 键先给画面、“在 Finder 中显示”、触屏优先（点画面不弹键盘，工具条上有“键盘”）、句子里怎么称呼这台设备（“这台电脑”/“这台设备”）、配对时 `pair.begin` 的 `platform`。
+
+测试：`test/responsive_test.dart`（每档有哪些栏、窄屏点进与返回、系统返回键、拉宽拉窄保留会话、电话两选一、底部分区按钮和未读数、有无菜单栏、措辞）；`test/android_screen_test.dart` 多一条横向工具条；`test/screens_test.dart` 的 `responsive` 组按 393×852、820×1000、1100×720 渲染短信、会话、电话、远程桌面、设置、配对，浅色深色各一套，另加 393×852 的 Android 措辞一套（共 48 张）。
+
 ### 已知问题
 
 - Theme.qml 声称文字色在四种底色上都达到 4.5:1，浅色的 `attention` 在 `fill2` 上只有 4.46:1（`test/rungic_theme_test.dart` 单独列出）。Link 没有把 attention 文字放在 fill2 上。
 
+
+## 实现：Android 客户端（2026-12-22）
+
+同一个 Flutter 应用（`apps/rungic_link_desktop`），多一个 `android/` 原生层（Kotlin，包名 `com.rungic.link`，minSdk 29）。协议层、页面和 macOS 共用；原生层实现和 macOS 一样的通道：`rungic_link/native`（MethodChannel）、`rungic_link/microphone`（EventChannel）、`rungic_link/android`，方法名和参数照 `RungicLinkNative.swift`。只在 Android 上多一个 `audioSpeaker`（通话走扬声器还是听筒，电话页的“扬声器”开关）。
+
+- **引擎与常驻**：FlutterEngine 放在 `LinkApplication` 里，Activity 只是它的窗口，关掉界面 Dart 和到手机的 TLS 连接照常。配对后 `LinkService` 是前台服务，常驻通知就是 Mac 菜单栏图标（标题是电量，正文是手机名、走的哪条路、网络）。为什么要前台服务：不然 Activity 退到后台后进程随时被杀，`call.state`、`sms.received` 收不到，来电和新短信也就没有通知。类型 `connectedDevice`（和另一台设备保持连接）；通话声音转到这台设备时加 `microphone`，否则退到后台麦克风会被系统静音。`START_NOT_STICKY`，与 RemoteSurface 的 SessionService 相同。
+- **钥匙**：`keychain` 的值用 Android Keystore 里的 AES-256-GCM 密钥加密（值的名字作附加数据），密文存在应用私有的 SharedPreferences；`allowBackup=false`，不备份、不迁移。
+- **通知**：渠道“短信”（高，带“回复”输入框，在通知里回复走 `notificationAction reply`）、“来电”（高，系统铃声，重复到接听、拒接或撤回）、“连接状态”（低，常驻）、“其他”。来电在允许全屏通知时用 `Notification.CallStyle`（系统的接听 / 拒接按钮）加全屏 Intent，锁屏时亮屏并显示电话页，通话结束后不再显示在锁屏上；不允许全屏时是带“接听 / 挂断”的普通高优先级通知。为什么用 CallStyle：模拟器（API 36）上普通通知形式的来电在通知栏里已有短信时被系统归进同一个自动分组并标成静音，不响铃（`dumpsys notification` 里 `flags=…|SILENT`，`originalFlags` 没有）；CallStyle 不被这样分组。通知的 Intent 带 `rungiclink://notification/…` 只为让 PendingIntent 各不相同，`flutter_deeplinking_enabled=false`，否则点通知时 Flutter 把它当路由推入、抛异常。
+- **通话声音**：`AudioRecord`（`VOICE_COMMUNICATION`）加系统的 `AcousticEchoCanceler`、`NoiseSuppressor`、`AutomaticGainControl`（有就挂上），`AudioTrack`（`USAGE_VOICE_COMMUNICATION`），通话期间 `MODE_IN_COMMUNICATION`；上行 24 kHz 单声道 s16le，每 20 ms 一块 960 字节（`Chunker`，JVM 测试）。“回声消除”开关在 Android 上就是这三个效果器开不开（`enabled`）。扬声器用 `setCommunicationDevice`。
+- **权限**（都在用到时才问）：`INTERNET`；`CHANGE_WIFI_MULTICAST_STATE`（局域网 NSD 发现，也是 Android 14 对 connectedDevice 前台服务要求的前提权限之一）；`RECORD_AUDIO`（第一次开始通话声音时问，拒绝时通话照常、上行是静音）；`MODIFY_AUDIO_SETTINGS`（通话模式、扬声器）；`POST_NOTIFICATIONS`（手机第一次上线时问）；`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_CONNECTED_DEVICE`、`FOREGROUND_SERVICE_MICROPHONE`（上面的前台服务）；`USE_FULL_SCREEN_INTENT`（来电全屏）。不要电话、短信、通讯录权限：短信和电话都在 Rungic 手机上，这台设备只显示。
+- **远程桌面**：沿用 RemoteSurface 的 Android 做法，不另起构建。原生库用 RemoteSurface（`pubspec.yaml` 固定的提交 ef31d89）的 `native/build-android.sh` 按 ABI 编（FreeRDP 3.31.0、OpenSSL 3.5.0、OpenH264 2.6.0、Opus 1.5.2，NDK，API 29），`tool/build-android.sh` 从 `RUNGIC_RDP_NATIVE` 把每个 ABI 的 `librdpbridge.so` 等复制进 `jniLibs/` 并检查不为空；`RdpTexturePlugin.kt`、`VideoTextures.kt` 是 RemoteSurface 同名文件的原样副本（JNI 绑定在 `dev.kevinzhow.rdp_client` 包名上，所以包名不改）。画面是 Flutter 下面的 SurfaceView，`remote_surface_kit` 在画面处清出一个洞；所以 Activity 透明，远程桌面页自己画底色，打开时 `RungicFrame` 不画窗口底色（`LinkCapabilities.videoBelow`，否则洞里是白的）。
+- **Android 上没有的**：菜单栏和小窗（应用直接打开短信页，状态在常驻通知里）、往窗口里拖文件、⌘ 键先给 Android 画面、Mac 主窗口的两种模式。都由 `LinkCapabilities` 决定，页面不读平台。
+- **构建**：`RUNGIC_RDP_NATIVE=<RemoteSurface>/android/app/src/main/jniLibs tool/build-android.sh [arm64] [x64]`；release 包用 debug 密钥签名（只供测试）。
+
+### 在模拟器上看过的（2026-12-22，K8，API 36 x86_64，本地替身网关）
+
+替身是 `test/fixtures/demo_gateway.py`：真的网关代码加一部假手机（短信、两张卡、来电、通话声音下行 440 Hz 并统计上行字节），控制口可发 `sms`、`ring`、`end`、`status`；远程桌面接到本机的 Weston 14 RDP。看过：启动、窄屏布局、按地址配对（两端 6 位数字一致）、短信列表 / 会话 / 返回、发短信、通知里回复、复制验证码（系统剪贴板预览是那串数字）、打开会话后未读数减少、新短信通知、拨号、去电和来电的通话声音双向有字节（24 kHz × 2 字节 = 每秒约 48 KB）、麦克风权限在用时才问、扬声器切换、来电通知接听 / 拒接、息屏时来电亮屏显示电话页、远程桌面的引擎加载、经 `rl-rdp/1` 连上并建出视频 Surface。
+
+没有验证（要真手机或别的服务端）：远程桌面的画面（Weston 的 RDP 后端在初始交换后不再发数据，客户端 `gfx=0`；推测它不发客户端要的 GFX/H.264）；Android 屏（要手机上的 scrcpy）；回声消除和降噪的实际效果（模拟器麦克风全是零，开关自动关掉）；局域网 NSD 发现（替身不广播）；有锁屏密码时的来电界面；真实手机网关和 arm64 包。

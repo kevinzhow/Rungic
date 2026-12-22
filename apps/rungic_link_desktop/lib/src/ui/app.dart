@@ -64,14 +64,24 @@ class RungicFrame extends StatelessWidget {
 
   final Widget child;
 
+  /// How many pages show a remote desktop whose picture lies below Flutter's
+  /// (LinkCapabilities.videoBelow). While any does, the frame paints no ground: the page clears a
+  /// hole in its own layer, and a ground under that layer would fill the hole again. Such a page
+  /// and the shell paint their own ground instead.
+  static final seeThrough = ValueNotifier<int>(0);
+
   @override
   Widget build(BuildContext context) {
     final dark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
     final tokens = dark ? RungicTokens.darkTokens : RungicTokens.lightTokens;
     return RungicTheme(
       tokens: tokens,
-      child: ColoredBox(
-        color: tokens.colors.background,
+      child: ValueListenableBuilder<int>(
+        valueListenable: seeThrough,
+        builder: (context, holes, child) => ColoredBox(
+          color: holes > 0 ? tokens.colors.background.withValues(alpha: 0) : tokens.colors.background,
+          child: child,
+        ),
         child: DefaultTextStyle(
           style: tokens.text(RungicTokens.body),
           child: Material(type: MaterialType.transparency, child: child),

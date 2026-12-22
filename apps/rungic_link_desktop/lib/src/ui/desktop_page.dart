@@ -72,11 +72,19 @@ class _DesktopPageState extends State<DesktopPage> {
   @override
   void initState() {
     super.initState();
+    _seeThrough(1);
     _events = widget.services.link.events.listen(_event);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _open();
       unawaited(_listScreens());
     });
+  }
+
+  /// Counts this page in RungicFrame.seeThrough when its picture lies below Flutter's; after the
+  /// frame, since the frame is an ancestor being built (or the tree is locked, in dispose).
+  void _seeThrough(int by) {
+    if (!widget.services.capabilities.videoBelow) return;
+    scheduleMicrotask(() => RungicFrame.seeThrough.value += by);
   }
 
   Future<void> _listScreens() async {
@@ -109,6 +117,7 @@ class _DesktopPageState extends State<DesktopPage> {
 
   @override
   void dispose() {
+    _seeThrough(-1);
     unawaited(_events?.cancel());
     _close();
     _lockFocus.dispose();
@@ -395,6 +404,7 @@ class _DesktopPageState extends State<DesktopPage> {
           TransferBar(
             transfers: transfers,
             onReveal: can.revealFiles ? (file) => unawaited(native.revealFile(file.path)) : null,
+            revealLabel: can.reveal,
           ),
       ],
     );
@@ -409,8 +419,19 @@ class _DesktopPageState extends State<DesktopPage> {
     ),
   );
 
+  /// A route of its own, outside LinkShell: the page paints its ground (the picture's hole is
+  /// cleared in it, RungicFrame.seeThrough), keeps off the system's bars and stays above the soft
+  /// keyboard (zero on a Mac).
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) => ColoredBox(
+    color: RungicTheme.of(context).colors.background,
+    child: Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(child: _page()),
+    ),
+  );
+
+  Widget _page() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       RPageHeader(

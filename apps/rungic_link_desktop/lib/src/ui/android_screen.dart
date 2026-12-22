@@ -425,7 +425,9 @@ class _FilesPanelState extends State<FilesPanel> {
 
 /// Files on their way, one row each: name, bytes so far, then where they went or why not.
 class TransferBar extends StatelessWidget {
-  const TransferBar({required this.transfers, required this.onReveal, super.key});
+  const TransferBar({required this.transfers, required this.onReveal, this.revealLabel = '在 Finder 中显示', super.key});
+
+  final String revealLabel;
 
   final Transfers transfers;
   /// 在 Finder 中显示; null where files cannot be shown (LinkCapabilities.revealFiles).
@@ -493,7 +495,7 @@ class TransferBar extends StatelessWidget {
                   ),
                   if ((item.saved, onReveal) case (final File saved, final reveal?)) ...[
                     const SizedBox(width: RungicTokens.spaceS),
-                    RPillButton(label: '在 Finder 中显示', compact: true, onPressed: () => reveal(saved)),
+                    RPillButton(label: revealLabel, compact: true, onPressed: () => reveal(saved)),
                   ],
                 ],
               ),

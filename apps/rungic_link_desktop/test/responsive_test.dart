@@ -4,11 +4,14 @@
 // compact list → conversation → back, that resizing keeps what is open, and that what only a
 // native half has (the menu-bar panel) is decided by LinkCapabilities.
 
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rungic_link_desktop/src/platform/capabilities.dart';
 import 'package:rungic_link_desktop/src/protocol/phone_link.dart';
 import 'package:rungic_link_desktop/src/ui/app.dart';
+import 'package:rungic_link_desktop/src/ui/desktop_page.dart';
 import 'package:rungic_link_desktop/src/ui/rungic/rungic.dart';
 import 'package:rungic_link_desktop/src/ui/shell.dart';
 
@@ -208,6 +211,33 @@ void main() {
     for (final (capabilities, here) in [(LinkCapabilities.android, '这台设备'), (LinkCapabilities.macos, '这台电脑')]) {
       await _show(tester, _compact, section: Section.settings, capabilities: capabilities);
       expect(find.text('允许$here使用'), findsOneWidget);
+      await _close(tester);
+    }
+  });
+
+  // covers: desktop.rungic-link-android-client/E4
+  testWidgets('a remote desktop whose picture lies below Flutter clears the window ground while it shows', (tester) async {
+    Color ground() => tester.widget<ColoredBox>(
+          find.descendant(of: find.byType(RungicFrame), matching: find.byType(ColoredBox)).first).color;
+    for (final (capabilities, through) in [(LinkCapabilities.android, true), (LinkCapabilities.macos, false)]) {
+      final services = await _show(tester, _compact, section: Section.desktop, capabilities: capabilities);
+      final opaque = ground();
+      expect(opaque.a, 1.0);
+      unawaited(Navigator.of(tester.element(find.byType(LinkShell))).push(
+        PageRouteBuilder<void>(pageBuilder: (_, _, _) => DesktopPage(services: services)),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(ground().a, through ? 0.0 : 1.0, reason: capabilities.platform);
+      // The page paints its own ground, under its header and around the picture.
+      final page = find.descendant(of: find.byType(DesktopPage), matching: find.byType(ColoredBox)).first;
+      expect(tester.widget<ColoredBox>(page).color, opaque);
+      Navigator.of(tester.element(find.byType(DesktopPage))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      expect(RungicFrame.seeThrough.value, 0);
+      expect(ground(), opaque, reason: capabilities.platform);
       await _close(tester);
     }
   });
