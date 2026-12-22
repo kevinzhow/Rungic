@@ -70,13 +70,7 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
             try self.audio.start(microphone: microphone, voiceProcessing: voiceProcessing) { [weak self] chunk in
               self?.microphoneSink?(FlutterStandardTypedData(bytes: chunk))
             }
-            var started: [String: Any] = ["microphone": microphone, "voiceProcessing": voiceProcessing]
-            if let reason { started["reason"] = reason }
-            if let format = self.audio.captureFormat {
-              started["format"] = "\(Int(format.sampleRate)) Hz, \(format.channelCount) ch"
-            }
-            if let device = self.audio.captureDevice { started["device"] = AudioInputs.name(device) ?? "\(device)" }
-            result(started)
+            result(self.captureInfo(microphone: microphone, reason: reason))
           } catch {
             result(FlutterError(code: "audio", message: error.localizedDescription, details: nil))
           }
@@ -86,6 +80,13 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
         begin(false, "noDevice")
       } else {
         AVCaptureDevice.requestAccess(for: .audio) { granted in begin(granted, granted ? nil : "denied") }
+      }
+    case "audioDropVoiceProcessing":
+      do {
+        try audio.dropVoiceProcessing()
+        result(captureInfo(microphone: true, reason: nil))
+      } catch {
+        result(FlutterError(code: "audio", message: error.localizedDescription, details: nil))
       }
     case "micInfo":
       let authorization = switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -117,6 +118,15 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  /// What a call's capture reads, for 麦克风测试 and the call's hint.
+  private func captureInfo(microphone: Bool, reason: String?) -> [String: Any] {
+    var info: [String: Any] = ["microphone": microphone, "voiceProcessing": audio.voiceProcessing]
+    if let reason { info["reason"] = reason }
+    if let format = audio.captureFormat { info["format"] = "\(Int(format.sampleRate)) Hz, \(format.channelCount) ch" }
+    if let device = audio.captureDevice { info["device"] = AudioInputs.name(device) ?? "\(device)" }
+    return info
   }
 
   // MARK: menu bar

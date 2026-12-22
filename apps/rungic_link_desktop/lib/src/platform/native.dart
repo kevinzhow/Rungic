@@ -5,6 +5,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../app/audio_debug.dart';
@@ -70,8 +71,7 @@ class NativeBridge {
   late final NativeCallAudio callAudio = NativeCallAudio();
 
   /// 麦克风测试: the microphone permission, AVCaptureDevice's default and CoreAudio's inputs.
-  Future<MicrophoneInfo> microphoneInfo() async =>
-      MicrophoneInfo.fromMap(await _channel.invokeMapMethod<Object?, Object?>('micInfo') ?? const {});
+  Future<MicrophoneInfo> microphoneInfo() => NativeCallAudio.microphoneInfo();
 
   /// Asks for the microphone (the system asks only while it is `notDetermined`); true if allowed.
   Future<bool> requestMicrophone() async => await _channel.invokeMethod<bool>('micRequestAccess') ?? false;
@@ -92,7 +92,8 @@ class _Keychain implements SecretStore {
 
 /// AVAudioEngine with voice processing (macos/Runner/CallAudioEngine.swift). Every uplink chunk
 /// passes through [debug] (the test phrase, the level meter), for a call and 麦克风测试 alike.
-class NativeCallAudio implements CallAudioDevice {
+/// Notifies when [started] changes (a capture started, or voice processing was dropped).
+class NativeCallAudio extends ChangeNotifier implements CallAudioDevice {
   static const _channel = NativeBridge._channel;
   StreamSubscription<Object?>? _microphone;
   StreamController<Uint8List>? _chunks;
@@ -102,22 +103,29 @@ class NativeCallAudio implements CallAudioDevice {
     return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   });
 
+  static Future<MicrophoneInfo> microphoneInfo() async =>
+      MicrophoneInfo.fromMap(await _channel.invokeMapMethod<Object?, Object?>('micInfo') ?? const {});
+
   @override
   bool microphone = true;
 
-  /// What the last start reported: `reason` (`noDevice`, `denied`) when there is no microphone,
-  /// the `device` and `format` the engine captures from, `voiceProcessing`.
+  /// What the current capture reported: `reason` (`noDevice`, `denied`) when there is no
+  /// microphone; the `device` and `format` the engine captures from; whether `voiceProcessing` is
+  /// on, whether that was chosen `auto`matically, and `fallback` once it was dropped because it
+  /// delivered only silence.
   Map<String, Object?> started = const {};
 
   @override
   Stream<Uint8List> start() => capture();
 
-  /// [start], the call's own capture path; 麦克风测试 can turn [voiceProcessing] (Apple's echo
-  /// canceller) off to compare.
+  /// [start], the call's own capture path. [VoiceProcessing.auto] (a call) decides on the
+  /// system's default input ([voiceProcessingFor]) and, if voice processing then delivers only
+  /// zeros for 1.5 s, drops it for the rest of the capture, once. 麦克风测试 can force it on or off
+  /// to compare (no safety net then).
   ///
   /// One capture at a time (one engine, one event channel): a new one ends the previous one's
   /// stream first, so a call taking over from 麦克风测试 keeps its microphone.
-  Stream<Uint8List> capture({bool voiceProcessing = true}) {
+  Stream<Uint8List> capture({VoiceProcessing voiceProcessing = VoiceProcessing.auto}) {
     final chunks = StreamController<Uint8List>();
     chunks.onListen = () async {
       final previous = _chunks;
@@ -127,11 +135,24 @@ class NativeCallAudio implements CallAudioDevice {
       if (previous != null && !previous.isClosed) unawaited(previous.close());
       started = const {};
       try {
-        started = await _channel.invokeMapMethod<String, Object?>('audioStart', {'voiceProcessing': voiceProcessing}) ?? const {};
+        final auto = voiceProcessing == VoiceProcessing.auto;
+        final on = switch (voiceProcessing) {
+          VoiceProcessing.on => true,
+          VoiceProcessing.off => false,
+          VoiceProcessing.auto => await _autoVoiceProcessing(),
+        };
+        final reply = await _channel.invokeMapMethod<String, Object?>('audioStart', {'voiceProcessing': on});
+        started = {...?reply, 'auto': auto};
         microphone = started['microphone'] != false;
         debug.restart();
+        notifyListeners();
+        final watch = auto && started['voiceProcessing'] == true ? SilenceWatch() : null;
         _microphone = NativeBridge._microphone.receiveBroadcastStream().listen(
-          (chunk) => chunks.add(debug.process(chunk as Uint8List)),
+          (chunk) {
+            final raw = chunk as Uint8List;
+            if (watch != null && watch.add(raw)) unawaited(_dropVoiceProcessing(chunks));
+            chunks.add(debug.process(raw));
+          },
           onError: chunks.addError,
         );
       } on PlatformException catch (e) {
@@ -146,6 +167,27 @@ class NativeCallAudio implements CallAudioDevice {
       _microphone = null;
     };
     return chunks.stream;
+  }
+
+  Future<bool> _autoVoiceProcessing() async {
+    try {
+      return voiceProcessingFor((await microphoneInfo()).defaultInput);
+    } on PlatformException {
+      return true;
+    }
+  }
+
+  /// The engine restarts the microphone without voice processing; the chunks keep coming on the
+  /// same event channel.
+  Future<void> _dropVoiceProcessing(StreamController<Uint8List> chunks) async {
+    try {
+      final reply = await _channel.invokeMapMethod<String, Object?>('audioDropVoiceProcessing');
+      if (!identical(_chunks, chunks)) return;
+      started = {...started, ...?reply, 'voiceProcessing': false, 'fallback': true};
+      notifyListeners();
+    } on PlatformException catch (e) {
+      if (identical(_chunks, chunks)) chunks.addError(e);
+    }
   }
 
   @override

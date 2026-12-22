@@ -156,14 +156,24 @@ void main() {
     const microphone = EventChannel('rungic_link/microphone');
     late List<String> calls;
     late MockStreamHandlerEventSink? sink;
+    late String transport;                              // of the default input micInfo reports
 
     setUp(() {
       calls = [];
       sink = null;
+      transport = 'builtIn';
       final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(native, (call) async {
-        calls.add('${call.method} ${call.arguments ?? ''}');
-        return call.method == 'audioStart' ? {'microphone': true, 'voiceProcessing': (call.arguments as Map)['voiceProcessing']} : null;
+        calls.add('${call.method} ${call.arguments ?? ''}'.trim());
+        return switch (call.method) {
+          'micInfo' => {
+            'authorization': 'authorized',
+            'defaultInput': {'name': 'input', 'sampleRate': 48000.0, 'channels': 2, 'transport': transport},
+          },
+          'audioStart' => {'microphone': true, 'voiceProcessing': (call.arguments as Map)['voiceProcessing'], 'device': 'Mac mini Speakers'},
+          'audioDropVoiceProcessing' => {'microphone': true, 'voiceProcessing': false, 'device': 'CADefaultDeviceAggregate'},
+          _ => null,
+        };
       });
       messenger.setMockStreamHandler(microphone, MockStreamHandler.inline(
         onListen: (_, events) {
@@ -178,7 +188,7 @@ void main() {
     test('麦克风测试 asks for the capture without voice processing and meters what it hands on', () async {
       final audio = NativeCallAudio();
       final got = <Uint8List>[];
-      final subscription = audio.capture(voiceProcessing: false).listen(got.add);
+      final subscription = audio.capture(voiceProcessing: VoiceProcessing.off).listen(got.add);
       await pumpEventQueue();
       expect(calls, ['audioStart {voiceProcessing: false}', 'listen']);
       expect(audio.started['voiceProcessing'], isFalse);
@@ -188,20 +198,20 @@ void main() {
       expect(audio.debug.meter.zeroChunks, 1);
       await subscription.cancel();
       await audio.stop();
-      expect(calls.sublist(2), ['cancel', 'audioStop ']);
+      expect(calls.sublist(2), ['cancel', 'audioStop']);
     });
 
     // covers: desktop.rungic-link-mac/E6
     test('a call taking over from 麦克风测试 ends the test stream and keeps its own microphone', () async {
       final audio = NativeCallAudio();
       var testDone = false;
-      final test = audio.capture(voiceProcessing: false).listen((_) {}, onDone: () => testDone = true);
+      final test = audio.capture(voiceProcessing: VoiceProcessing.off).listen((_) {}, onDone: () => testDone = true);
       await pumpEventQueue();
       final got = <Uint8List>[];
       audio.start().listen(got.add);
       await pumpEventQueue();
       expect(testDone, isTrue);
-      expect(calls, ['audioStart {voiceProcessing: false}', 'listen', 'cancel', 'audioStart {voiceProcessing: true}', 'listen']);
+      expect(calls, ['audioStart {voiceProcessing: false}', 'listen', 'cancel', 'micInfo', 'audioStart {voiceProcessing: true}', 'listen']);
       await test.cancel();                               // the test page letting go afterwards
       await pumpEventQueue();
       expect(calls.last, 'listen');
@@ -209,5 +219,90 @@ void main() {
       await pumpEventQueue();
       expect(got, hasLength(1));
     });
+
+    // covers: desktop.rungic-link-mac/E5
+    test('a call on a virtual input captures without voice processing and has no safety net to trip', () async {
+      transport = 'virtual';
+      final audio = NativeCallAudio();
+      audio.start().listen((_) {});
+      await pumpEventQueue();
+      expect(calls, ['micInfo', 'audioStart {voiceProcessing: false}', 'listen']);
+      expect(audio.started['auto'], isTrue);
+      for (var i = 0; i < 100; i++) {
+        sink!.success(constant(0));
+      }
+      await pumpEventQueue();
+      expect(calls, isNot(contains('audioDropVoiceProcessing')));
+    });
+
+    // covers: desktop.rungic-link-mac/E5
+    test('voice processing that gives only zeros for 1.5 s is dropped once, and the call is told', () async {
+      final audio = NativeCallAudio();
+      var told = 0;
+      audio.addListener(() => told++);
+      final got = <Uint8List>[];
+      audio.start().listen(got.add);
+      await pumpEventQueue();
+      expect(calls, ['micInfo', 'audioStart {voiceProcessing: true}', 'listen']);
+      final before = told;
+      for (var i = 0; i < 74; i++) {
+        sink!.success(constant(0));
+      }
+      await pumpEventQueue();
+      expect(calls, isNot(contains('audioDropVoiceProcessing')));
+      sink!.success(constant(0));
+      await pumpEventQueue();
+      expect(calls.where((c) => c == 'audioDropVoiceProcessing'), hasLength(1));
+      expect(audio.started, containsPair('fallback', true));
+      expect(audio.started, containsPair('voiceProcessing', false));
+      expect(audio.started, containsPair('device', 'CADefaultDeviceAggregate'));
+      expect(told, greaterThan(before));
+      for (var i = 0; i < 200; i++) {
+        sink!.success(constant(0));                      // still silent: no flapping
+      }
+      await pumpEventQueue();
+      expect(calls.where((c) => c == 'audioDropVoiceProcessing'), hasLength(1));
+      expect(got, hasLength(275));                       // no chunk lost on the way
+    });
+
+    // covers: desktop.rungic-link-mac/E6
+    test('麦克风测试 forcing voice processing on keeps it on, to compare', () async {
+      transport = 'virtual';
+      final audio = NativeCallAudio();
+      audio.capture(voiceProcessing: VoiceProcessing.on).listen((_) {});
+      await pumpEventQueue();
+      expect(calls, ['audioStart {voiceProcessing: true}', 'listen']);
+      for (var i = 0; i < 100; i++) {
+        sink!.success(constant(0));
+      }
+      await pumpEventQueue();
+      expect(calls, isNot(contains('audioDropVoiceProcessing')));
+      expect(audio.started['auto'], isFalse);
+    });
+  });
+
+  // covers: desktop.rungic-link-mac/E5
+  test('voice processing is for inputs the speakers can reach, not virtual or aggregate ones', () {
+    AudioInput input(String transport) => AudioInput(name: 'x', sampleRate: 48000, channels: 2, transport: transport);
+    expect(voiceProcessingFor(input('virtual')), isFalse);
+    expect(voiceProcessingFor(input('aggregate')), isFalse);
+    for (final physical in ['builtIn', 'usb', 'bluetooth', 'continuity', 'display', 'thunderbolt', '']) {
+      expect(voiceProcessingFor(input(physical)), isTrue, reason: physical);
+    }
+    expect(voiceProcessingFor(null), isTrue);
+  });
+
+  // covers: desktop.rungic-link-mac/E5
+  test('the silence watch fires once, after 75 exactly-zero chunks in a row', () {
+    final watch = SilenceWatch();
+    final quiet = constant(1);                           // the quietest real sound is not zero
+    expect(allZero(constant(0)), isTrue);
+    expect(allZero(quiet), isFalse);
+    expect([for (var i = 0; i < 74; i++) watch.add(constant(0))].any((f) => f), isFalse);
+    expect(watch.add(quiet), isFalse);                   // the count starts over
+    expect([for (var i = 0; i < 74; i++) watch.add(constant(0))].any((f) => f), isFalse);
+    expect(watch.add(constant(0)), isTrue);
+    expect([for (var i = 0; i < 200; i++) watch.add(constant(0))].any((f) => f), isFalse);
+    expect(watch.fired, isTrue);
   });
 }

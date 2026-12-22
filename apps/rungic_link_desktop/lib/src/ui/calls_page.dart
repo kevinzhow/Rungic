@@ -55,7 +55,7 @@ class _CallsPageState extends State<CallsPage> {
       title: const Text('电话'),
     ),
     body: ListenableBuilder(
-      listenable: widget.services.calls,
+      listenable: Listenable.merge([widget.services.calls, widget.services.native.callAudio]),
       builder: (context, _) {
         final center = widget.services.calls;
         final live = center.live;
@@ -146,7 +146,11 @@ class _CallsPageState extends State<CallsPage> {
                     : widget.services.native.callAudio.debug.loop
                     ? '正在用测试语音代替麦克风（调试）'
                     : widget.services.native.callAudio.microphone
-                        ? '回声消除已打开'
+                        ? switch (widget.services.native.callAudio.started) {
+                            {'fallback': true} => '回声消除输出静音，已关闭',
+                            {'voiceProcessing': false} => '输入是虚拟或聚合设备，没开回声消除',
+                            _ => '回声消除已打开',
+                          }
                         : switch (widget.services.native.callAudio.started['reason']) {
                             'denied' => '没有麦克风权限：你听得到对方，对方听不到你（设置 › 麦克风测试）',
                             _ => '这台电脑没有可用的麦克风：你听得到对方，对方听不到你',

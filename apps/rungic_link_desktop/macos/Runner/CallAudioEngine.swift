@@ -23,11 +23,13 @@ final class CallAudioEngine {
   /// reads (with voice processing on, Apple's aggregate device), for 麦克风测试.
   private(set) var captureFormat: AVAudioFormat?
   private(set) var captureDevice: AudioDeviceID?
+  private var sink: ((Data) -> Void)?
 
   /// [sink] is called on the main queue with each uplink chunk. A call always has
   /// [voiceProcessing]; 麦克风测试 turns it off to compare.
   func start(microphone: Bool, voiceProcessing: Bool = true, _ sink: @escaping (Data) -> Void) throws {
     stop()
+    self.sink = sink
     let engine = AVAudioEngine()
     guard let toPlayback = AVAudioConverter(from: wire, to: playback) else {
       throw NSError(domain: "RungicLink", code: 1, userInfo: [NSLocalizedDescriptionKey: "unsupported audio format"])
@@ -80,6 +82,17 @@ final class CallAudioEngine {
 
   private var usesMicrophone = false
 
+  /// Whether the microphone is tapped with voice processing on.
+  var voiceProcessing: Bool { usesMicrophone && (engine?.inputNode.isVoiceProcessingEnabled ?? false) }
+
+  /// Voice processing delivered nothing but zeros (measured on a virtual input device): the same
+  /// capture again without it, to the same sink, for the rest of the call. Sound of the phone's
+  /// already queued for playback is dropped.
+  func dropVoiceProcessing() throws {
+    guard let sink, voiceProcessing else { return }
+    try start(microphone: true, voiceProcessing: false, sink)
+  }
+
   func play(_ pcm: Data) {
     guard let player, let toPlayback, pcm.count >= 2,
           let wireBuffer = AVAudioPCMBuffer(pcmFormat: wire, frameCapacity: AVAudioFrameCount(pcm.count / 2)) else { return }
@@ -102,6 +115,7 @@ final class CallAudioEngine {
     usesMicrophone = false
     captureFormat = nil
     captureDevice = nil
+    sink = nil
     self.engine = nil
     player = nil
     toPlayback = nil
@@ -199,7 +213,10 @@ enum AudioInputs {
     case kAudioDeviceTransportTypeUSB: return "usb"
     case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return "bluetooth"
     case kAudioDeviceTransportTypeVirtual: return "virtual"
-    case kAudioDeviceTransportTypeAggregate: return "aggregate"
+    case kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate: return "aggregate"
+    case kAudioDeviceTransportTypePCI: return "pci"
+    case kAudioDeviceTransportTypeFireWire: return "firewire"
+    case kAudioDeviceTransportTypeThunderbolt: return "thunderbolt"
     case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: return "display"
     case kAudioDeviceTransportTypeAirPlay: return "airplay"
     case kAudioDeviceTransportTypeContinuityCaptureWired, kAudioDeviceTransportTypeContinuityCaptureWireless: return "continuity"

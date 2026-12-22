@@ -31,7 +31,7 @@ class _MicTestPageState extends State<MicTestPage> {
   NativeCallAudio get _audio => widget.services.native.callAudio;
   MicrophoneInfo? _info;
   Object? _error;
-  bool _voiceProcessing = true;
+  VoiceProcessing _voiceProcessing = VoiceProcessing.auto;
   StreamSubscription<Uint8List>? _capture;
   _Recording _recording = _Recording.idle;
   BytesBuilder? _recorded;
@@ -100,10 +100,10 @@ class _MicTestPageState extends State<MicTestPage> {
     await _audio.stop();
   }
 
-  Future<void> _setVoiceProcessing(bool on) async {
+  Future<void> _setVoiceProcessing(VoiceProcessing mode) async {
     final restart = _capturing;
     if (restart) await _stop();
-    setState(() => _voiceProcessing = on);
+    setState(() => _voiceProcessing = mode);
     if (restart) _start();
   }
 
@@ -192,11 +192,23 @@ class _MicTestPageState extends State<MicTestPage> {
                 const CharcoalBanner(message: '通话的声音正在这台电脑上。先把声音转回手机，再测试。', tone: CharcoalTone.notice),
                 const CharcoalGap(CharcoalSpace.sm),
               ],
-              CharcoalSwitchField(
-                label: '语音处理（回声消除）',
-                hint: '通话里总是打开；关掉可以对比是不是它把声音吃掉了',
+              const CharcoalText('语音处理（回声消除）'),
+              const CharcoalGap(CharcoalSpace.xs),
+              CharcoalSegmentedControl<VoiceProcessing>(
+                semanticLabel: '语音处理（回声消除）',
+                segments: const [
+                  CharcoalSegment(value: VoiceProcessing.auto, child: Text('自动（同通话）')),
+                  CharcoalSegment(value: VoiceProcessing.on, child: Text('开')),
+                  CharcoalSegment(value: VoiceProcessing.off, child: Text('关')),
+                ],
                 value: _voiceProcessing,
                 onChanged: inCall ? null : _setVoiceProcessing,
+              ),
+              const CharcoalGap(CharcoalSpace.xs),
+              const CharcoalText(
+                '自动：虚拟或聚合输入不开（没有扬声器到它的回声），其余输入开；开了却只出静音 1.5 秒就关掉。强制开、关用来对比，不会自动关。',
+                role: CharcoalTextRole.caption,
+                tone: CharcoalTextTone.tertiary,
               ),
               const CharcoalGap(CharcoalSpace.sm),
               CharcoalWrap(
@@ -220,7 +232,7 @@ class _MicTestPageState extends State<MicTestPage> {
               ),
               if (_capturing)
                 ListenableBuilder(
-                  listenable: _audio.debug,
+                  listenable: _audio,
                   builder: (context, _) => _audio.started.isEmpty ? const SizedBox.shrink() : CharcoalPadding(
                     padding: const CharcoalInset.only(top: CharcoalSpace.md),
                     child: CharcoalInfoRows([
@@ -231,7 +243,7 @@ class _MicTestPageState extends State<MicTestPage> {
                   }),
                   ('采集设备', '${_audio.started['device'] ?? '—'}'),
                   ('采集格式', '${_audio.started['format'] ?? '—'}'),
-                  ('语音处理', _audio.started['voiceProcessing'] == false ? '关' : '开'),
+                  ('语音处理', voiceProcessingLabel(_audio.started)),
                     ], labelWidth: CharcoalInfoLabelWidth.wide),
                   ),
                 ),
@@ -246,6 +258,13 @@ class _MicTestPageState extends State<MicTestPage> {
       ),
     );
   }
+}
+
+/// How a capture's voice processing came out, from [NativeCallAudio.started].
+String voiceProcessingLabel(Map<String, Object?> started) {
+  final auto = started['auto'] == true ? '（自动）' : '';
+  if (started['fallback'] == true) return '回声消除输出静音，已关闭';
+  return started['voiceProcessing'] == true ? '开$auto' : '关$auto';
 }
 
 /// The level of what goes up (after the test phrase replaced the microphone, if it did), and

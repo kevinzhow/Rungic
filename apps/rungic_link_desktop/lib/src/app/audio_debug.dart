@@ -165,6 +165,42 @@ class UplinkDebug extends ChangeNotifier {
   }
 }
 
+/// Apple's voice processing (the echo canceller) on a capture: [auto] is what a call uses.
+enum VoiceProcessing { auto, on, off }
+
+/// Inputs no sound from this Mac's speakers can reach: a virtual device (e.g. a remote-desktop
+/// tool's 虚拟音频设备) or an aggregate of devices. Voice processing has no echo to cancel there,
+/// and on such a virtual input it was measured to deliver nothing but zeros (2026-12-22, the Mac
+/// mini's UU远程虚拟音频设备: 1689 of 1689 chunks all zero with it, real sound without).
+const _noAcousticPath = {'virtual', 'aggregate'};
+
+/// [VoiceProcessing.auto]: on for an input that can hear the speakers (built-in, USB, Bluetooth,
+/// Continuity, a display's microphone, or one the system does not describe), off for a virtual or
+/// aggregate one. [input] is the system's default input, which the call's engine reads.
+bool voiceProcessingFor(AudioInput? input) => input == null || !_noAcousticPath.contains(input.transport);
+
+/// Whether [chunk] (s16le) is exactly zero throughout.
+bool allZero(Uint8List chunk) => chunk.every((byte) => byte == 0);
+
+/// The safety net under voice processing: [add] the microphone's own chunks (before the test
+/// phrase replaces any); true once, when [limit] chunks in a row (1.5 s) were exactly zero.
+/// Real microphones, even quiet ones, are never exactly zero for that long.
+class SilenceWatch {
+  SilenceWatch({this.limit = 75});
+
+  final int limit;
+  int _zeros = 0;
+  bool fired = false;
+
+  bool add(Uint8List chunk) {
+    if (fired) return false;
+    _zeros = allZero(chunk) ? _zeros + 1 : 0;
+    if (_zeros < limit) return false;
+    fired = true;
+    return true;
+  }
+}
+
 /// One audio input as CoreAudio lists it.
 class AudioInput {
   const AudioInput({required this.name, required this.sampleRate, required this.channels, this.transport = ''});
