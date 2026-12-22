@@ -64,6 +64,10 @@ class _DesktopPageState extends State<DesktopPage> {
   Transfers? _transfers;
   StreamSubscription<List<String>>? _drops;
   bool _filesOpen = false;
+  final _input = GlobalKey<AndroidInputState>();
+
+  /// Touch-first: the keyboard for Android's picture is open (the toolbar's 键盘).
+  bool _keyboardOpen = false;
 
   @override
   void initState() {
@@ -234,8 +238,10 @@ class _DesktopPageState extends State<DesktopPage> {
     _transfers ??= Transfers(device, downloads: _downloads, onChange: () {
       if (mounted) setState(() {});
     });
-    _drops = native.droppedFiles.listen((paths) => _transfers!.drop(paths));
-    unawaited(native.setDropTarget(true));
+    if (widget.services.capabilities.fileDrop) {
+      _drops = native.droppedFiles.listen((paths) => _transfers!.drop(paths));
+      unawaited(native.setDropTarget(true));
+    }
   }
 
   void _stopAndroid() {
@@ -247,8 +253,10 @@ class _DesktopPageState extends State<DesktopPage> {
     unawaited(_drops?.cancel());
     _drops = null;
     final native = widget.services.native;
-    unawaited(native.setDropTarget(false));
-    unawaited(native.setKeyCapture(false));
+    final can = widget.services.capabilities;
+    if (can.fileDrop) unawaited(native.setDropTarget(false));
+    if (can.keyCapture) unawaited(native.setKeyCapture(false));
+    _keyboardOpen = false;
   }
 
   static Future<Directory> _downloads() async =>
@@ -306,60 +314,88 @@ class _DesktopPageState extends State<DesktopPage> {
     _bridge = null;
   }
 
+  /// Android's screen with the toolbar beside it (at the bottom in a compact window, touch-sized),
+  /// the files panel beside the picture (over it when compact) and the transfers under it.
   Widget _androidLive() {
     final native = widget.services.native;
+    final can = widget.services.capabilities;
     final transfers = _transfers;
+    final compact = RungicWidth.of(context) == RungicWidth.compact;
+    final picture = Stack(
+      fit: StackFit.expand,
+      children: [
+        AndroidInput(
+          key: _input,
+          keyboard: _keyboard!,
+          onText: _typeText,
+          autofocus: !can.touchFirst,
+          focusOnTap: !can.touchFirst,
+          onFocusChange: (focused) {
+            if (can.keyCapture) unawaited(native.setKeyCapture(focused));
+            if (mounted && focused != _keyboardOpen) setState(() => _keyboardOpen = focused);
+          },
+          child: SessionView(
+            key: ValueKey(_screen),
+            controller: _controller!,
+            pointerMode: PointerMode.touch,
+            autofocus: false,
+            canRequestFocus: false,
+          ),
+        ),
+        if (can.fileDrop)
+          ValueListenableBuilder<bool>(
+            valueListenable: native.dragging,
+            builder: (context, dragging, _) => dragging ? const DropHint() : const SizedBox.shrink(),
+          ),
+      ],
+    );
+    final toolbar = AndroidToolbar(
+      device: _device!,
+      onRotate: () => _command(AndroidCommand.rotate),
+      onFiles: () => setState(() => _filesOpen = !_filesOpen),
+      filesOpen: _filesOpen,
+      axis: compact ? Axis.horizontal : Axis.vertical,
+      shortcuts: can.keyCapture,
+      onKeyboard: can.touchFirst ? () => _input.currentState?.toggleKeyboard() : null,
+      keyboardOpen: _keyboardOpen,
+    );
+    final files = _filesOpen && transfers != null
+        ? FilesPanel(
+            device: _device!,
+            transfers: transfers,
+            saveLabel: can.saveTo,
+            onClose: () => setState(() => _filesOpen = false),
+          )
+        : null;
+    final c = RungicTheme.of(context).colors;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_androidState == 'locked') _lockedNotice(),
         Expanded(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                child: Stack(
+          child: compact
+              ? Stack(
                   fit: StackFit.expand,
                   children: [
-                    AndroidInput(
-                      keyboard: _keyboard!,
-                      onText: _typeText,
-                      onFocusChange: (focused) => unawaited(native.setKeyCapture(focused)),
-                      child: SessionView(
-                        key: ValueKey(_screen),
-                        controller: _controller!,
-                        pointerMode: PointerMode.touch,
-                        autofocus: false,
-                        canRequestFocus: false,
-                      ),
-                    ),
-                    ValueListenableBuilder<bool>(
-                      valueListenable: native.dragging,
-                      builder: (context, dragging, _) => dragging ? const DropHint() : const SizedBox.shrink(),
-                    ),
+                    picture,
+                    if (files != null) ColoredBox(color: c.background, child: files),
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: picture),
+                    toolbar,
+                    if (files != null) SizedBox(width: RungicTokens.drawerWidth, child: files),
                   ],
                 ),
-              ),
-              AndroidToolbar(
-                device: _device!,
-                onRotate: () => _command(AndroidCommand.rotate),
-                onFiles: () => setState(() => _filesOpen = !_filesOpen),
-                filesOpen: _filesOpen,
-              ),
-              if (_filesOpen && transfers != null)
-                SizedBox(
-                  width: RungicTokens.drawerWidth,
-                  child: FilesPanel(
-                    device: _device!,
-                    transfers: transfers,
-                    onClose: () => setState(() => _filesOpen = false),
-                  ),
-                ),
-            ],
-          ),
         ),
+        if (compact) toolbar,
         if (transfers != null && transfers.items.isNotEmpty)
-          TransferBar(transfers: transfers, onReveal: (file) => unawaited(native.revealFile(file.path))),
+          TransferBar(
+            transfers: transfers,
+            onReveal: can.revealFiles ? (file) => unawaited(native.revealFile(file.path)) : null,
+          ),
       ],
     );
   }
@@ -511,7 +547,9 @@ class _DesktopEntryPageState extends State<DesktopEntryPage> {
                 RListRow(
                   title: _screenName(id),
                   subtitle: switch ((id, state)) {
-                    ('desktop', _) => 'Rungic 的 Linux 桌面，用这台电脑的鼠标和键盘操作',
+                    ('desktop', _) => widget.services.capabilities.touchFirst
+                        ? 'Rungic 的 Linux 桌面，用手指操作'
+                        : 'Rungic 的 Linux 桌面，用这台电脑的鼠标和键盘操作',
                     ('android', 'asleep') => '已休眠，打开后可以唤醒',
                     ('android', 'locked') => '已锁定，打开后可以在键盘上输入密码',
                     ('android', _) => '手机上的 Android 画面，带返回、主屏幕等按键',

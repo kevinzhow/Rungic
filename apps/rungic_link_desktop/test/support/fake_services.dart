@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rungic_link_desktop/src/app/call_center.dart';
 import 'package:rungic_link_desktop/src/app/recent_calls.dart';
 import 'package:rungic_link_desktop/src/app/sms_center.dart';
+import 'package:rungic_link_desktop/src/platform/capabilities.dart';
 import 'package:rungic_link_desktop/src/platform/discovery.dart';
 import 'package:rungic_link_desktop/src/platform/native.dart';
 import 'package:rungic_link_desktop/src/protocol/connection.dart';
@@ -143,6 +144,7 @@ Services fakeServices({
   List<String>? grants,
   RecentCalls? recents,
   String phoneName = 'G100',
+  LinkCapabilities capabilities = LinkCapabilities.macos,
 }) {
   muteNativeChannels();
   final identity = testIdentity();
@@ -156,5 +158,6 @@ Services fakeServices({
     discovery: LanDiscovery(),
     sms: SmsCenter(link, native),
     calls: CallCenter(link, native, recents: recent),
+    capabilities: capabilities,
   );
 }

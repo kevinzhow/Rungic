@@ -62,6 +62,18 @@ class NativeBridge {
   Future<void> setStatus({required String title, required String tooltip, required bool online}) =>
       _channel.invokeMethod('status', {'title': title, 'tooltip': tooltip, 'online': online});
 
+  /// The name people know this device by, as the platform keeps it (Android's device name); null
+  /// where the native half has none to give (macOS: the host name is used).
+  Future<String?> deviceName() async {
+    try {
+      return await _channel.invokeMethod<String>('deviceName');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   Future<void> showWindow() => _channel.invokeMethod('showWindow');
 
   Future<void> hideWindow() => _channel.invokeMethod('hideWindow');

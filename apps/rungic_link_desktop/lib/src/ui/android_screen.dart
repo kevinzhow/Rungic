@@ -24,6 +24,7 @@ class AndroidInput extends StatefulWidget {
     required this.child,
     this.onFocusChange,
     this.autofocus = true,
+    this.focusOnTap = true,
     super.key,
   });
 
@@ -31,6 +32,10 @@ class AndroidInput extends StatefulWidget {
   final ValueChanged<String> onText;
   final ValueChanged<bool>? onFocusChange;
   final bool autofocus;
+
+  /// A press on the picture takes the keyboard (a Mac). Off where the keyboard is on the screen
+  /// (LinkCapabilities.touchFirst): a tap is the phone's, and the toolbar's 键盘 opens it.
+  final bool focusOnTap;
   final Widget child;
 
   @override
@@ -41,6 +46,15 @@ class AndroidInputState extends State<AndroidInput> with TextInputClient {
   final focus = FocusNode(debugLabel: 'Android keyboard');
   TextInputConnection? _connection;
   TextEditingValue _value = TextEditingValue.empty;
+
+  /// The toolbar's 键盘: opens the keyboard for the picture, or closes it.
+  void toggleKeyboard() {
+    if (focus.hasFocus) {
+      focus.unfocus();
+    } else {
+      focus.requestFocus();
+    }
+  }
 
   /// The input method has marked text: every key is its own until it commits.
   bool get composing => _value.composing.isValid && !_value.composing.isCollapsed;
@@ -147,7 +161,7 @@ class AndroidInputState extends State<AndroidInput> with TextInputClient {
     onFocusChange: _focusChanged,
     child: Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (_) => focus.requestFocus(),
+      onPointerDown: widget.focusOnTap ? (_) => focus.requestFocus() : null,
       child: widget.child,
     ),
   );
@@ -213,47 +227,97 @@ class _HoldButtonState extends State<_HoldButton> {
   );
 }
 
-/// The emulator's side bar: power, volume, rotate, back, home, recents, menu, then files.
+/// The emulator's side bar: power, volume, rotate, back, home, recents, menu, then files. Across
+/// the bottom of a compact window instead ([axis] horizontal): the phone's own keys first, the
+/// rest scrolling, every button touch-sized. [onKeyboard] adds 键盘 where the keyboard is on the
+/// screen; [shortcuts] names the Mac's shortcut in each label where there are any.
 class AndroidToolbar extends StatelessWidget {
-  const AndroidToolbar({required this.device, required this.onRotate, required this.onFiles, required this.filesOpen, super.key});
+  const AndroidToolbar({
+    required this.device,
+    required this.onRotate,
+    required this.onFiles,
+    required this.filesOpen,
+    this.axis = Axis.vertical,
+    this.onKeyboard,
+    this.keyboardOpen = false,
+    this.shortcuts = true,
+    super.key,
+  });
 
   final AndroidDevice device;
   final VoidCallback onRotate;
   final VoidCallback onFiles;
   final bool filesOpen;
+  final Axis axis;
+  final VoidCallback? onKeyboard;
+  final bool keyboardOpen;
+  final bool shortcuts;
+
+  String _label(String name, Object shortcut) => shortcuts ? '$name（${shortcutLabels[shortcut]}）' : name;
 
   Widget _key(AndroidKey key, String icon) => _HoldButton(
     icon: icon,
-    label: '${key.label}（${shortcutLabels[key]}）',
+    label: _label(key.label, key),
     onDown: () => device.key(key, down: true),
     onUp: () => device.key(key, down: false),
   );
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs, vertical: RungicTokens.spaceS),
-    child: Column(
-      children: [
-        _key(AndroidKey.power, 'power'),
-        _key(AndroidKey.volumeUp, 'volume-up'),
-        _key(AndroidKey.volumeDown, 'volume-down'),
-        _HoldButton(icon: 'rotate', label: '旋转（${shortcutLabels[AndroidCommand.rotate]}）', onTap: onRotate),
-        const SizedBox(height: RungicTokens.spaceM),
-        _key(AndroidKey.back, 'back'),
-        _key(AndroidKey.home, 'home'),
-        _key(AndroidKey.recents, 'recents'),
-        _key(AndroidKey.menu, 'menu'),
-        const Spacer(),
-        _HoldButton(icon: 'folder', label: '手机上的文件', onTap: onFiles, selected: filesOpen),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final rotate = _HoldButton(icon: 'rotate', label: _label('旋转', AndroidCommand.rotate), onTap: onRotate);
+    final files = _HoldButton(icon: 'folder', label: '手机上的文件', onTap: onFiles, selected: filesOpen);
+    final keyboard = onKeyboard == null
+        ? null
+        : _HoldButton(icon: 'keyboard', label: keyboardOpen ? '收起键盘' : '键盘', onTap: onKeyboard, selected: keyboardOpen);
+    if (axis == Axis.horizontal) {
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: RungicTokens.spaceS, vertical: RungicTokens.spaceXs),
+        child: Row(
+          children: [
+            _key(AndroidKey.back, 'back'),
+            _key(AndroidKey.home, 'home'),
+            _key(AndroidKey.recents, 'recents'),
+            ?keyboard,
+            const SizedBox(width: RungicTokens.spaceM),
+            _key(AndroidKey.volumeDown, 'volume-down'),
+            _key(AndroidKey.volumeUp, 'volume-up'),
+            _key(AndroidKey.power, 'power'),
+            rotate,
+            _key(AndroidKey.menu, 'menu'),
+            files,
+          ],
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs, vertical: RungicTokens.spaceS),
+      child: Column(
+        children: [
+          _key(AndroidKey.power, 'power'),
+          _key(AndroidKey.volumeUp, 'volume-up'),
+          _key(AndroidKey.volumeDown, 'volume-down'),
+          rotate,
+          const SizedBox(height: RungicTokens.spaceM),
+          _key(AndroidKey.back, 'back'),
+          _key(AndroidKey.home, 'home'),
+          _key(AndroidKey.recents, 'recents'),
+          _key(AndroidKey.menu, 'menu'),
+          ?keyboard,
+          const Spacer(),
+          files,
+        ],
+      ),
+    );
+  }
 }
 
 /// Browses the phone's shared storage from `/sdcard` down; a file is saved to this computer's
-/// Downloads with 存到 Mac.
+/// Downloads with 存到 Mac ([saveLabel]).
 class FilesPanel extends StatefulWidget {
-  const FilesPanel({required this.device, required this.transfers, required this.onClose, super.key});
+  const FilesPanel({required this.device, required this.transfers, required this.onClose, this.saveLabel = '存到 Mac', super.key});
+
+  final String saveLabel;
 
   final AndroidDevice device;
   final Transfers transfers;
@@ -341,7 +405,7 @@ class _FilesPanelState extends State<FilesPanel> {
                             ? null
                             : (_) => RIconButton(
                                 icon: 'download',
-                                label: '存到 Mac：${entry.name}',
+                                label: '${widget.saveLabel}：${entry.name}',
                                 small: true,
                                 onPressed: () => widget.transfers.pull(_join(entry.name)),
                               ),
@@ -364,7 +428,8 @@ class TransferBar extends StatelessWidget {
   const TransferBar({required this.transfers, required this.onReveal, super.key});
 
   final Transfers transfers;
-  final ValueChanged<File> onReveal;
+  /// 在 Finder 中显示; null where files cannot be shown (LinkCapabilities.revealFiles).
+  final ValueChanged<File>? onReveal;
 
   @override
   Widget build(BuildContext context) {
@@ -426,9 +491,9 @@ class TransferBar extends StatelessWidget {
                       ),
                     },
                   ),
-                  if (item.saved case final File saved) ...[
+                  if ((item.saved, onReveal) case (final File saved, final reveal?)) ...[
                     const SizedBox(width: RungicTokens.spaceS),
-                    RPillButton(label: '在 Finder 中显示', compact: true, onPressed: () => onReveal(saved)),
+                    RPillButton(label: '在 Finder 中显示', compact: true, onPressed: () => reveal(saved)),
                   ],
                 ],
               ),

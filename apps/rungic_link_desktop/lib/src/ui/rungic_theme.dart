@@ -245,6 +245,34 @@ class RungicTokens {
   /// drawerWidth.
   static const sidebarWidth = 260.0;
 
+  // ---- Link: the window's width classes (logical px; RungicWidth) ----
+  /// Below this the window is compact: a phone held upright, or the Mac's window made narrow. One
+  /// pane at a time (a list, then its detail over it), the sections in a bar at the bottom.
+  static const compactBelow = 600.0;
+
+  /// From this the window is expanded: the Mac's main window as it opens (sidebar, list, detail).
+  /// In between it is medium (a tablet, a narrower window): list and detail side by side, the
+  /// sections in a rail.
+  static const expandedFrom = 960.0;
+
+  /// Link: a form's column (pairing) in a window wider than a phone: centred, no wider than this.
+  static const formWidth = 440.0;
+
+  /// Link: the medium window's section rail (an icon over its name).
+  static const railWidth = 80.0;
+
+  /// Link: the compact window's section bar (an icon over its name), above the system's gesture area.
+  static const tabBar = 56.0;
+
+  /// Link: a list beside its detail in a medium window takes this share of the page, between
+  /// [listMin] and [drawerWidth].
+  static const listShare = 0.42;
+
+  /// Link: a page's side column (the dial pad) in a medium window takes this share, between
+  /// [listMin] and [drawerWidth].
+  static const sideShare = 0.5;
+  static const listMin = 240.0;
+
   // ---- Radii (px) ----
   static const radiusXs = 2.0;
   static const radiusS = 8.0;
@@ -444,4 +472,30 @@ CharcoalThemePack rungicCharcoalPack(RungicTokens t) {
       pill: RungicTokens.radiusPill,
     ),
   );
+}
+
+/// Link: how wide the window is, as the layout sees it (never which platform it runs on).
+enum RungicWidth {
+  compact,
+  medium,
+  expanded;
+
+  static RungicWidth forWidth(double width) => width < RungicTokens.compactBelow
+      ? compact
+      : width < RungicTokens.expandedFrom
+      ? medium
+      : expanded;
+
+  /// The window's class: the width of the view [context] is in.
+  static RungicWidth of(BuildContext context) => forWidth(MediaQuery.sizeOf(context).width);
+
+  /// The width a page's side column (the dial pad) gets in a page [pageWidth] wide.
+  static double sideWidth(double pageWidth, RungicWidth width) => width == expanded
+      ? RungicTokens.drawerWidth
+      : (pageWidth * RungicTokens.sideShare).clamp(RungicTokens.listMin, RungicTokens.drawerWidth);
+
+  /// The width a list beside its detail gets in a page [pageWidth] wide.
+  static double listWidth(double pageWidth, RungicWidth width) => width == expanded
+      ? RungicTokens.drawerWidth
+      : (pageWidth * RungicTokens.listShare).clamp(RungicTokens.listMin, RungicTokens.drawerWidth);
 }

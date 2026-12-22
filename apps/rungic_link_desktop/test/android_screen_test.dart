@@ -18,6 +18,7 @@ import 'package:rungic_link_desktop/src/protocol/identity.dart';
 import 'package:rungic_link_desktop/src/protocol/streams.dart';
 import 'package:rungic_link_desktop/src/protocol/wire.dart';
 import 'package:rungic_link_desktop/src/ui/android_screen.dart';
+import 'package:rungic_link_desktop/src/ui/rungic/rungic.dart';
 
 import 'support/fake_gateway.dart';
 
@@ -308,6 +309,44 @@ void main() {
     await gesture.up();
     await tester.pump();
     expect(surface.sent, [(AndroidKey.back.scancode, true), (AndroidKey.back.scancode, false)]);
+  });
+
+  // covers: desktop.rungic-link-android-client/E1
+  testWidgets('touch-first: the toolbar runs across the bottom, touch-sized, with 键盘 and no Mac shortcuts', (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final surface = _Surface();
+    final device = LinkAndroidDevice(
+      surface: surface,
+      request: (op, params) async => const {},
+      events: const Stream.empty(),
+      open: (alpn, header) => throw UnimplementedError(),
+    );
+    var keyboard = 0;
+    await tester.pumpWidget(CharcoalApp(
+      home: CharcoalScaffold(
+        body: Align(
+          alignment: Alignment.bottomCenter,
+          child: AndroidToolbar(device: device, onRotate: () {}, onFiles: () {}, filesOpen: false,
+                                axis: Axis.horizontal, shortcuts: false, onKeyboard: () => keyboard++),
+        ),
+      ),
+    ));
+    // The phone's own keys come first, named without ⌘.
+    final back = find.bySemanticsLabel('返回');
+    expect(back, findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('⌘')), findsNothing);
+    final home = tester.getRect(find.bySemanticsLabel('主屏幕'));
+    expect(tester.getRect(back).left, lessThan(home.left));
+    expect(tester.getRect(back).top, home.top);                       // one row
+    expect(tester.getSize(back).width, greaterThanOrEqualTo(RungicTokens.touch));
+    expect(tester.getSize(back).height, greaterThanOrEqualTo(RungicTokens.touch));
+    await tester.tap(find.bySemanticsLabel('键盘'));
+    expect(keyboard, 1);
+    final gesture = await tester.startGesture(tester.getCenter(back));
+    expect(surface.sent, [(AndroidKey.back.scancode, true)]);
+    await gesture.up();
   });
 
   // covers: desktop.rungic-link-android/E6

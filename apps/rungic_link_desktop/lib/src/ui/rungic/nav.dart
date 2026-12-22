@@ -84,6 +84,95 @@ class RNavItem extends StatelessWidget {
   }
 }
 
+/// Link: a section in the medium window's rail or the compact window's bar at the bottom: the icon
+/// over its name (footSize), the icon on a fill2 pill while current. Built from NavItem.qml's
+/// states (pressed and current fill2, disabled dim); [count] is a dot with the number beside the
+/// icon (unread SMS).
+class RSectionTab extends StatelessWidget {
+  const RSectionTab({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    this.current = false,
+    this.count,
+    this.enabled = true,
+    super.key,
+  });
+
+  final String label;
+  final String icon;
+  final bool current;
+  final VoidCallback? onTap;
+  final bool enabled;
+  final int? count;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = RungicTheme.of(context);
+    final c = t.colors;
+    final pill = BorderRadius.circular(RungicTokens.radiusPill);
+    return RPressable(
+      onTap: onTap,
+      enabled: enabled,
+      forced: !enabled ? RVisual.disabled : null,
+      radius: BorderRadius.circular(RungicTokens.radiusItem),
+      selected: current,
+      semanticLabel: count == null || count == 0 ? label : '$label，$count 条未读',
+      builder: (context, visual) {
+        final disabled = visual == RVisual.disabled;
+        final ink = disabled ? c.dim : current ? c.text : c.dim;
+        final fill = switch (visual) {
+          RVisual.pressed => c.fill2,
+          _ when current => c.fill2,
+          RVisual.hover => c.hover(c.side, c.fill2),
+          _ => rungicClear(c.fill2),
+        };
+        return ExcludeSemantics(
+          child: SizedBox(
+            height: RungicTokens.tabBar,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    AnimatedContainer(
+                      duration: RungicTokens.quick,
+                      width: RungicTokens.controlL + RungicTokens.spaceS,
+                      height: RungicTokens.controlCompact,
+                      decoration: BoxDecoration(color: fill, borderRadius: pill),
+                      alignment: Alignment.center,
+                      child: RIcon(icon, color: ink, size: RungicTokens.iconL),
+                    ),
+                    if (count case final count? when count > 0)
+                      Positioned(
+                        right: RungicTokens.spaceXs,
+                        top: 0,
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: RungicTokens.iconS),
+                          height: RungicTokens.iconS,
+                          padding: const EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs),
+                          decoration: BoxDecoration(color: c.strong, borderRadius: pill),
+                          alignment: Alignment.center,
+                          child: Text(count > 99 ? '99+' : '$count',
+                                      style: t.text(RungicTokens.foot, color: c.strongInk, tabular: true)),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: RungicTokens.spaceXxs),
+                Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                     style: t.text(RungicTokens.foot, color: ink,
+                                   weight: current && !disabled ? RungicTokens.weightMedium : RungicTokens.weightRegular)),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// Link: a page's top bar (Theme.topBar, 52 px): the title in titleSize semibold at the gutter,
 /// actions at the end.
 class RPageHeader extends StatelessWidget {

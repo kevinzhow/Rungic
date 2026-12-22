@@ -18,6 +18,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rungic_link_desktop/src/app/recent_calls.dart';
+import 'package:rungic_link_desktop/src/platform/capabilities.dart';
 import 'package:rungic_link_desktop/src/protocol/models.dart';
 import 'package:rungic_link_desktop/src/protocol/phone_link.dart';
 import 'package:rungic_link_desktop/src/ui/app.dart';
@@ -171,6 +172,7 @@ void main() {
       List<Map<String, Object?>> calls = const [],
       DeviceStatus? device = _online,
       String phoneName = 'G100',
+      LinkCapabilities capabilities = LinkCapabilities.macos,
     }) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
@@ -178,7 +180,7 @@ void main() {
       addTearDown(tester.view.reset);
       addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
       final services = fakeServices(fixtures: _fixtures(calls: calls), status: status, device: device, recents: _recents(tmp),
-                                  phoneName: phoneName);
+                                  phoneName: phoneName, capabilities: capabilities);
       await tester.pumpWidget(RepaintBoundary(key: _frame, child: RungicLinkApp(services: services, home: LinkShell(services: services, initial: section))));
       // The real centres load when the link comes online; this one is online from the start.
       await services.calls.refresh();
@@ -379,6 +381,50 @@ void main() {
         await _shot(tester, 'mic-test-$look');
         await close(tester);
       }, skip: skip);
+    });
+
+    // Kevin 2026-12-22 “我们的界面要响应式”: every main screen at the three width classes, the Mac's
+    // window (its capabilities) at each, and a phone (Android's) at compact: the same layout.
+    group('responsive $look', () {
+      for (final (width, size, capabilities) in [
+        ('compact', const Size(393, 852), LinkCapabilities.macos),
+        ('compact-android', const Size(393, 852), LinkCapabilities.android),
+        ('medium', const Size(820, 1000), LinkCapabilities.macos),
+        ('expanded', _window, LinkCapabilities.macos),
+      ]) {
+        testWidgets('短信 and 会话 ($width)', (tester) async {
+          await show(tester, size, section: Section.sms, capabilities: capabilities);
+          await _shot(tester, 'r-$width-sms-$look');
+          await tester.tap(find.text('+86 138 0013 8000'));
+          await settle(tester);
+          await _shot(tester, 'r-$width-conversation-$look');
+          await close(tester);
+        }, skip: skip);
+
+        testWidgets('电话 ($width)', (tester) async {
+          await show(tester, size, section: Section.calls, capabilities: capabilities);
+          await _shot(tester, 'r-$width-calls-$look');
+          await close(tester);
+        }, skip: skip);
+
+        testWidgets('远程桌面 ($width)', (tester) async {
+          await show(tester, size, section: Section.desktop, capabilities: capabilities);
+          await _shot(tester, 'r-$width-desktop-$look');
+          await close(tester);
+        }, skip: skip);
+
+        testWidgets('设置 ($width)', (tester) async {
+          await show(tester, size, section: Section.settings, capabilities: capabilities);
+          await _shot(tester, 'r-$width-settings-$look');
+          await close(tester);
+        }, skip: skip);
+
+        testWidgets('配对 ($width)', (tester) async {
+          await show(tester, size, status: LinkStatus.unpaired, device: null, capabilities: capabilities);
+          await _shot(tester, 'r-$width-pair-$look');
+          await close(tester);
+        }, skip: skip);
+      }
     });
 
     group('components $look', () {

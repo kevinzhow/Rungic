@@ -80,14 +80,14 @@ class _SettingsPageState extends State<SettingsPage> {
                         dot: link.status == LinkStatus.online ? RDot.positive : RDot.none,
                       ),
                       RListRow(
-                        title: '允许这台电脑使用',
+                        title: '允许${s.capabilities.here}使用',
                         subtitle: link.grants.isEmpty ? '无' : [for (final g in link.grants) _grantNames[g] ?? g].join('、'),
                       ),
                     ]),
                     const SizedBox(height: RungicTokens.spaceS),
                     if (_confirmRemove)
                       RNotice(
-                        '这台电脑不再连接这台手机；手机在线时也会忘掉这台电脑。以后要用得重新配对。',
+                        '${s.capabilities.here}不再连接这台手机；手机在线时也会忘掉${s.capabilities.here}。以后要用得重新配对。',
                         tone: RTone.attention,
                         action: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -105,7 +105,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                   ],
                   const SizedBox(height: RungicTokens.spaceS),
-                  _fold('高级', '连接方式和这台电脑的编号', _advanced, () => setState(() => _advanced = !_advanced)),
+                  _fold('高级', '连接方式和${s.capabilities.here}的编号', _advanced, () => setState(() => _advanced = !_advanced)),
                   if (_advanced) ..._advancedSection(),
                   const SizedBox(height: RungicTokens.spaceM),
                   _fold('调试', '麦克风测试和测试语音', _debug, () => setState(() => _debug = !_debug)),
@@ -201,7 +201,7 @@ class _SettingsPageState extends State<SettingsPage> {
           child: RNote('手机不在同一个局域网时用：填 SwiftWire 组网里的名字，或手机的 IP 地址。'),
         ),
       ],
-      const RSectionLabel('这台电脑', inset: RungicTokens.spaceXs),
+      RSectionLabel(s.capabilities.here, inset: RungicTokens.spaceXs),
       RListGroup(children: [
         RListRow(
           title: '编号',

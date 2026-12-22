@@ -56,7 +56,8 @@ class _PairPageState extends State<PairPage> {
       _problem = null;
     });
     try {
-      final pending = await PendingPairing.start(endpoint, widget.services.identity, name: _computerName());
+      final pending = await PendingPairing.start(endpoint, widget.services.identity,
+          name: await _computerName(), platform: widget.services.capabilities.platform);
       _pending = pending;
       unawaited(pending.ended.then((error) {
         if (mounted && identical(_pending, pending) && _step != _Step.choose && error != null) {
@@ -97,9 +98,13 @@ class _PairPageState extends State<PairPage> {
     setState(() => _step = _Step.choose);
   }
 
-  static String _computerName() {
+  /// The name the phone shows for this device (§4 pair.begin): Android's device name, else the
+  /// host name.
+  Future<String> _computerName() async {
+    final named = (await widget.services.native.deviceName())?.trim() ?? '';
+    if (named.isNotEmpty) return named;
     final host = Platform.localHostname.replaceAll(RegExp(r'\.local$'), '');
-    return host.isEmpty ? '这台 Mac' : host;
+    return host.isEmpty || host == 'localhost' ? widget.services.capabilities.here : host;
   }
 
   static String _explain(Object error) => switch (error) {
@@ -114,8 +119,18 @@ class _PairPageState extends State<PairPage> {
     _ => '没有配对：$error',
   };
 
+  /// At any width one column, no wider than a form reads well (a phone's whole width, centred in a
+  /// wider window).
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) => Align(
+    alignment: Alignment.topCenter,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: RungicTokens.formWidth),
+      child: _page(context),
+    ),
+  );
+
+  Widget _page(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       const RPageHeader(title: '连接手机'),

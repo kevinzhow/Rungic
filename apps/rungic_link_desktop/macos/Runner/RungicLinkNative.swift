@@ -184,10 +184,11 @@ final class RungicLinkNative: NSObject, UNUserNotificationCenterDelegate, Flutte
   }
 
   /// The panel (pairing, status, entries) hangs under the menu-bar item at a fixed size; the main
-  /// window (sidebar and pages) is resizable down to a size its sidebar and pages fit.
+  /// window (sidebar and pages) is resizable down to a phone's width: the layout follows the width
+  /// (lib/src/ui/shell.dart, RungicWidth), so a narrow window shows what Link shows on a phone.
   static let panelSize = NSSize(width: 380, height: 560)
   static let mainSize = NSSize(width: 1100, height: 720)
-  static let mainMinSize = NSSize(width: 960, height: 640)
+  static let mainMinSize = NSSize(width: 360, height: 560)
 
   private func setLarge(_ value: Bool) {
     guard let window, value != large else { return }

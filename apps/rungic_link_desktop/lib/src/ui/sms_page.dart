@@ -7,9 +7,12 @@ import '../app/sms_text.dart';
 import '../protocol/models.dart';
 import 'app.dart';
 import 'rungic/rungic.dart';
+import 'shell.dart';
 import 'sim_choice.dart';
 
-/// 短信: conversations on the left, the open one on the right with the composer under it.
+/// 短信: conversations on the left, the open one on the right with the composer under it. In a
+/// compact window one at a time: the list, then the open conversation over it (返回 or the system's
+/// back closes it); widening the window shows both again, the same conversation open.
 class SmsPage extends StatefulWidget {
   const SmsPage({required this.services, this.initialAddress, this.clock = DateTime.now, super.key});
 
@@ -78,6 +81,13 @@ class _SmsPageState extends State<SmsPage> {
     _accountChosen = false;
   });
 
+  /// Compact: back from the conversation (or the new message) to the list.
+  void _back() => setState(() {
+    _address = null;
+    _composing = false;
+    _sendProblem = null;
+  });
+
   List<VoiceAccount> get _sims => smsSims(widget.services.link.device?.sims ?? const [], widget.services.calls.accounts);
 
   /// The SIM a reply goes out on: the person's choice, else the one the latest received text in this
@@ -114,29 +124,50 @@ class _SmsPageState extends State<SmsPage> {
   @override
   Widget build(BuildContext context) {
     final c = RungicTheme.of(context).colors;
+    final width = RungicWidth.of(context);
     return ListenableBuilder(
       listenable: Listenable.merge([widget.services.sms, widget.services.calls, widget.services.link]),
       builder: (context, _) {
         final sms = widget.services.sms;
-        return Row(
+        final list = Column(
+          key: const ValueKey('sms-list'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(
-              width: RungicTokens.drawerWidth,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  RPageHeader(
-                    title: '短信',
-                    actions: [RIconButton(icon: 'compose', label: '新短信', onPressed: _newMessage)],
-                  ),
-                  Expanded(child: _threads(sms.threads, sms.loading)),
-                ],
-              ),
+            RPageHeader(
+              title: '短信',
+              actions: [RIconButton(icon: 'compose', label: '新短信', onPressed: _newMessage)],
             ),
-            Container(width: RungicTokens.hairline, color: c.line),
-            Expanded(child: _conversation(sms.conversations[_address])),
+            Expanded(child: _threads(sms.threads, sms.loading)),
           ],
+        );
+        if (width == RungicWidth.compact) {
+          final open = _address != null || _composing;
+          final section = LinkNav.maybeOf(context)?.section;
+          return PopScope(
+            // The system's back closes the conversation first, while 短信 is the page on view.
+            canPop: !open || (section != null && section != Section.sms),
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop && open) _back();
+            },
+            child: AnimatedSwitcher(
+              duration: RungicTokens.slide,
+              child: open
+                  ? KeyedSubtree(key: const ValueKey('sms-conversation'), child: _conversation(sms.conversations[_address], compact: true))
+                  : list,
+            ),
+          );
+        }
+        return LayoutBuilder(
+          builder: (context, constraints) => Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(width: RungicWidth.listWidth(constraints.maxWidth, width), child: list),
+              Container(width: RungicTokens.hairline, color: c.line),
+              Expanded(
+                child: KeyedSubtree(key: const ValueKey('sms-conversation'), child: _conversation(sms.conversations[_address])),
+              ),
+            ],
+          ),
         );
       },
     );
@@ -175,7 +206,7 @@ class _SmsPageState extends State<SmsPage> {
 
   Future<void> _copy(String code) => widget.services.native.pasteboard.writeText(code);
 
-  Widget _conversation(List<SmsMessage>? messages) {
+  Widget _conversation(List<SmsMessage>? messages, {bool compact = false}) {
     final t = RungicTheme.of(context);
     final address = _address;
     if (address == null && !_composing) {
@@ -187,9 +218,11 @@ class _SmsPageState extends State<SmsPage> {
     }
     final s = widget.services;
     final sims = _sims;
+    final back = compact ? RIconButton(icon: 'back', label: '返回短信列表', onPressed: _back) : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (_composing && back != null) RPageHeader(title: '新短信', leading: back),
         if (_composing)
           Padding(
             padding: const EdgeInsets.fromLTRB(RungicTokens.gutter, RungicTokens.spaceS, RungicTokens.gutter, RungicTokens.spaceS),
@@ -205,7 +238,7 @@ class _SmsPageState extends State<SmsPage> {
           )
         else if (_sender(address!) case final sender)
           // 华为, and under it the number it came from.
-          RPageHeader(title: sender.title, subtitle: sender.named ? sender.number : null),
+          RPageHeader(title: sender.title, subtitle: sender.named ? sender.number : null, leading: back),
         if (_composing ? null : s.sms.readProblems[address] case final problem?)
           Padding(
             padding: const EdgeInsets.fromLTRB(RungicTokens.gutter, 0, RungicTokens.gutter, RungicTokens.spaceS),

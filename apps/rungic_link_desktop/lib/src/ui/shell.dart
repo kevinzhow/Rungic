@@ -24,16 +24,23 @@ class LinkNav extends InheritedWidget {
   /// The page on view in the main window; null while the panel shows.
   final Section? section;
 
-  static LinkNav of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<LinkNav>()!;
+  static LinkNav of(BuildContext context) => maybeOf(context)!;
+
+  /// Null for a page shown on its own (renders, tests).
+  static LinkNav? maybeOf(BuildContext context) => context.dependOnInheritedWidgetOfExactType<LinkNav>();
 
   @override
   bool updateShouldNotify(LinkNav old) => old.section != section;
 }
 
 /// Two faces of the one window (docs/123): the panel under the menu-bar item (pairing, the
-/// phone's state, a way into each part) and the main window (a sidebar with 短信, 电话, 远程桌面
-/// and 设置, the page beside it). Closing the window hides it; the next click on the menu-bar item
-/// shows the panel again.
+/// phone's state, a way into each part) and the main window (短信, 电话, 远程桌面 and 设置). Closing
+/// the window hides it; the next click on the menu-bar item shows the panel again. Without a menu
+/// bar (LinkCapabilities.menuBar: Android) there is no panel: the app opens at 短信.
+///
+/// The main window follows its width (RungicWidth), never the platform: expanded, the sidebar
+/// beside the page; medium, a rail of the sections; compact, one pane and the sections in a bar at
+/// the bottom. A Mac window made narrow looks as a phone does.
 class LinkShell extends StatefulWidget {
   const LinkShell({required this.services, this.initial, super.key});
 
@@ -48,7 +55,8 @@ class LinkShell extends StatefulWidget {
 
 class _LinkShellState extends State<LinkShell> {
   Services get s => widget.services;
-  late Section? _section = widget.initial;
+  bool get _panel => s.capabilities.menuBar;
+  late Section? _section = widget.initial ?? (_panel ? null : Section.sms);
   StreamSubscription<void>? _hidden;
 
   @override
@@ -75,17 +83,18 @@ class _LinkShellState extends State<LinkShell> {
     if (s.link.status == LinkStatus.unpaired) return;
     final wasPanel = _section == null;
     setState(() => _section = section);
-    if (wasPanel) unawaited(s.native.setLargeWindow(true));
+    if (wasPanel && _panel) unawaited(s.native.setLargeWindow(true));
   }
 
   void _toPanel() {
-    if (_section == null || !mounted) return;
+    if (!_panel || _section == null || !mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
     setState(() => _section = null);
     unawaited(s.native.setLargeWindow(false));
   }
 
-  /// The menu-bar item follows the link: the battery beside the icon while online.
+  /// The menu-bar item (Android: the ongoing notification) follows the link: the battery beside
+  /// the icon while online.
   void _publishStatus() {
     final link = s.link;
     final online = link.status == LinkStatus.online;
@@ -102,15 +111,22 @@ class _LinkShellState extends State<LinkShell> {
     listenable: s.link,
     builder: (context, _) {
       final unpaired = s.link.status == LinkStatus.unpaired;
-      final section = unpaired ? null : _section;
-      return LinkNav(
-        open: _open,
-        section: section,
-        child: unpaired
-            ? PairPage(services: s)
-            : section == null
-            ? MenuPanel(services: s)
-            : MainWindow(services: s, section: section),
+      final section = unpaired ? null : _section ?? (_panel ? null : Section.sms);
+      // The system's bars and the phone's cut-outs (Android draws edge to edge), and the soft
+      // keyboard (no Scaffold here to make room for it); all zero on a Mac.
+      return Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: SafeArea(
+          child: LinkNav(
+          open: _open,
+          section: section,
+          child: unpaired
+              ? PairPage(services: s)
+              : section == null
+              ? MenuPanel(services: s)
+              : MainWindow(services: s, section: section),
+          ),
+        ),
       );
     },
   );
@@ -301,34 +317,151 @@ class MenuPanel extends StatelessWidget {
   }
 }
 
-/// The main window: the sidebar (the phone, a call going on, the pages, 设置 at the bottom) and the
-/// page beside it.
-class MainWindow extends StatelessWidget {
+/// The main window at its width (RungicWidth): expanded, the sidebar (the phone, a call going on,
+/// the pages, 设置 at the bottom) and the page beside it; medium, a rail of the sections; compact,
+/// the page alone with the sections in a bar at the bottom (hidden while the keyboard is up). The
+/// pages are the same widgets at every width and keep their state when the window is resized.
+class MainWindow extends StatefulWidget {
   const MainWindow({required this.services, required this.section, super.key});
 
   final Services services;
   final Section section;
 
   @override
+  State<MainWindow> createState() => _MainWindowState();
+}
+
+class _MainWindowState extends State<MainWindow> {
+  final _pages = GlobalKey(debugLabel: 'pages');
+
+  @override
   Widget build(BuildContext context) {
+    final services = widget.services;
+    final section = widget.section;
     final c = RungicTheme.of(context).colors;
-    return Row(
+    final width = RungicWidth.of(context);
+    final pages = IndexedStack(
+      key: _pages,
+      index: section.index,
+      children: [
+        SmsPage(services: services),
+        CallsPage(services: services),
+        DesktopEntryPage(services: services),
+        SettingsPage(services: services),
+      ],
+    );
+    if (width == RungicWidth.expanded) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(width: RungicTokens.sidebarWidth, child: Sidebar(services: services, section: section)),
+          Container(width: RungicTokens.hairline, color: c.line),
+          Expanded(child: pages),
+        ],
+      );
+    }
+    final nav = LinkNav.of(context);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    // The page, with what the sidebar would say above and below it: the phone offline, the call.
+    final body = ListenableBuilder(
+      listenable: Listenable.merge([services.link, services.calls]),
+      builder: (context, child) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (services.link.status == LinkStatus.offline)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(RungicTokens.groupMargin, RungicTokens.spaceS, RungicTokens.groupMargin, 0),
+              child: OfflineNotice(link: services.link),
+            ),
+          Expanded(child: child!),
+          if (services.calls.live.isNotEmpty && section != Section.calls && !keyboard)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(RungicTokens.groupMargin, RungicTokens.spaceS, RungicTokens.groupMargin, RungicTokens.spaceS),
+              child: LiveCallBar(services: services, onOpen: () => nav.open(Section.calls)),
+            ),
+        ],
+      ),
+      child: pages,
+    );
+    if (width == RungicWidth.medium) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: RungicTokens.railWidth,
+            child: ColoredBox(
+              color: c.side,
+              child: SectionTabs(services: services, section: section, axis: Axis.vertical),
+            ),
+          ),
+          Container(width: RungicTokens.hairline, color: c.line),
+          Expanded(child: body),
+        ],
+      );
+    }
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(width: RungicTokens.sidebarWidth, child: Sidebar(services: services, section: section)),
-        Container(width: RungicTokens.hairline, color: c.line),
-        Expanded(
-          child: IndexedStack(
-            index: section.index,
+        Expanded(child: body),
+        if (!keyboard) ...[
+          Container(height: RungicTokens.hairline, color: c.line),
+          ColoredBox(
+            color: c.side,
+            child: SectionTabs(services: services, section: section, axis: Axis.horizontal),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// The sections as RSectionTabs: a rail (medium) or the bar at the bottom (compact). Gated by the
+/// phone's grants as the sidebar is; 短信 counts the unread.
+class SectionTabs extends StatelessWidget {
+  const SectionTabs({required this.services, required this.section, required this.axis, super.key});
+
+  final Services services;
+  final Section section;
+  final Axis axis;
+
+  @override
+  Widget build(BuildContext context) {
+    final nav = LinkNav.of(context);
+    return ListenableBuilder(
+      listenable: Listenable.merge([services.link, services.sms]),
+      builder: (context, _) {
+        final link = services.link;
+        final online = link.status == LinkStatus.online;
+        Widget tab(Section s, String label, String icon, {String? grant, int? count}) => RSectionTab(
+          key: ValueKey('tab-${s.name}'),
+          label: label,
+          icon: icon,
+          current: section == s,
+          count: count,
+          enabled: grant == null || link.grants.contains(grant),
+          onTap: () => nav.open(s),
+        );
+        final tabs = [
+          tab(Section.sms, '短信', 'message', grant: 'sms',
+              count: online && link.grants.contains('sms') ? services.sms.unread : null),
+          tab(Section.calls, '电话', 'phone', grant: 'calls'),
+          tab(Section.desktop, '远程桌面', 'monitor', grant: 'desktop'),
+          tab(Section.settings, '设置', 'settings'),
+        ];
+        if (axis == Axis.horizontal) {
+          return Row(children: [for (final t in tabs) Expanded(child: t)]);
+        }
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs, vertical: RungicTokens.spaceL),
+          child: Column(
             children: [
-              SmsPage(services: services),
-              CallsPage(services: services),
-              DesktopEntryPage(services: services),
-              SettingsPage(services: services),
+              for (final t in tabs.take(3)) ...[t, const SizedBox(height: RungicTokens.spaceS)],
+              const Spacer(),
+              tabs.last,
             ],
           ),
-        ),
-      ],
+        );
+      },
     );
   }
 }

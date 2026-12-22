@@ -44,6 +44,12 @@ class _CallsPageState extends State<CallsPage> {
   final _number = TextEditingController();
   String? _account;
   bool _keypad = false;
+
+  /// “这台电脑” or, on a phone or tablet, “这台设备”.
+  String get _here => widget.services.capabilities.here;
+
+  /// Compact: 最近通话 on view instead of the dial pad.
+  bool _recent = false;
   Timer? _tick;
 
   @override
@@ -105,15 +111,29 @@ class _CallsPageState extends State<CallsPage> {
   Widget build(BuildContext context) {
     final s = widget.services;
     final c = RungicTheme.of(context).colors;
+    final width = RungicWidth.of(context);
+    final compact = width == RungicWidth.compact;
     return ListenableBuilder(
       listenable: Listenable.merge([s.calls, s.calls.recents, s.link, s.native.callAudio, s.native.callAudio.debug]),
       builder: (context, _) {
         final center = s.calls;
         final live = center.live;
+        final history = _history(center.recents?.calls ?? const [], canDial: live.isEmpty);
+        final side = _side(live);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const RPageHeader(title: '电话'),
+            RPageHeader(
+              title: '电话',
+              // Compact: one of the two at a time.
+              actions: [
+                if (compact && live.isEmpty) ...[
+                  RPillButton(label: '拨号', compact: true, checked: !_recent, onPressed: () => setState(() => _recent = false)),
+                  const SizedBox(width: RungicTokens.spaceS),
+                  RPillButton(label: '最近通话', compact: true, checked: _recent, onPressed: () => setState(() => _recent = true)),
+                ],
+              ],
+            ),
             if (center.error case final error?)
               Padding(
                 padding: const EdgeInsets.fromLTRB(RungicTokens.gutter, 0, RungicTokens.gutter, RungicTokens.spaceM),
@@ -127,46 +147,25 @@ class _CallsPageState extends State<CallsPage> {
                 ),
               ),
             Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(child: _history(center.recents?.calls ?? const [], canDial: live.isEmpty)),
-                  Container(width: RungicTokens.hairline, color: c.line),
-                  SizedBox(
-                    key: const ValueKey('calls-side'),
-                    width: RungicTokens.drawerWidth,
-                    child: live.isEmpty
-                        // 拨打 stays in view at the smallest window; the pad and the SIMs scroll.
-                        ? Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(
-                                child: SingleChildScrollView(
-                                  padding: const EdgeInsets.fromLTRB(RungicTokens.gutter, RungicTokens.gutter, RungicTokens.gutter, 0),
-                                  child: _dialler(),
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(RungicTokens.gutter),
-                                child: _dialButton(),
-                              ),
-                            ],
-                          )
-                        : SingleChildScrollView(
-                            padding: const EdgeInsets.all(RungicTokens.gutter),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                for (final (i, call) in live.indexed) ...[
-                                  if (i > 0) const SizedBox(height: RungicTokens.space3xl),
-                                  _call(call),
-                                ],
-                              ],
-                            ),
+              child: compact
+                  ? KeyedSubtree(
+                      key: ValueKey(live.isEmpty && _recent ? 'calls-recent' : 'calls-side'),
+                      child: live.isEmpty && _recent ? history : side,
+                    )
+                  : LayoutBuilder(
+                      builder: (context, constraints) => Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(child: history),
+                          Container(width: RungicTokens.hairline, color: c.line),
+                          SizedBox(
+                            key: const ValueKey('calls-side'),
+                            width: RungicWidth.sideWidth(constraints.maxWidth, width),
+                            child: side,
                           ),
-                  ),
-                ],
-              ),
+                        ],
+                      ),
+                    ),
             ),
           ],
         );
@@ -174,13 +173,44 @@ class _CallsPageState extends State<CallsPage> {
     );
   }
 
+  /// The dial pad with 拨打 under it, or the calls going on.
+  Widget _side(List<Call> live) => live.isEmpty
+      // 拨打 stays in view at the smallest window; the pad and the SIMs scroll.
+      ? Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(RungicTokens.gutter, RungicTokens.gutter, RungicTokens.gutter, 0),
+                child: _dialler(),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(RungicTokens.gutter),
+              child: _dialButton(),
+            ),
+          ],
+        )
+      : SingleChildScrollView(
+          padding: const EdgeInsets.all(RungicTokens.gutter),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (i, call) in live.indexed) ...[
+                if (i > 0) const SizedBox(height: RungicTokens.space3xl),
+                _call(call),
+              ],
+            ],
+          ),
+        );
+
   Widget _history(List<RecentCall> recent, {required bool canDial}) {
     final t = RungicTheme.of(context);
     if (recent.isEmpty) {
-      return const REmptyState(
+      return REmptyState(
         icon: 'phone',
         message: '还没有通话',
-        detail: '这台电脑连着手机时打进打出的电话会列在这里。手机自己的通话记录还不能同步过来。',
+        detail: '${widget.services.capabilities.here}连着手机时打进打出的电话会列在这里。手机自己的通话记录还不能同步过来。',
       );
     }
     return SingleChildScrollView(
@@ -200,7 +230,10 @@ class _CallsPageState extends State<CallsPage> {
                   size: RungicTokens.iconL,
                   color: call.missed ? t.colors.negative : t.colors.dim,
                 ),
-                onTap: call.number.isEmpty ? null : () => setState(() => _number.text = call.number),
+                onTap: call.number.isEmpty ? null : () => setState(() {
+                  _number.text = call.number;
+                  _recent = false;
+                }),
                 trailing: (_) => RIconButton(
                   icon: 'phone',
                   label: '回拨 ${call.number}',
@@ -210,9 +243,9 @@ class _CallsPageState extends State<CallsPage> {
               ),
           ]),
           const SizedBox(height: RungicTokens.spaceS),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs),
-            child: RNote('只有这台电脑连着手机时的通话。手机自己的通话记录还不能同步过来。'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs),
+            child: RNote('只有$_here连着手机时的通话。手机自己的通话记录还不能同步过来。'),
           ),
         ],
       ),
@@ -282,7 +315,7 @@ class _CallsPageState extends State<CallsPage> {
     children: [
       RPrimaryButton(label: '拨打', icon: 'phone', expand: true, onPressed: _number.text.trim().isEmpty ? null : _dial),
       const SizedBox(height: RungicTokens.spaceS),
-      const RNote('从手机的号码拨出，接通后声音在这台电脑上。'),
+      RNote('从手机的号码拨出，接通后声音在$_here上。'),
     ],
   );
 
@@ -320,7 +353,7 @@ class _CallsPageState extends State<CallsPage> {
         ),
         if (ringing) ...[
           const SizedBox(height: RungicTokens.spaceXl),
-          const RNote('在这里接听，声音就在这台电脑上；也可以直接在手机上接。'),
+          RNote('在这里接听，声音就在$_here上；也可以直接在手机上接。'),
         ],
         if (!ringing && _keypad) ...[
           const SizedBox(height: RungicTokens.spaceXl),
@@ -330,8 +363,8 @@ class _CallsPageState extends State<CallsPage> {
           const RSectionLabel('声音', inset: RungicTokens.spaceXs),
           RListGroup(children: [
             RChoiceRow(
-              title: '在这台电脑上',
-              subtitle: waiting ? '接通后转到这台电脑上' : here ? _microphoneLine(audio.microphone, audio.started) : null,
+              title: '在$_here上',
+              subtitle: waiting ? '接通后转到$_here上' : here ? _microphoneLine(audio.microphone, audio.started) : null,
               checked: here || waiting,
               onTap: () => unawaited(calls.takeOver(call.id)),
             ),
@@ -357,11 +390,11 @@ class _CallsPageState extends State<CallsPage> {
     );
   }
 
-  static String? _microphoneLine(bool microphone, Map<String, Object?> started) {
+  String? _microphoneLine(bool microphone, Map<String, Object?> started) {
     if (microphone) return null;
     return switch (started['reason']) {
       'denied' => '没有麦克风权限：你听得到对方，对方听不到你',
-      _ => '这台电脑没有可用的麦克风：你听得到对方，对方听不到你',
+      _ => '$_here没有可用的麦克风：你听得到对方，对方听不到你',
     };
   }
 
