@@ -2,6 +2,7 @@ import Foundation
 import XCTVapor
 @testable import RungicPushRelay
 
+// covers: desktop.rungic-link-push/E5
 final class RateLimitTests: XCTestCase {
     var h: Harness!
 

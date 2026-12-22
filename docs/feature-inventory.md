@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 172 条功能、796 条体验，其中 744 条有检查。
+共 173 条功能、801 条体验，其中 749 条有检查。
 
 ## Agent 能力
 
@@ -2627,20 +2627,38 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 #### iPhone 上的 Rungic Link（第一阶段：应用在前台时）（实验）
 
-`desktop.rungic-link-ios-client` · Linux 系统功能 — 同一个 Flutter 应用的 iOS 运行器：和 Rungic 手机配对后在 iPhone 上看和发短信、接打电话（来电与通话界面交给 CallKit，通话声音转到 iPhone），应用活着时弹通知。钥匙串、通知和通话音频的 Swift 与 Mac 共用（packages/rungic_link_native），通道名和参数不变。只管应用在前台时；后台来电和短信靠推送，是第二阶段（docs/125，未实现）。
+`desktop.rungic-link-ios-client` · Linux 系统功能 — 同一个 Flutter 应用的 iOS 运行器：和 Rungic 手机配对后在 iPhone 上看和发短信、接打电话（来电与通话界面交给 CallKit，通话声音转到 iPhone），应用活着时弹通知。钥匙串、通知和通话音频的 Swift 与 Mac 共用（packages/rungic_link_native），通道名和参数不变。第一阶段只管应用在前台时；后台来电和短信靠推送，是第二阶段（desktop.rungic-link-push，docs/125）。
 
 - **E1** iPhone 上没有菜单栏小窗、窗口模式、拖放、按键捕获和“在 Finder 中显示”，应用直接打开到各页，按窗口宽度排；称这台设备为“这台设备”；配对时报 platform ios 和系统给的设备名。（单元测试）
 - **E2** 来电不发通知，报给 CallKit（系统的来电界面）；CallKit 上的接听、按键、挂断经和 Mac 通知按钮相同的 notificationAction 到手机（call.answer、call.dtmf、call.hangup）；在手机上已经结束的通话从 CallKit 消失，在手机上接了而声音不在这里的以“在别处接听”结束；被拒绝或已结束的通话不再报一遍。静音和保持在 CallKit 里拒绝（网关没有静音）。（单元测试；只能在手机上看：CallKit 的来电界面和按钮只能在真机上看：iOS 模拟器没有来电界面应用，callservicesd 在约 0.2 秒后以 disconnect reason 55 结束每通 CallKit 通话（docs/123“电脑端：iPhone”）；离线测试覆盖 Flutter 一侧的报告和按钮。）
 - **E3** 通话声音转到 iPhone 时，音频会话为 playAndRecord / voiceChat（系统回声消除，允许蓝牙免提），由 CallKit 激活（最多等 3 秒）；没有可用的输入（权限拒绝、输入格式无效）时上行发静音并说明原因，下行照常播放，不崩溃。身份私钥在钥匙串，仅本机、开机解锁过一次后可读（AfterFirstUnlockThisDeviceOnly）。（缺口：这几条都在 Swift 原生层（packages/rungic_link_native、ios/Runner），仓库里没有能在 Linux 上跑的 Swift 测试；iOS 的 RunnerTests 还是模板。；只能在手机上看：AVAudioSession、CallKit 激活的会话、真实麦克风与语音处理只在真机上有；模拟器上只验证了下行播放和输入无效时的静音上行（docs/123“电脑端：iPhone”）。）
-- **E4** 应用到后台后不假装还连着：连接随系统挂起断开，回到前台再连。后台来电与短信的推送（网关 → dmit-gia 上的推送中继 → APNs，VoIP 推送经 PushKit 报给 CallKit，短信提醒不带正文）只有设计，见 docs/125。（缺口：iPhone 没有为此写代码：断开后沿用 PhoneLink 的重连（desktop.rungic-link-mac/E3 的测试）；推送是第二阶段。；只能在手机上看：挂起与重连的时机由 iOS 决定，只能在真机上看。）
+- **E4** 应用到后台后不假装还连着：连接随系统挂起断开，回到前台再连。后台的来电与短信经推送到达，见 desktop.rungic-link-push。（缺口：断开与重连沿用 PhoneLink 的重连（desktop.rungic-link-mac/E3 的测试），iPhone 没有另写代码。；只能在手机上看：挂起与重连的时机由 iOS 决定，只能在真机上看。）
 - **E5** 手机的桌面和 Android 画面要 RemoteSurfaceKit 的 RDP 引擎，它没有 iOS 版本；在 iPhone 上打开时页面说“远程桌面引擎没有打包进这个应用”，不崩溃。（缺口：页面文字只在模拟器集成测试里看过（docs/123“电脑端：iPhone”）；离线测试里 RDP 控制器由测试替身提供，走不到“没有引擎”这条路。）
 
 注意：
 - CallKit 要求 Info.plist 的 UIBackgroundModes 含 voip，否则 callservicesd 拒绝建立 CallKit 来源（日志 hasVoIPBackgroundMode=0），请求 CXTransaction 也被拒绝。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - iOS 模拟器的音频输入是 0 Hz：AVAudioEngine 打开语音处理或装采集点会抛 ObjC 异常让应用崩溃；装之前先看 inputNode 的 inputFormat 是否有效。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
-- 模拟器通知权限的系统提示框 simctl 授不了，Flutter 集成测试也点不到，截图里会一直挡着中间。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- 模拟器通知权限的系统提示框 simctl 授不了，Flutter 集成测试也点不到，截图里会一直挡着中间；要点掉得另跑一个 XCUITest 在 SpringBoard 上点“允许”。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 
 文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)、[docs/125-rungic-link-push.md](../docs/125-rungic-link-push.md)
+
+#### iPhone 在后台时的来电与短信（推送，第二阶段）（实验）
+
+`desktop.rungic-link-push` · Linux 系统功能 — iPhone 上的 Rungic Link 到后台被系统挂起时，手机网关经 dmit-gia 上的推送中继（services/rungic-push-relay：Swift、Vapor、APNSwift，.p8 令牌认证，双向 TLS）和 APNs 推给它。来电是 VoIP 推送，PushKit 立刻报给 CallKit、再连网关；短信是提醒推送，号码和正文用 iPhone 交给网关的密钥加密，通知服务扩展解开后显示，中继和 Apple 只见密文。见 docs/125。
+
+- **E1** iPhone 每次连上（有 calls 或 sms 授权时）发 push.register，交给网关 VoIP 与提醒两种令牌、topic、环境和加密密钥；网关存进配对记录（peers.json，0600），只有登记变了、中继还没有或丢了这台设备时才告诉中继。令牌和密钥不进日志，peers 只显示有没有。没有 calls 或 sms 授权的电脑登记不了。默认就推，config.json 的 "push":false 关掉，也可换中继地址和指纹。（单元测试）
+- **E2** 网关以自己的身份证书连中继，按 SHA-256 固定中继证书，指纹不对一个字节都不发。iPhone 没连着或报了 push.away 时，新的响铃来电（每通一次）走 VoIP 推送，每条 sms.received 走提醒推送；连着并在前台时不推。中继回 410 时网关删掉那个令牌，回 404 时下次重新登记；忘掉这台 iPhone 时告诉中继。（单元测试、人工）
+- **E3** 推送里只有不透明的通话 id、短信条数和 sealed。sealed 是 AES-256-GCM（CryptoKit 的 combined 格式，附加数据是 iPhone 的身份 id），明文是号码、通讯录名字和正文前 600 字节；网关经系统 libcrypto 加密，iPhone 用 CryptoKit 解开，别的设备的密文解不开。（单元测试）
+- **E4** iPhone 一侧：Flutter 引擎在 AppDelegate 里显式建，VoIP 推送在没有窗口时拉起应用也能跑 Dart。VoIP 推送立刻报给 CallKit（解得开就显示号码），马上连网关、重新要通话列表；列表里有才确认，推送之后要的列表里没有才结束；确认前的接听、拒接先记下；10 秒连不上以失败结束并发本地通知。前后台切换时告诉网关（push.away）。通知服务扩展从共享钥匙串读密钥解开短信，标题是名字或号码、正文是短信；解不开就显示“新短信”。（单元测试；只能在手机上看：PushKit 拉起被杀掉的应用、CallKit 来电界面、锁屏时扩展读钥匙串、production 环境的令牌只能在真机和 TestFlight 构建上看。模拟器上经真中继和 APNs sandbox 看过：扩展解开短信、密钥不对时显示“新短信”、VoIP 推送到达并报给 CallKit（docs/125 §11）。）
+- **E5** 推送中继：网关 id 是客户端证书 DER 的 SHA-256，第一次调用就登记（每个来源 IP 每小时最多 10 个新网关），没有客户端证书的连接在握手时被拒；每个网关只看得到自己登记的设备。限额：来电每分钟 10、每天 200，短信每分钟 30、每天 500，登记变更每小时 30，全局每秒 50，超了回 429 和 Retry-After。APNs 说令牌无效时删掉令牌回 410。relay.json 0600；日志不带令牌、sealed、通话 id、证书和密钥。（单元测试、人工）
+
+注意：
+- iOS 模拟器的 `xcrun simctl push` 能显示通知，但不调起通知服务扩展；扩展的解密只能用真 APNs 推送看（iOS 27.3 模拟器在 Apple 芯片的 Mac 上拿得到 sandbox 令牌）。 [docs/125-rungic-link-push.md](../docs/125-rungic-link-push.md) [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- 每条 VoIP 推送都必须在 PushKit 回调返回前 reportNewIncomingCall，否则系统结束应用，多次之后不再投递；同一通来电已在 CallKit 上时也要报（同一个 UUID，CallKit 回“已存在”）。 [docs/125-rungic-link-push.md](../docs/125-rungic-link-push.md)
+- Vapor 只在 HTTP/1.1 的连接上把客户端证书链交给请求（HTTP/2 的流通道里找不到 TLS 处理器），中继因此只开 HTTP/1.1，前面也不能有终止 TLS 的代理。 [docs/125-rungic-link-push.md](../docs/125-rungic-link-push.md)
+- 推送环境跟着构建配置走（Debug 为 sandbox，Release、Profile 为 production）；用 Release 配置加开发签名装到真机时令牌其实属于 sandbox，会被 APNs 拒掉、网关删掉令牌。 [docs/125-rungic-link-push.md](../docs/125-rungic-link-push.md)
+
+文档：[docs/125-rungic-link-push.md](../docs/125-rungic-link-push.md)、[docs/123-rungic-link.md](../docs/123-rungic-link.md)
 
 ### 设置与管理手机里的电脑
 

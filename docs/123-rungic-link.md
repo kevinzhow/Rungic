@@ -125,6 +125,15 @@
 - 电脑端收到 `reason` 为 `locked` 时显示上面那句话和已输入的位数（只显示圆点），把电脑键盘上的数字、退格和回车逐个用 `desktop.unlock`（`{"key": "0"…"9" | "backspace" | "enter"}`）转给手机锁屏；回 `{"locked": false}` 后直接重新打开远程桌面。设备后端只在锁屏还在时注入按键，回车后等解锁最多 1.5 秒，解锁后把 Rungic 调到前台。PIN 只转发：电脑端、网关、设备后端都不存、不写日志（网关的调试日志和 actions.log 都不记这条请求的内容）。图案锁无法用键盘输入，只能在手机上解。
 - 交出账号前，网关还会结束手机 KWin 里残留的触摸点（`rungic-remote release-touch`）：残留一个按下没抬起的触摸点时，KWin 不再移动指针焦点，电脑上的点击全部落空（G100，2026-12-21）。做法不点到任何东西，见“实现（第一片）”的“与契约有出入或契约未写明的地方”。
 
+### 5.5 推送（需要 `calls` 或 `sms`，2026-12-22）
+
+iPhone 应用在后台时会被系统挂起，连接收不到 `call.state`、`sms.received`；网关这时经推送中继和 APNs 推给它。设计与部署见 [125](125-rungic-link-push.md)。
+
+- `push.register {voipToken?, alertToken?, topic, environment, sealKey, away?}` → `{"relay": true|false}`。`voipToken`（PushKit）、`alertToken`（APNs）是小写十六进制，至少一个；`topic` 是应用的 bundle id；`environment` 为 `production` 或 `sandbox`；`sealKey` 是 32 字节密钥的 base64，网关用它加密推送里的号码和短信（125 §7）。电脑每次连上都发；网关只在登记变了（或中继还没有、丢了这台设备）时才告诉中继。`relay` 说中继现在有没有这台设备。网关把登记存在配对记录里（`peers.json`，0600），`peer.forget` 时一并删掉并告诉中继。
+- `push.unregister` → `{}`。
+- `push.away {away}` → `{}`：电脑到后台（`true`）或回到前台（`false`）。标了 `away` 的连接和没有连接一样：来电和新短信走推送。
+- 网关推的条件：登记了推送、有对应授权、此刻没有连着或标了 `away`。新的响铃来电（每通一次）走 VoIP 推送，每条 `sms.received` 走提醒推送；中继回 410（令牌失效）时网关删掉那个令牌。
+
 ## 6. 通话音频（`rl-audio/1`）
 
 1. 电脑发一行 `{"call":"<通话 id>","format":"s16le","rate":24000,"channels":1}`。
@@ -507,20 +516,22 @@ Kevin：“我们的界面要响应式”。界面按**窗口宽度**分三档�
 
 没有验证（要真手机或别的服务端）：Android 屏（要手机上的 scrcpy）；回声消除和降噪的实际效果（模拟器麦克风全是零，开关自动关掉）；局域网 NSD 发现（替身不广播）；有锁屏密码时的来电界面；arm64 包在真手机上；短信、电话对真实网关在 Android 客户端上。
 
-## 电脑端：iPhone（第一阶段，2026-12-22）
+## 电脑端：iPhone（2026-12-22）
 
-同一个 Flutter 应用（`apps/rungic_link_desktop/`）加 iOS 运行器，页面和 Mac、Android 共用、按窗口宽度排（宽度类见 `lib/src/ui/shell.dart`）。**第一阶段只管应用在前台时**：配对、短信、电话（来电与通话界面交给 CallKit，声音转到 iPhone）、应用活着时的通知。应用到后台后不假装还连着：连接随系统挂起断开，回到前台再连；后台来电和短信靠推送，是第二阶段，设计见 [125](125-rungic-link-push.md)。只在模拟器上跑过，**没在真机上试过**。
+同一个 Flutter 应用（`apps/rungic_link_desktop/`）加 iOS 运行器，页面和 Mac、Android 共用、按窗口宽度排（宽度类见 `lib/src/ui/shell.dart`）。**第一阶段管应用在前台时**：配对、短信、电话（来电与通话界面交给 CallKit，声音转到 iPhone）、应用活着时的通知。应用到后台后不假装还连着：连接随系统挂起断开，回到前台再连。**第二阶段**（见下面“后台：推送”和 [125](125-rungic-link-push.md)）让后台的来电和短信经推送到达：来电是 VoIP 推送、报给 CallKit 后再连网关，短信是加密的提醒推送、由通知服务扩展解开显示。只在模拟器上跑过，**没在真机上试过**。
 
 ### 代码位置
 
 - `packages/rungic_link_native/`：Mac 和 iPhone 共用的 Swift（Flutter 插件，`sharedDarwinSource`，Swift Package Manager）。`RungicLinkCore` 接 `rungic_link/native` 上两边相同的方法（`keychainRead/Write`、`notify/unnotify`、`audio*`、`micInfo`、`micRequestAccess`）和 `rungic_link/microphone` 事件通道；`Keychain`、`LinkNotifications`（UNUserNotificationCenter，短信可回复，来电可接听挂断）、`CallAudioEngine`（原 `macos/Runner/CallAudioEngine.swift` 搬来，CoreAudio 的设备绑定只在 macOS）、`AudioInputs`（只 macOS）、`AudioRoute`（只 iOS：AVAudioSession）。两个运行器各留自己的处理器，先问 `RungicLinkCore.handle`，再处理本平台的方法；通道名和参数与以前一样，Dart 不用分平台。
 - `ios/Runner/RungicLinkNative.swift`：iPhone 的通道处理。菜单栏、窗口、拖放、按键捕获、在 Finder 中显示没有对应，回空（和 Android 一样）；`deviceName` 回 `UIDevice.current.name`（iOS 16 起没有专门授权时是机型名“iPhone”）。
-- `ios/Runner/CallKitCalls.swift`：CallKit。
-- Dart：`LinkCapabilities.ios`（`lib/src/platform/capabilities.dart`：没有菜单栏、拖放、按键捕获、文件管理器，触屏优先，`systemCallUi`）；`CallCenter(systemCallUi: true)` 时响铃的来电不发通知，改用 `NativeBridge.reportCalls`（方法 `calls`）报给 CallKit。
+- `ios/Runner/CallKitCalls.swift`：CallKit（也管推送来的、还没确认的来电，见 125 §6.3）。
+- `ios/Runner/LinkPush.swift`（PushKit、APNs 令牌、前后台）、`ios/Shared/PushSeal.swift`（推送密钥与解密，应用和扩展共用）、`ios/NotificationService/`（通知服务扩展，bundle `com.kevinzhow.rungiclink.notificationservice`）：第二阶段的推送。
+- `ios/Runner/AppDelegate.swift`、`SceneDelegate.swift`：Flutter 引擎在 `AppDelegate` 里显式建（VoIP 推送在没有窗口场景时拉起应用，Dart 也得跑），场景只放 `FlutterViewController(engine:)`；没有 storyboard 入口。
+- Dart：`LinkCapabilities.ios`（`lib/src/platform/capabilities.dart`：没有菜单栏、拖放、按键捕获、文件管理器，触屏优先，`systemCallUi`，`pushes`）；`CallCenter(systemCallUi: true)` 时响铃的来电不发通知，改用 `NativeBridge.reportCalls`（方法 `calls`）报给 CallKit；`lib/src/app/push_registration.dart` 每次连上发 `push.register`（§5.5），前后台发 `push.away`，VoIP 推送后马上连网关。
 
 ### 电话：CallKit
 
-- Flutter 每次通话变化都发 `calls`：`{calls: [{id, number, state, incoming, here}]}`，只含未结束的通话，`here` 是声音在这台设备上（或已要求接管）的通话。
+- Flutter 每次通话变化都发 `calls`：`{calls: [{id, number, state, incoming, here}], online, seen}`，只含未结束的通话，`here` 是声音在这台设备上（或已要求接管）的通话；`online` 是此刻连着手机，`seen` 是这份清单回应的是第几次 VoIP 推送之后的请求（推送来的来电只在这之后的清单里没有时才结束，125 §6.3）。
 - 原生一侧按这份清单对 CallKit：新的响铃来电 `reportNewIncomingCall`；本机发起或接管声音的去电走 `CXStartCallAction`，接通时 `reportOutgoingCall(connectedAt:)`；手机上已经没有的通话以 `remoteEnded` 结束，在手机上接了、声音不在这里的以 `answeredElsewhere` 结束（接听后 5 秒内不算）。
 - CallKit 上的按钮回到 Flutter 时和 Mac 通知的按钮同一个方法：`notificationAction`，`action` 为 `answer`、`hangup` 或 `dtmf`（键在 `text`），`info.call` 是通话 id；Flutter 照旧调 `call.answer`、`call.hangup`、`call.dtmf`。静音和保持在 CallKit 里拒绝（网关没有静音，见上文“电话”）。被拒绝或已结束的通话不再报给 CallKit，以免系统结束后又报一遍、再挂一遍。
 - 声音：CallKit 管音频会话的激活。接管声音时引擎先等 `didActivate`（最多 3 秒，超时自己 `setActive`），没有 CallKit 通话时（麦克风测试）自己激活。会话类别 `playAndRecord`，模式 `voiceChat`（系统的回声消除），允许蓝牙免提。电话页的“扬声器”（`audioSpeaker`）用 `overrideOutputAudioPort`，每次开始通话声音时回到听筒。
@@ -529,9 +540,11 @@ Kevin：“我们的界面要响应式”。界面按**窗口宽度**分三档�
 
 - `NSLocalNetworkUsageDescription` 与 `NSBonjourServices: _rungic-link._tcp`：局域网里找手机（§2）。
 - `NSMicrophoneUsageDescription`：通话声音转到 iPhone 时用麦克风。
-- `UIBackgroundModes: audio, voip`：CallKit 要求 `voip`（没有它 callservicesd 拒绝建立 CallKit 来源，模拟器日志 `hasVoIPBackgroundMode=0`）；`audio` 是为了通话中切到后台时声音不断（没在真机上验证）。两者都只在 Info.plist，不用在开发者后台开能力。
+- `UIBackgroundModes: audio, remote-notification, voip`：CallKit 要求 `voip`（没有它 callservicesd 拒绝建立 CallKit 来源，模拟器日志 `hasVoIPBackgroundMode=0`），PushKit 也靠它；`audio` 是为了通话中切到后台时声音不断（没在真机上验证）；`remote-notification` 是第二阶段的推送。
+- `AppIdentifierPrefix`（团队前缀，构建时展开，钥匙串共享组用）和 `RLPushEnvironment`（构建设置 `RL_PUSH_ENVIRONMENT`：Debug 为 `sandbox`，Release、Profile 为 `production`）。
 - 钥匙串：服务 `com.rungic.link`，在 iOS 上加 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`（开机解锁过一次后可读，不进备份、不迁到别的设备）。
-- Bundle id `com.kevinzhow.rungiclink`，团队 ZF6B5F34CY，自动签名。第一阶段不需要推送能力。
+- 推送的密钥存在钥匙串访问组 `<团队>.com.kevinzhow.rungiclink.shared`（服务 `com.kevinzhow.rungiclink.push`），应用和通知服务扩展共用；应用的第一个访问组仍是自己的 app id，上面的身份私钥不受影响。
+- Bundle id `com.kevinzhow.rungiclink`，团队 ZF6B5F34CY，自动签名。授权文件 `ios/Runner/Runner.entitlements`：`aps-environment`、两个钥匙串访问组；扩展 `ios/NotificationService/NotificationService.entitlements`：共享访问组。扩展的 App ID 和描述文件由 Xcode 自动签名（`-allowProvisioningUpdates`）在开发者后台建好，App ID 上的推送能力构建 1 时已开着（见 125 §10.3）。
 
 ### 远程桌面与 Android 画面
 
@@ -541,14 +554,17 @@ RemoteSurfaceKit 的 RDP 引擎（librdpbridge 与纹理插件）没有 iOS 版�
 
 - 模拟器没有来电界面应用：CallKit 接受了来电，约 0.2 秒后 callservicesd 以 `disconnect reason: 55` 结束它（日志里打不开 `facetime://?launchForIncomingCall=1`，找不到 `com.apple.facetime`），去电同样。CallKit 的界面和按钮只能在真机上看。
 - 模拟器的输入是 0 Hz：`AVAudioEngine` 的输入格式无效，打开语音处理或装采集点都会抛 ObjC 异常让应用崩溃。现在先检查输入格式，无效时按“没有麦克风”处理（上行发静音，`reason: noDevice`），下行照常播放。
-- 通知权限的系统提示框 simctl 授不了、Flutter 点不到，模拟器截图里一直在。
+- 通知权限的系统提示框 simctl 授不了、Flutter 点不到；第一阶段的截图里一直在，第二阶段的证据脚本用一个不提交的 XCUITest 在 SpringBoard 上点“允许”。
+- iOS 27.3 模拟器（Apple 芯片的 Mac）拿得到真的 APNs sandbox 令牌（提醒和 PushKit 都有），经真中继推来的通知会调起通知服务扩展；`xcrun simctl push` 的模拟推送能显示，但**不**调起通知服务扩展。
+- `flutter test` 跑完集成测试会卸载应用，推送都得在测试进行中发。
 
 ### 检查
 
-`test/capabilities_test.dart`（iPhone 的能力；来电走 CallKit 不发通知，CallKit 的接听、按键、挂断到手机；Mac 上照旧是通知）。模拟器上的整段（真网关 + 契约替身，配对、短信、来电报给 CallKit、经 `rl-audio/1` 的声音、远程桌面页）是不提交的集成测试，证据在 Mac mini `/Volumes/Data/tmp/Alice/rl-ios/evidence/run12/`。
+`test/capabilities_test.dart`（iPhone 的能力；来电走 CallKit 不发通知，CallKit 的接听、按键、挂断到手机；Mac 上照旧是通知）；`test/push_registration_test.dart`（第二阶段：连上就登记、没有令牌或授权不登记、前后台、VoIP 推送后马上连）；网关一侧 `tools/tests/test_rungic_link_push.py`。模拟器上的整段（真网关 + 契约替身，配对、短信、来电报给 CallKit、经 `rl-audio/1` 的声音、远程桌面页）是不提交的集成测试，证据在 Mac mini `/Volumes/Data/tmp/Alice/rl-ios/evidence/run12/`；第二阶段经真中继和 APNs sandbox 推到模拟器的证据在 `evidence/push3/`，结果见 125 §11。
 
 ### 实机验收（未做）
 
 - CallKit 的来电界面、锁屏上接听、按键、挂断；CallKit 激活的音频会话里真实麦克风的采集和语音处理，对方听得到、没有回声。
 - 局域网发现（本地网络权限提示后找到 G100）；通知的回复、接听、挂断。
 - 应用切到后台、锁屏时连接断开，回到前台后重连。
+- 第二阶段（125 §12）：TestFlight 构建（production 环境）的推送登记和送达；锁屏时 VoIP 推送拉起应用、CallKit 来电界面、接听后连网关和通话声音；10 秒连不上时的“失败”和本地通知；被系统杀掉的应用被 VoIP 推送冷启动；锁屏时通知服务扩展解开短信。

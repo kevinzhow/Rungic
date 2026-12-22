@@ -10,6 +10,7 @@ import XCTVapor
 
 /// Starts the real server with TLS on an ephemeral port and talks to it with AsyncHTTPClient.
 /// All keys and certificates are generated here and live only in a temp directory.
+// covers: desktop.rungic-link-push/E5
 final class MutualTLSTests: XCTestCase {
     struct Identity {
         let key: P256.Signing.PrivateKey
