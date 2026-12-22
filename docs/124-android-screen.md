@@ -103,7 +103,7 @@ scrcpy 服务端（Shell 身份，APK 里的另一个 dex）◄─────�
 ## 7. 输入、剪贴板与文件（第 2 轮，2026-12-22）
 
 Kevin 的要求：远程桌面的 Android 要做到在电脑上跑 Android 模拟器的水平：虚拟的返回、主屏幕、菜单键，键盘映射，
-剪贴板同步，拖文件进去，取文件出来。本节是设计，实现见文末“实现（第 2 轮）”。
+剪贴板同步，拖文件进去，取文件出来。本节是设计，实现见 §7.7。
 
 参照的现成做法：Android 模拟器的工具栏和快捷键（下表），scrcpy 桌面端（剪贴板消息、`adb install`/`push` 式的文件放入），
 两者都是“电脑键盘的键 → Android KeyEvent，非 ASCII 字符另走一条路”。
@@ -227,6 +227,30 @@ rl-ctl 与 `rl-file/1`。界面（工具栏、快捷键、拖放、文件面板�
 - 安全窗口（FLAG_SECURE）照旧是黑的；拖进 APK 时 Android 可能弹“允许安装未知来源”，在画面上点允许即可（Shell 安装一般不弹）。
 - 拖文件到 Finder、取整个文件夹、在手机上新建/删除/改名不做。
 - 旋转只在竖屏、横屏之间切换（scrcpy 的语义）；画面尺寸随之变化，RDP 一侧是否跟上尺寸变化要实机核对。
+
+### 7.7 实现（第 2 轮）
+
+| 部分 | 文件 |
+| --- | --- |
+| Host：扫描码表、打字攒段、按住重复、scrcpy 剪贴板/旋转消息、本机控制口 | `agent/workspace/rungic-android-host` |
+| 网关：`android.rotate`、`android.clipboard.set`、推送 `android.clipboard`、`android.files.list`、`rl-file/1` | `agent/workspace/rungic_link/gateway.py`、`backends.py`（`AndroidBackend`）、`protocol.py` |
+| 设备后端：`files-list/read/write` | `SharedFiles.java`、`SharedPaths.java`（路径限制，纯 Java，`SharedPathsTest`），`DeviceDaemon.java` |
+| 平台传输：流式请求 `open_device` | `shared/platform/rungic_platform_transport.py` |
+| 电脑端：`AndroidDevice`、`ClipboardSync`、`Transfers` | `apps/rungic_link_desktop/lib/src/app/android_device.dart` |
+| 电脑端：按键翻译（快捷键、⌘ 当 Ctrl、交给输入法的键） | `lib/src/app/android_keyboard.dart` |
+| 电脑端：输入法连接、工具栏、文件面板、传输条、拖放提示 | `lib/src/ui/android_screen.dart`，接进 `desktop_page.dart` |
+| Mac 原生：⌘ 键截获、拖放、剪贴板 changeCount、在 Finder 中显示（通道 `rungic_link/android`） | `macos/Runner/AndroidScreenNative.swift`、`MainFlutterWindow.swift`；两份 entitlements 加 `files.downloads.read-write` |
+
+补充的细节：
+
+- 画面本身（SessionView）不拿焦点（`canRequestFocus: false`），外面一层 `AndroidInput` 拿：它开 Flutter 的文本输入
+  连接给 Mac 输入法，点画面就把焦点拿回来。
+- macOS 对和 ⌘ 同按的键可能不发抬起，所以 ⌘ 抬起时，和它同按的键（快捷键与 Ctrl 组合）一并在手机上松开。
+- 拖放：窗口内容是“桌面容器 → `FileDropView` → Flutter”，视频层仍插在容器里、`FileDropView` 之下；`FileDropView`
+  自己不接鼠标（hitTest 跳过自己），只在 Android 画面“在看”时接收文件。
+- 测试：`tools/tests/test_rungic_link_android.py`（Host、网关、传输），`android/app/tests/SharedPathsTest.java`，
+  `apps/rungic_link_desktop/test/android_screen_test.dart`（快捷键、⌘ 当 Ctrl、输入法提交、工具栏按住、剪贴板同步、
+  拖放分类、`rl-file/1` 推拉）。
 
 ## 8. 非 root 手机：电脑直接经 adb（设计，不实现）
 

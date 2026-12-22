@@ -23,6 +23,7 @@
 /* Begin PBXBuildFile section */
 		A1C0FFEE0000000000000003 /* CallAudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0FFEE0000000000000004 /* CallAudioEngine.swift */; };
 		A1C0FFEE0000000000000001 /* RungicLinkNative.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0FFEE0000000000000002 /* RungicLinkNative.swift */; };
+		A1C0FFEE0000000000000A01 /* AndroidScreenNative.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0FFEE0000000000000A02 /* AndroidScreenNative.swift */; };
 		331C80D8294CF71000263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C80D7294CF71000263BE5 /* RunnerTests.swift */; };
 		335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */ = {isa = PBXBuildFile; fileRef = 335BBD1A22A9A15E00E9071D /* GeneratedPluginRegistrant.swift */; };
 		33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC10F02044A3C60003C045 /* AppDelegate.swift */; };
@@ -65,6 +66,7 @@
 /* Begin PBXFileReference section */
 		A1C0FFEE0000000000000004 /* CallAudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallAudioEngine.swift; sourceTree = "<group>"; };
 		A1C0FFEE0000000000000002 /* RungicLinkNative.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RungicLinkNative.swift; sourceTree = "<group>"; };
+		A1C0FFEE0000000000000A02 /* AndroidScreenNative.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AndroidScreenNative.swift; sourceTree = "<group>"; };
 		331C80D5294CF71000263BE5 /* RunnerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RunnerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		331C80D7294CF71000263BE5 /* RunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTests.swift; sourceTree = "<group>"; };
 		333000ED22D3DE5D00554162 /* Warnings.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Warnings.xcconfig; sourceTree = "<group>"; };
@@ -174,6 +176,7 @@
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
 				A1C0FFEE0000000000000004 /* CallAudioEngine.swift */,
 				A1C0FFEE0000000000000002 /* RungicLinkNative.swift */,
+				A1C0FFEE0000000000000A02 /* AndroidScreenNative.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -384,6 +387,7 @@
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				A1C0FFEE0000000000000003 /* CallAudioEngine.swift in Sources */,
 				A1C0FFEE0000000000000001 /* RungicLinkNative.swift in Sources */,
+				A1C0FFEE0000000000000A01 /* AndroidScreenNative.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
