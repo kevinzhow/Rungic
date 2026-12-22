@@ -86,6 +86,42 @@ const _online = DeviceStatus(battery: 82, charging: false, network: 'wifi', sims
   Sim(subscription: 3, label: '中国移动'),
 ]);
 
+const _oneSim = DeviceStatus(battery: 82, charging: false, network: 'wifi', sims: [
+  Sim(subscription: 1, label: '中国电信', defaultSms: true, defaultVoice: true),
+]);
+
+/// The threads of Kevin's screenshot (2026-12-22, e.png), 中国电信 as subscription 1 and 中国移动 as
+/// 3; the open conversation (any address: the fake answers every sms.list alike) is 华为's.
+Map<String, Map<String, Object?>> _kevinSms() {
+  Map<String, Object?> thread(int id, String address, String text, Duration ago, {int unread = 0, int sub = 1, String box = 'inbox'}) =>
+      {'address': address, 'last': _sms(id, address, text, ago, read: unread == 0, sub: sub, box: box), 'count': unread + 2, 'unread': unread};
+  const huawei = '1069384151234';
+  return {
+    'sms.threads': {
+      'threads': [
+        thread(60, huawei, '【华为】验证码：175343，用于华为账号登录。转发给他人可能导致账号被盗，请勿泄露。', const Duration(minutes: 12), unread: 1),
+        thread(59, '1068496310001', '【荣耀】尊敬的开发者，您好！您于2026-12-21提交的应用已通过审核。', const Duration(minutes: 70), unread: 1),
+        thread(58, '1068947210002', '【小米】您的验证码：934958，本验证码5分钟内有效，请勿泄露。', const Duration(minutes: 90)),
+        thread(57, '+8613800138000', '好的，晚上七点楼下见。', const Duration(hours: 3), box: 'sent', sub: 3),
+        thread(56, '10086900', '尊敬的客户，您好！您于12月22日拨打了10086，如对服务满意请回复1。', const Duration(hours: 26), unread: 1, sub: 3),
+        thread(55, '1063020990103', '【vivo】开放平台短信验证码：851673，有效期10分钟。', const Duration(days: 2)),
+        thread(54, '1068501030002', '【OPPO】验证码：519912，30分钟内有效，请勿告知他人。', const Duration(days: 3)),
+        thread(53, '1063020990104', '【小米】小米账号10*****292登录验证码218846，请勿泄露。', const Duration(days: 4)),
+        thread(52, '10086', '【余额查询】尊敬的客户，您的138****1234账户余额为 56.20 元。', const Duration(days: 10), sub: 3),
+        thread(51, '1068479720001', '【妙见岛】您的验证码为：4575，请勿泄露于他人。', const Duration(days: 400), sub: 3),
+      ],
+    },
+    'sms.list': {
+      'messages': [
+        _sms(45, huawei, '【华为】验证码：416800，用于华为账号登录。转发给他人可能导致账号被盗，请勿泄露。', const Duration(hours: 3), sub: 1),
+        _sms(60, huawei, '【华为】验证码：175343，用于华为账号登录。转发给他人可能导致账号被盗，请勿泄露。', const Duration(minutes: 12), read: false, sub: 1),
+      ],
+    },
+    'call.status': {'calls': const [], 'accounts': _accounts},
+    'desktop.screens': {'screens': [{'id': 'desktop', 'state': 'ready'}]},
+  };
+}
+
 RecentCalls _recents(Directory dir) {
   final file = File('${dir.path}/recent-calls.json');
   RecentCall call(String number, String dir, Duration ago, int? talked) => RecentCall(
@@ -215,6 +251,39 @@ void main() {
         await _shot(tester, 'sms-sim-sheet-$look');
         await close(tester);
       }, skip: skip);
+
+      // Kevin's list on the Mac mini (2026-12-22, e.png): service numbers that sign with 【brand】,
+      // verification codes, two SIMs, unread and read. The open conversation is 华为's; the pointer
+      // rests on 小米's row, so the selected and the hovered row show together.
+      for (final (name, device) in [('sms-kevin', _online), ('sms-kevin-onesim', _oneSim)]) {
+        testWidgets('短信 as Kevin has it ($name)', (tester) async {
+          debugDefaultTargetPlatformOverride = TargetPlatform.macOS;     // hover highlights: a mouse platform
+          final services = fakeServices(fixtures: _kevinSms(), device: device, recents: _recents(tmp));
+          tester.view.physicalSize = _window;
+          tester.view.devicePixelRatio = 1;
+          tester.platformDispatcher.platformBrightnessTestValue = brightness;
+          addTearDown(tester.view.reset);
+          addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+          await tester.pumpWidget(RepaintBoundary(key: _frame, child: RungicLinkApp(services: services, home: LinkShell(services: services, initial: Section.sms))));
+          await services.calls.refresh();
+          await services.sms.refresh();
+          await settle(tester);
+          await _shot(tester, '$name-list-$look');
+          // A click, not a touch: a touch would turn hover highlights off.
+          final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+          await mouse.addPointer(location: const Offset(1000, 700));
+          await tester.pump();
+          await mouse.down(tester.getCenter(find.textContaining('用于华为账号登录').first));
+          await mouse.up();
+          await settle(tester);
+          await mouse.moveTo(tester.getCenter(find.textContaining('本验证码5分钟内有效').first));
+          await settle(tester);
+          await _shot(tester, '$name-open-$look');
+          await mouse.removePointer();
+          await close(tester);
+          debugDefaultTargetPlatformOverride = null;
+        }, skip: skip);
+      }
 
       // A pointer that has just come onto 电话: the frame 40 ms into its 100 ms fade, where the
       // fade from transparent black showed a grey darker than the hover fill (the flicker).
