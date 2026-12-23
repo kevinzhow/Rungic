@@ -3,6 +3,7 @@ program reads it, written in the kernel's list format, and the service wired int
 import importlib.machinery
 import importlib.util
 import json
+import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +27,16 @@ def test_a_bit_of_the_map_is_the_port_in_network_byte_order():
     assert rp.ports_in({34208 // 64: 1 << (34208 % 64), 52134 // 64: 1 << (52134 % 64)}) == {41093, 42699}
     assert rp.ports_in({0: 0}) == set()
     assert rp.ports_in({0: 1 << 63}) == {0x3f00}   # bit 63 is index 63, port 63 << 8
+
+
+# covers: apps.docker/E10
+def test_a_batch_snapshot_decodes_to_its_words():
+    rp = service()
+    keys = struct.pack('<3I', 0, 534, 814)
+    values = struct.pack('<3Q', 0, 1 << 32, 1 << 38)
+    assert rp.words(keys + values) == {534: 1 << 32, 814: 1 << 38}
+    assert rp.ports_in(rp.words(keys + values)) == {41093, 42699}
+    assert rp.words(b'') == {}
 
 
 # covers: apps.docker/E10

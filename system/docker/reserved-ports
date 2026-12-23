@@ -41,6 +41,7 @@ NR_BPF = {'aarch64': 280, 'x86_64': 321}.get(os.uname().machine)
 BUSY = 1.0      # seconds between passes while a rootless dockerd runs
 IDLE = 5.0      # while none does
 NO_MAP = 60.0   # while the phone has no such map
+RESCAN = 10.0   # a full look at the processes at least this often, even when none started
 
 _libc = ctypes.CDLL(None, use_errno=True)
 
@@ -104,7 +105,8 @@ class BlockedPorts:
 
     def __init__(self):
         self.fd = None
-        self.entries = 0
+        self.raw = None
+        self.ports = frozenset()
 
     def find(self):
         start = 0
@@ -135,50 +137,62 @@ class BlockedPorts:
             kind, _, key_size, value_size, entries = struct.unpack_from('<5I', info, 0)
             name = info.raw[24:40].split(b'\0', 1)[0]
             if (name, kind, key_size, value_size) == (MAP_NAME, BPF_MAP_TYPE_ARRAY, 4, 8):
+                # One batch lookup per pass into buffers made once (the pass runs every second).
                 self.fd, self.entries = fd, entries
+                self.keys = (ctypes.c_uint32 * entries)()
+                self.values = (ctypes.c_uint64 * entries)()
+                self.next_key = ctypes.c_uint32()
+                self.batch = ctypes.create_string_buffer(128)
+                struct.pack_into('<QQQQII', self.batch, 0, 0, ctypes.addressof(self.next_key),
+                                 ctypes.addressof(self.keys), ctypes.addressof(self.values), entries, fd)
+                self.raw = None
                 return True
             os.close(fd)
 
     def read(self):
+        """The blocked ports, or None when the phone has no such map."""
         if self.fd is None and not self.find():
             return None
         try:
-            return frozenset(ports_in(self.words()))
+            raw = self.snapshot()
         except OSError:
             os.close(self.fd)   # replaced (netd restarted): look it up again next time
             self.fd = None
             raise
+        if raw != self.raw:
+            self.raw = raw
+            self.ports = frozenset(ports_in(words(raw)))
+        return self.ports
 
-    def words(self):
-        keys = (ctypes.c_uint32 * self.entries)()
-        values = (ctypes.c_uint64 * self.entries)()
-        out = ctypes.c_uint32()
-        attr = ctypes.create_string_buffer(128)
-        struct.pack_into('<QQQQII', attr, 0, 0, ctypes.addressof(out), ctypes.addressof(keys),
-                         ctypes.addressof(values), self.entries, self.fd)
+    def snapshot(self):
+        """The map's keys (4 bytes each) followed by its values (8 bytes each)."""
+        struct.pack_into('<I', self.batch, 32, self.entries)   # count: the kernel overwrites it
         try:
-            bpf(BPF_MAP_LOOKUP_BATCH, attr)
+            bpf(BPF_MAP_LOOKUP_BATCH, self.batch)
         except OSError as error:
-            if error.errno == errno.ENOENT:     # the end of the map before count: count says how many
-                pass
-            elif error.errno in (errno.EINVAL, 524):   # no batch lookup (524: the kernel's ENOTSUPP)
-                return self.words_one_by_one()
-            else:
+            if error.errno in (errno.EINVAL, 524):   # no batch lookup (524: the kernel's ENOTSUPP)
+                return self.snapshot_one_by_one()
+            if error.errno != errno.ENOENT:          # ENOENT: the map ended first; count says how many
                 raise
-        count = struct.unpack_from('<I', attr, 32)[0]
-        return {keys[i]: values[i] for i in range(count) if values[i]}
+        count = struct.unpack_from('<I', self.batch, 32)[0]
+        return bytes(self.keys)[:count * 4] + bytes(self.values)[:count * 8]
 
-    def words_one_by_one(self):
-        words = {}
-        key, value = ctypes.c_uint32(), ctypes.c_uint64()
+    def snapshot_one_by_one(self):
         attr = ctypes.create_string_buffer(128)
         for index in range(self.entries):
-            key.value = index
-            struct.pack_into('<IIQQ', attr, 0, self.fd, 0, ctypes.addressof(key), ctypes.addressof(value))
+            self.keys[index] = index
+            struct.pack_into('<IIQQ', attr, 0, self.fd, 0, ctypes.addressof(self.keys) + 4 * index,
+                             ctypes.addressof(self.values) + 8 * index)
             bpf(BPF_MAP_LOOKUP_ELEM, attr)
-            if value.value:
-                words[index] = value.value
-        return words
+        return bytes(self.keys) + bytes(self.values)
+
+
+def words(raw):
+    """{key: value} of the words that are not 0, from BlockedPorts.snapshot()."""
+    count = len(raw) // 12
+    keys = memoryview(raw)[:count * 4].cast('I')
+    values = memoryview(raw)[count * 4:].cast('Q')
+    return {keys[i]: values[i] for i in range(count) if values[i]}
 
 
 def docker_namespaces():
@@ -226,6 +240,13 @@ def write_ports(path, ports):
         os.close(fd)
 
 
+def newest_pid():
+    """The last process id handed out in our pid namespace; the same as before: no process started
+    since (one in a nested pid namespace, as in a container, counts here too)."""
+    with open('/proc/loadavg', 'rb') as loadavg:
+        return loadavg.read().split()[-1]
+
+
 DONE, GONE, FAILED = 0, 2, 1
 
 
@@ -268,6 +289,7 @@ def main():
     written = {}   # network namespace inode -> the blocked ports last written there
     failed = {}    # network namespace inode -> the blocked ports a write failed with
     problem = None
+    found, running, newest, scanned = {}, False, None, 0.0
     while True:
         try:
             now = blocked.read()
@@ -287,10 +309,15 @@ def main():
             log(f'blocked ports: {len(now)}; added {ranges(now - ports) or "none"}; '
                 f'removed {ranges(ports - now) or "none"}')
             ports = now
-        found, running = docker_namespaces()
-        for record in (written, failed):
-            for gone in record.keys() - found.keys():
-                del record[gone]
+        # Namespaces come with new processes: look at all of them only when one started (or now and
+        # then); that look is most of a pass's cost.
+        latest = newest_pid()
+        if latest != newest or time.monotonic() - scanned >= RESCAN:
+            newest, scanned = latest, time.monotonic()
+            found, running = docker_namespaces()
+            for record in (written, failed):
+                for gone in record.keys() - found.keys():
+                    del record[gone]
         for namespace, pid in found.items():
             before = written.get(namespace)
             if before == ports or failed.get(namespace) == ports:
@@ -303,6 +330,8 @@ def main():
                 written[namespace] = ports
             elif result == FAILED:
                 failed[namespace] = ports   # logged; tried again when the ports change
+            else:
+                newest = None               # the process went away: look again next pass
         time.sleep(BUSY if running else IDLE)
 
 
