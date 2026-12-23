@@ -42,7 +42,7 @@ K8 上，在 8G 内存上限、4 个 worker 的条件下，从零构建约 4 分
 - GPU：`/dev/dri/renderD128` 上的 Venus 能用，报出 `Virtio-GPU Venus (Adreno (TM) 829)`，Mesa 26.1.6。EGL/GL 只有 llvmpipe；gbm 报 `virtio_gpu: driver missing`；强制用 Zink 也落回 llvmpipe；`vkcube --wsi wayland` 段错误。所以 KWin 和 Qt 只能用 CPU 合成（`KWIN_COMPOSE=Q`，`QT_QUICK_BACKEND=software`）。
 - 音频：声卡 "Appine Virtual Audio"，播放设备 pcmC0D0p 有 16 个子流。没有录音设备。
 
-## 5. X70 上的运行结果（2026-12-23 05:49–06:13Z）
+## 4. X70 上的运行结果（2026-12-23 05:49–06:13Z）
 
 **第 0 步：上游 CI 调试包，不改 Appine。**
 - foot 能在 Appine 窗口里出像素。
@@ -74,7 +74,7 @@ K8 上，在 8G 内存上限、4 个 worker 的条件下，从零构建约 4 分
 ![图 3 第 1 步：--android-host 与 foot](images/126/step1-android-host-foot.jpg)
 ![图 4 第 1 步：--android-host 与 Plasma](images/126/step1-android-host-plasma.jpg)
 
-## 6. 待办与差距
+## 5. 待办与差距
 
 - Rungic 这边：写一个不靠 systemd 的会话启动脚本（`desktop/session` 依赖 `systemctl --user`，Appine 不跑 systemd）；GPU 环境用 CPU 合成；PulseAudio 改接 Appine 的 ALSA（`module-alsa-sink`），不再走 Termux 隧道。
 - Appine 这边，以后再做：dmabuf/PRIME 与客体 GL（L）；录音（M）；通用的宿主 socket 注册，让 `platform.sock` 和 `\0com.rungic.device.v1` 不改代码就能用（M）。
