@@ -87,7 +87,7 @@ Rect _groundOf(WidgetTester tester, Finder of, Color color) {
 RungicColors _colors(WidgetTester tester) => RungicTheme.of(tester.element(find.byType(LinkShell))).colors;
 
 void main() {
-  // covers: desktop.rungic-link-android-client/E7
+  // covers: desktop.rungic-link-android-client/E9
   testWidgets('compact: the sections bar paints under the navigation bar, its buttons stay above it', (tester) async {
     for (final bottom in [_navBar, 24.0]) {                  // three buttons, the gesture bar
       await _show(tester, _portrait, padding: EdgeInsets.only(top: _statusBar, bottom: bottom));
@@ -105,7 +105,7 @@ void main() {
     }
   });
 
-  // covers: desktop.rungic-link-android-client/E7
+  // covers: desktop.rungic-link-android-client/E9
   testWidgets('a page inside the frame sees no padding the frame has already taken', (tester) async {
     await _show(tester, _portrait, padding: EdgeInsets.only(top: _statusBar, bottom: _navBar));
     final page = tester.element(find.byType(IndexedStack));
@@ -116,7 +116,7 @@ void main() {
     await _close(tester);
   });
 
-  // covers: desktop.rungic-link-android-client/E7
+  // covers: desktop.rungic-link-android-client/E9
   testWidgets('landscape with a cut-out: the rail paints under the status bar and the cut-out, the page clears the navigation bar', (tester) async {
     await _show(tester, _landscape,
                 padding: const EdgeInsets.only(left: _cutout, top: _statusBar, right: _navBar));
@@ -136,7 +136,7 @@ void main() {
     await _close(tester);
   });
 
-  // covers: desktop.rungic-link-android-client/E7
+  // covers: desktop.rungic-link-android-client/E9
   testWidgets('the keyboard: the composer sits on it, not on it plus the navigation bar', (tester) async {
     const keyboard = 320.0;
     // Android reports the keyboard as a view inset; the navigation bar's padding under it is then
@@ -154,7 +154,7 @@ void main() {
     await _close(tester);
   });
 
-  // covers: desktop.rungic-link-android-client/E7
+  // covers: desktop.rungic-link-android-client/E9
   testWidgets('the remote desktop page: ground to the edges, header and picture in the safe area', (tester) async {
     final services = await _show(tester, _portrait, padding: EdgeInsets.only(top: _statusBar, bottom: _navBar),
                                  section: Section.desktop);
@@ -177,7 +177,45 @@ void main() {
     await _close(tester);
   });
 
-  // covers: desktop.rungic-link-android-client/E7
+  // covers: desktop.rungic-link-android-client/E9
+  testWidgets('the picture takes the screen edges from the back gesture only while the remote desktop page is on screen',
+              (tester) async {
+    void become(List<AppLifecycleState> states) => states.forEach(tester.binding.handleAppLifecycleStateChanged);
+    become([AppLifecycleState.resumed]);
+    final asks = <Object?>[];
+    final services = await _show(tester, _portrait, padding: EdgeInsets.only(top: _statusBar, bottom: _navBar),
+                                 section: Section.desktop);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('rungic_link/native'), (call) async {
+      if (call.method == 'edgeGestures') asks.add((call.arguments as Map)['picture']);
+      return null;
+    });
+    addTearDown(muteNativeChannels);
+    // The app's start and the shell's pages keep the system's edge swipe.
+    expect(asks, isEmpty);
+    unawaited(Navigator.of(tester.element(find.byType(LinkShell))).push(
+      PageRouteBuilder<void>(pageBuilder: (_, _, _) => DesktopPage(services: services)),
+    ));
+    await tester.pump();
+    expect(asks, [true]);
+    await tester.pump(const Duration(milliseconds: 400));
+    // Away: the edges are the system's (another app, the launcher); back: the picture's again.
+    become([AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+    expect(asks, [true, false]);
+    become([AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+    expect(asks, [true, false, true]);
+    // 断开并返回: given back at the pop, before the exit transition, and never asked for again.
+    await tester.tap(find.descendant(of: find.byType(DesktopPage), matching: find.byType(RIconButton)).first);
+    await tester.pump();
+    expect(asks.sublist(3), [false]);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(DesktopPage), findsNothing);
+    become([AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+    become([AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+    expect(asks.sublist(3), everyElement(isFalse));
+    await _close(tester);
+  });
+
+  // covers: desktop.rungic-link-android-client/E9
   testWidgets('a choice sheet: its ground under the navigation bar, every choice above it', (tester) async {
     await _show(tester, _portrait, padding: EdgeInsets.only(top: _statusBar, bottom: _navBar));
     unawaited(showRChoiceSheet<int>(
@@ -223,7 +261,7 @@ void main() {
     await _close(tester);
   });
 
-  // covers: desktop.rungic-link-android-client/E7
+  // covers: desktop.rungic-link-android-client/E9
   testWidgets('the system bars are see-through, with icons that read on the light and the dark look', (tester) async {
     for (final (brightness, icons) in [(Brightness.light, Brightness.dark), (Brightness.dark, Brightness.light)]) {
       await _show(tester, _portrait, padding: EdgeInsets.only(top: _statusBar, bottom: _navBar), brightness: brightness);
@@ -242,7 +280,7 @@ void main() {
     }
   });
 
-  // covers: desktop.rungic-link-android-client/E7
+  // covers: desktop.rungic-link-android-client/E9
   testWidgets('every platform asks to draw under the system bars, at start and on each return', (tester) async {
     final asks = <Object?>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {

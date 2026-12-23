@@ -72,10 +72,18 @@ class _DesktopPageState extends State<DesktopPage> {
   /// Touch-first: the keyboard for Android's picture is open (the toolbar's 键盘).
   bool _keyboardOpen = false;
 
+  /// Asks the picture's edges back while the app is away, and for them again on its return.
+  late final AppLifecycleListener _away;
+
+  /// The route is being popped: the edges are the system's again for good.
+  bool _leaving = false;
+
   @override
   void initState() {
     super.initState();
     _seeThrough(1);
+    _edges(true);
+    _away = AppLifecycleListener(onHide: () => _edges(false), onResume: () => _edges(true));
     _events = widget.services.link.events.listen(_event);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _open();
@@ -88,6 +96,14 @@ class _DesktopPageState extends State<DesktopPage> {
   void _seeThrough(int by) {
     if (!widget.services.capabilities.videoBelow) return;
     scheduleMicrotask(() => RungicFrame.seeThrough.value += by);
+  }
+
+  /// The middle of the left and right edges goes to the picture only while this page is on screen
+  /// (docs/123 “边到边”): not at the app's start, not on any other page, not after a pop or while
+  /// the app is in the background. Everywhere else the system's edge swipe goes back, as on iOS.
+  void _edges(bool picture) {
+    if (picture && (_leaving || !mounted)) return;
+    unawaited(widget.services.native.pictureTakesEdges(picture));
   }
 
   Future<void> _listScreens() async {
@@ -121,6 +137,8 @@ class _DesktopPageState extends State<DesktopPage> {
   @override
   void dispose() {
     _seeThrough(-1);
+    _away.dispose();
+    _edges(false);
     unawaited(_events?.cancel());
     _close();
     _lockFocus.dispose();
@@ -480,10 +498,18 @@ class _DesktopPageState extends State<DesktopPage> {
   /// A route of its own, outside LinkShell, in its own REdgeFrame: the frame paints the ground
   /// under the system's bars (the picture's hole is cleared in it, RungicFrame.seeThrough); the
   /// header, the picture and its toolbar stay in the safe area, above the soft keyboard. Not
-  /// immersive: the system's bars stay, so an edge swipe on the picture is never taken by the
-  /// system first and 返回 / Home keep working as everywhere else (docs/123 “边到边”).
+  /// immersive: the system's bars stay and 返回 / Home keep working; only the middle of the left
+  /// and right edges goes to the picture while the page is on screen ([_edges]; docs/123 “边到边”).
+  /// A pop gives those edges back at once, before the route's exit transition ends.
   @override
-  Widget build(BuildContext context) => REdgeFrame(body: _page());
+  Widget build(BuildContext context) => PopScope<void>(
+    onPopInvokedWithResult: (popped, _) {
+      if (!popped) return;
+      _leaving = true;
+      _edges(false);
+    },
+    child: REdgeFrame(body: _page()),
+  );
 
   Widget _page() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,

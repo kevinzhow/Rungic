@@ -33,6 +33,8 @@ import java.util.concurrent.Executors
  * - `backgroundInfo`, `backgroundAsk`, `openAppSettings`: staying connected in the background
  *   (BackgroundCare: battery optimisation, the maker's autostart setting), Settings' 后台运行.
  * - `pushInfo`, `pushWoken`; `pushChanged` and `pushWake` to Dart: FCM pushes (LinkPush), as iOS.
+ * - `edgeGestures`: the left and right edges go to the remote desktop's picture instead of the
+ *   system's back gesture while DesktopPage is on screen (EdgeGestures).
  *
  * Registered once on the application's engine (LinkApplication), not per activity.
  */
@@ -46,6 +48,7 @@ class LinkNative(private val app: LinkApplication, messenger: BinaryMessenger) :
     private val store = SecretStore(app)
     private val audio = CallAudio(app) { app.telecom.ownsAudio }
     private var microphoneSink: EventChannel.EventSink? = null
+    private val edges = EdgeGestures()
 
     init {
         channel.setMethodCallHandler(this)
@@ -131,6 +134,10 @@ class LinkNative(private val app: LinkApplication, messenger: BinaryMessenger) :
                 }
             }
             "pushWoken" -> result.success(app.push.lastWake)
+            "edgeGestures" -> {
+                edges.set(app.activity, call.argument<Boolean>("picture") == true)
+                result.success(null)
+            }
             "backgroundInfo" -> result.success(app.background.info())
             "backgroundAsk" -> result.success(app.background.openBatterySettings())
             "openAppSettings" -> {

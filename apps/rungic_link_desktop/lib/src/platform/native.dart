@@ -220,6 +220,18 @@ class NativeBridge {
   /// This app's page in the system settings (where makers keep their autostart switches).
   Future<void> openAppSettings() => _channel.invokeMethod('openAppSettings');
 
+  /// The middle of the screen's left and right edges goes to the remote desktop's picture ([on]) or
+  /// back to the system's back gesture (docs/123 “边到边”). DesktopPage asks the same on every
+  /// platform; only Android's half answers (a system edge gesture over the app's touches), and where
+  /// nothing answers nothing changes.
+  Future<void> pictureTakesEdges(bool on) async {
+    try {
+      await _channel.invokeMethod<void>('edgeGestures', {'picture': on});
+    } on MissingPluginException {
+      // No system edge gesture to hold back here.
+    }
+  }
+
   late final SecretStore keychain = _Keychain();
 
   late final NativeCallAudio callAudio = NativeCallAudio();
