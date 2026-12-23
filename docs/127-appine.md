@@ -168,8 +168,13 @@ KWin 报告 `Compositing Type: QPainter`，plasmashell 带 `QT_QUICK_BACKEND=sof
   - `GALLIUM_DRIVER=zink eglinfo -p wayland` 报 `zink Vulkan 1.4(Virtio-GPU Venus (Adreno (TM) 829))`，Wayland 平台上 Zink 能起来。
   - es2gears_wayland（Appine 把窗口铺满 2780x1264）：Zink 20 秒 2350 帧（约 118 fps，稳定在 120 左右），llvmpipe 1015 帧（约 51 fps）。
   - 运行中 10.5 秒的 CPU（Android `/proc/<pid>/stat`，以一个核为 100%）：Zink 时 Appine 主进程 102%、`:venus` 9%；llvmpipe 时主进程 341%、`:venus` 0%。
-  - 但 Zink 时屏幕上是黑的（运行中截图 `ev/shots/20261223T092115Z-s5-r2-zink-midrun.png`），llvmpipe 正常（`ev/shots/20261223T092140Z-s5-r2-llvmpipe-midrun.png`）。原因没查清。推测：Venus 没有 dma_buf 时走 WSI 的 CPU 图像路径，先把图像拷进一块专用（dedicated）的 host-visible 缓冲区再 memcpy 到 wl_shm（Mesa `wsi_common.c` 的 `wsi_create_buffer_blit_context`），而 Appine 的解码器补丁只给非专用的 host-visible 分配做 AHardwareBuffer 映射。
-  - 所以 R2 现在不能用。
+  - 但 Zink 时屏幕上是黑的（运行中截图 `ev/shots/20261223T092115Z-s5-r2-zink-midrun.png`），llvmpipe 正常（`ev/shots/20261223T092140Z-s5-r2-llvmpipe-midrun.png`）。
+  - 09:53Z 和 10:01Z 又查了两次（证据 `ev/20261223T095315Z-S6-r2-black-diag.txt`、`ev/20261223T100107Z-S7-r2-diag2.txt`）：
+    - `MESA_VK_WSI_DEBUG=linear` 和 `noshm` 也都是黑的，截图和默认设置的逐字节相同。
+    - 打开 `VN_DEBUG=result,init` 加 `MESA_LOG_LEVEL=debug`（发布版默认只打 info 级，不加这个看不到 Venus 的日志）：失败的 VkResult 只有 6 次 `vn_GetPhysicalDeviceImageFormatProperties2: VK_ERROR_FORMAT_NOT_SUPPORTED`，分配、映射、交换链、present 都没有报错。
+    - 离屏渲染是对的：surfaceless 的 pbuffer 上 glClear(0.25, 0.5, 0.75, 1) 再 glReadPixels，Zink（Venus）和 llvmpipe 读回的 4096 个像素都是 (64, 128, 191, 255)。
+    - 所以 GPU 执行和 Zink 自己的读回没问题，坏在 WSI 的软件 present 路径：GPU 图像先拷进 host-visible 缓冲区，再 memcpy 到 wl_shm（Mesa `wsi_common.c:3207`、`wsi_common_wayland.c:3217`）。原来猜的"解码器不给 dedicated 分配做映射"不太像：WSI 建交换链时就映射这块内存，被拒绝的话 `vn_MapMemory2` 会报错（`vn_device_memory.c:457-460`），日志里没有。具体坏在哪一步没查清（推测：GPU 写的内容没到客体映射的那份内存）。
+  - 所以 R2 现在不能用。R1 做成后 Venus 走 dma-buf 的 WSI 路径，不经过这段 CPU 拷贝（推测）。
 - R1，用 AHardwareBuffer 模拟 dma-buf：解码器报 dma_buf（drm modifier 只给 LINEAR），内核加 PRIME 和 dma-buf 文件，合成器加 linux-dmabuf 并把 AHardwareBuffer 导入成 EGLImage。粗估 2.5–3.5k 行（推测）。风险：Adreno 的图像要 UBWC，LINEAR 费带宽；隐式同步；两层翻译的性能没测。
 
 ## 7. 待办与差距
