@@ -164,7 +164,12 @@ KWin 报告 `Compositing Type: QPainter`，plasmashell 带 `QT_QUICK_BACKEND=sof
 
 剩下的路：
 
-- R2，不改 Appine：客户端用 Zink 画，Mesa 的 Wayland 软件路径（wl_shm）每帧拷回 CPU。还没测（`GALLIUM_DRIVER=zink eglinfo -p wayland`、es2gears_wayland 帧率）。只帮 GL 客户端，KWin 仍是 QPainter。
+- R2，不改 Appine：客户端用 Zink 画，Mesa 的 Wayland 软件路径（wl_shm）每帧拷回 CPU。只帮 GL 客户端，KWin 仍是 QPainter。X70 上测过（2026-12-23 09:21Z，证据 `ev/20261223T092058Z-S5-r2b-gears-pty.txt`）：
+  - `GALLIUM_DRIVER=zink eglinfo -p wayland` 报 `zink Vulkan 1.4(Virtio-GPU Venus (Adreno (TM) 829))`，Wayland 平台上 Zink 能起来。
+  - es2gears_wayland（Appine 把窗口铺满 2780x1264）：Zink 20 秒 2350 帧（约 118 fps，稳定在 120 左右），llvmpipe 1015 帧（约 51 fps）。
+  - 运行中 10.5 秒的 CPU（Android `/proc/<pid>/stat`，以一个核为 100%）：Zink 时 Appine 主进程 102%、`:venus` 9%；llvmpipe 时主进程 341%、`:venus` 0%。
+  - 但 Zink 时屏幕上是黑的（运行中截图 `ev/shots/20261223T092115Z-s5-r2-zink-midrun.png`），llvmpipe 正常（`ev/shots/20261223T092140Z-s5-r2-llvmpipe-midrun.png`）。原因没查清。推测：Venus 没有 dma_buf 时走 WSI 的 CPU 图像路径，先把图像拷进一块专用（dedicated）的 host-visible 缓冲区再 memcpy 到 wl_shm（Mesa `wsi_common.c` 的 `wsi_create_buffer_blit_context`），而 Appine 的解码器补丁只给非专用的 host-visible 分配做 AHardwareBuffer 映射。
+  - 所以 R2 现在不能用。
 - R1，用 AHardwareBuffer 模拟 dma-buf：解码器报 dma_buf（drm modifier 只给 LINEAR），内核加 PRIME 和 dma-buf 文件，合成器加 linux-dmabuf 并把 AHardwareBuffer 导入成 EGLImage。粗估 2.5–3.5k 行（推测）。风险：Adreno 的图像要 UBWC，LINEAR 费带宽；隐式同步；两层翻译的性能没测。
 
 ## 7. 待办与差距
