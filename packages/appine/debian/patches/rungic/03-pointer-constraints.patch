@@ -1,0 +1,1411 @@
+From: Alice <alice@raft.local>
+Date: Wed, 23 Dec 2026 14:37:31 +0900
+Subject: wayland: add zwp_pointer_constraints_v1 and
+ zwp_relative_pointer_manager_v1
+
+KWin's nested Wayland backend requires zwp_pointer_constraints_v1, and offers
+its pointer lock (Right Ctrl) only when zwp_relative_pointer_manager_v1 is
+advertised as well. lock_pointer and confine_pointer now create oneshot or
+persistent constraints with a region; set_region and
+set_cursor_position_hint are applied on the surface's next commit, and a
+second constraint on a surface is the already_constrained error. A constraint
+becomes active (locked / confined) while the pointer focus is on its surface
+or on one of the surface's subsurfaces (a nested KWin locks its main surface
+while the pointer is over its subsurface layers) and the pointer is inside
+its region; it ends (unlocked / unconfined) when focus or region no longer
+allow it or its surface is destroyed, and a oneshot constraint is then
+defunct. While locked the cursor stays put and host motion reaches the client
+only as relative motion; destroying a lock moves the cursor to its hint. While
+confined the cursor is clamped to the region. Relative pointers receive host
+pointer deltas (touchpad deltas, or differences of absolute mouse positions)
+for the focused client.
+
+Origin: vendor
+Forwarded: no
+Last-Update: 2026-12-23
+X-Rungic-Status: Pending
+X-Rungic-Tests: L1: cargo test -p appine-wayland locked_pointer_activates_on_focus_holds_cursor_and_oneshot_ends_on_focus_loss confined_pointer_clamps_to_region_follows_subsurfaces_and_region_commits locked_pointer_hint_warps_cursor_on_destroy_and_second_constraint_is_an_error fuzz_layer_b_stateful_protocol; runtime: KWin nested on the X70 (docs/126)
+X-Rungic-Docs: docs/126
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .agents/maps/wayland.md                     |   4 +-
+ core/wayland/src/compositor.rs              |   4 +-
+ core/wayland/src/protocol.rs                |  56 +++
+ core/wayland/src/state/core_proto.rs        |   7 +-
+ core/wayland/src/state/mod.rs               |  56 ++-
+ core/wayland/src/state/seat.rs              | 531 +++++++++++++++++++++++++++-
+ core/wayland/tests/compositor.rs            | 298 +++++++++++++++-
+ core/wayland/tests/fuzz/stateful_actions.rs |  97 ++++-
+ core/wayland/tests/fuzz/stateful_fuzz.rs    |   7 +
+ docs/gui.md                                 |   2 +
+ 10 files changed, 1041 insertions(+), 21 deletions(-)
+
+diff --git a/.agents/maps/wayland.md b/.agents/maps/wayland.md
+index 9fccd70..0a91016 100644
+--- a/.agents/maps/wayland.md
++++ b/.agents/maps/wayland.md
+@@ -12,7 +12,7 @@
+ `wayland` (`core/wayland/`, crate `appine-wayland`) implements Appine's pure-Rust Wayland compositor behind `appine_kernel::display::{DisplayBackend, DisplayConnection}` with no new external dependencies (depending only on workspace-internal `appine-kernel` and `appine-hal` plus the workspace's `libc` crate):
+ 
+ - Accepts guest Wayland clients off the kernel BKL via `ClientTransport` (`DisplayConnection`) and processes binary Wayland wire framing, object lifecycle, and protocol state transitions on a dedicated `appine-wayland` worker thread.
+-- Advertises 13 globals in `GLOBALS` (`protocol.rs`): `wl_compositor` v5, `wl_subcompositor` v1, `wl_shm` v1, `wl_output` v4, `wl_seat` v8, `xdg_wm_base` v6, `zxdg_decoration_manager_v1` v1, `wp_viewporter` v1, `wp_fractional_scale_manager_v1` v1, `wl_data_device_manager` v3, `zwp_text_input_manager_v3` v1, `wp_presentation` v2, and `wp_single_pixel_buffer_manager_v1` v1.
++- Advertises 15 globals in `GLOBALS` (`protocol.rs`): `wl_compositor` v5, `wl_subcompositor` v1, `wl_shm` v1, `wl_output` v4, `wl_seat` v8, `xdg_wm_base` v6, `zxdg_decoration_manager_v1` v1, `wp_viewporter` v1, `wp_fractional_scale_manager_v1` v1, `wl_data_device_manager` v3, `zwp_text_input_manager_v3` v1, `wp_presentation` v2, `wp_single_pixel_buffer_manager_v1` v1, `zwp_pointer_constraints_v1` v1, and `zwp_relative_pointer_manager_v1` v1.
+ - Provides `SIGBUS`-safe `wl_shm` backing (`ShmFormat::Argb8888`, `ShmFormat::Xrgb8888`): read-only `MAP_SHARED` aligned to `appine_hal::page_size()` for `F_SEAL_SHRINK`-sealed memfds and kernel-guarded `HostFd::PinnedMemfd` (`ShmGuard`) files, and upfront `appine_hal::fstat` + `appine_hal::pread` fallback (`pread_exact` with single-span compaction for wide rects) for unsealed unguarded fds, with single-shot per-attach `BufferReleaseToken` semantics.
+ - Manages double-buffered `wl_surface.commit`, synchronized subsurface caching and Z-order, a single-output maximized `xdg_toplevel` focus stack, centered child dialogs (`set_parent`), constraint-clamped `xdg_popup`s with grab dismissal, server-side decoration negotiation (`MODE_SERVER_SIDE`), VSync `wl_surface.frame` callbacks, `SceneSnapshot` assembly with `DrawPlan` occlusion culling, and software RGBA compositing (`SceneSnapshot::render_rgba`) for headless testing.
+ - Drives `wl_seat` (`wl_pointer` + client cursor, `wl_keyboard` with an embedded sealed static US evdev XKB keymap memfd, `wl_touch`), `zwp_text_input_v3` IME with `wl_keyboard` ASCII fallback, and `wl_data_device_manager` v3 clipboard bridging with bounded off-lock async pipe I/O.
+@@ -26,7 +26,7 @@ Outside the module: kernel Unix socket bridging and `SCM_RIGHTS` fd translation
+ - `Compositor` / `CompositorInner` (`compositor.rs`) — top-level `DisplayBackend` facade wrapping `Mutex<CompositorState>`, `pending_accepts`, `WorkerWake`, `guest_clipboard_gen`, `clipboard_threads`, `stopped`, an off-BKL `appine-wayland` worker thread, and `Arc<dyn DisplaySink>`, constructed via `Compositor::new(OutputConfig, Arc<dyn DisplaySink>)`.
+ - `ClientTransport` / `WorkerWake` (`transport.rs`) — BKL-safe `DisplayConnection` bridge over `VecDeque` byte/message/`HostFd` queues (`c2s_bytes`, `c2s_fds`, `s2c_msgs`) and a non-blocking `eventfd` (`wake`) with `C2S_MAX_BYTES = 256 KiB`, `C2S_MAX_FDS = 128`, `S2C_MAX_BYTES = 4 MiB`, `S2C_MAX_MSGS = 8192`, `S2C_MAX_FDS = 256`, plus `Mutex`+`Condvar` `WorkerWake`.
+ - `WireDecoder` / `WireEncoder` / `Fixed` / `MessageHeader` / `WireError` (`wire.rs`) — host-endian Wayland wire codec (8-byte `HEADER_SIZE`, 4-byte aligned arguments, `MAX_MESSAGE_SIZE = 65_532`, out-of-band `HostFd` queue).
+-- `GlobalName` / `GlobalDef` / `GLOBALS` (`protocol.rs`) — advertised 13 globals plus opcode, enum, and error constants (`wl_*`, `xdg_*`, `zxdg_*`, `wp_*`, `zwp_*`).
++- `GlobalName` / `GlobalDef` / `GLOBALS` (`protocol.rs`) — advertised 15 globals plus opcode, enum, and error constants (`wl_*`, `xdg_*`, `zxdg_*`, `wp_*`, `zwp_*`).
+ - `ShmPool` / `ShmBuffer` / `SurfaceBuffer` / `BufferReleaseToken` / `ShmFormat` / `ShmError` (`shm.rs`) — reference-counted SHM pool backing (`MAP_SHARED` over `F_SEAL_SHRINK` or `ShmGuard`, with `appine_hal::pread` fallback), pixel format validation (`Argb8888`, `Xrgb8888`), stride/overflow checks, `SIGBUS`-free read/copy helpers, and `SurfaceBuffer::Shm` wrapper.
+ - `OutputConfig` / `Rect` / `FRect` / `WindowSummary` / `LayerKind` / `SceneLayer` / `DrawPlan` / `SceneSnapshot` / `RenderedFrame` / `DisplaySink` (`scene.rs`) — back-to-front layer snapshot (`Toplevel`, `Subsurface`, `Dialog`, `Popup`, `Cursor`), opaque occlusion culling (`draw_plan`), output geometry/fractional scale (`scale_120`, default `1080×1920`, `scale_120 = 240`, `60_000 mHz`), host UI summaries, software RGBA renderer (`render_rgba`), and off-BKL host callbacks (`request_frame`, `request_vsync`, `on_windows_changed`, `on_ime_state`, `on_guest_clipboard`).
+ - `CompositorState` / `ClientState` / `CompositorEffects` / `ObjectKind` / `SurfaceState` / `SurfacePending` / `SurfaceCommitted` / `SurfaceRole` / `WindowEntry` / `CursorState` / `ProtoError` (`state/mod.rs`) — internal protocol state machine covering 33 `ObjectKind` variants and deferred off-lock side-effect batching.
+diff --git a/core/wayland/src/compositor.rs b/core/wayland/src/compositor.rs
+index bc16d87..c3ea70a 100644
+--- a/core/wayland/src/compositor.rs
++++ b/core/wayland/src/compositor.rs
+@@ -276,7 +276,9 @@ impl Compositor {
+         lock_unpoisoned(&self.inner.state).close_window(window_id);
+     }
+ 
+-    /// Injects pointer movement in logical output coordinates.
++    /// Injects pointer movement in logical output coordinates. While a client holds an active
++    /// `zwp_locked_pointer_v1` the cursor stays put and the movement only reaches the client as
++    /// `zwp_relative_pointer_v1` motion; an active `zwp_confined_pointer_v1` clamps it.
+     pub fn pointer_motion(&self, x: f64, y: f64, time_ms: u32) {
+         let effects = lock_unpoisoned(&self.inner.state).pointer_motion(x, y, time_ms);
+         self.inner.deliver_effects(effects);
+diff --git a/core/wayland/src/protocol.rs b/core/wayland/src/protocol.rs
+index 3249537..bfc4771 100644
+--- a/core/wayland/src/protocol.rs
++++ b/core/wayland/src/protocol.rs
+@@ -12,6 +12,9 @@
+ //! - Text Input v3: `zwp_text_input_manager_v3`, `zwp_text_input_v3`
+ //! - Presentation Time v2: `wp_presentation`, `wp_presentation_feedback`
+ //! - Single-pixel Buffer v1: `wp_single_pixel_buffer_manager_v1`
++//! - Pointer Constraints v1: `zwp_pointer_constraints_v1`, `zwp_locked_pointer_v1`,
++//!   `zwp_confined_pointer_v1`
++//! - Relative Pointer v1: `zwp_relative_pointer_manager_v1`, `zwp_relative_pointer_v1`
+ 
+ /// Reserved object ID of `wl_display`.
+ pub const WL_DISPLAY_ID: u32 = 1;
+@@ -38,6 +41,8 @@ pub enum GlobalName {
+     TextInputManagerV3 = 11,
+     Presentation = 12,
+     SinglePixelBufferManager = 13,
++    PointerConstraints = 14,
++    RelativePointerManager = 15,
+ }
+ 
+ /// Metadata for each advertised global.
+@@ -113,6 +118,16 @@ pub const GLOBALS: &[GlobalDef] = &[
+         interface: "wp_single_pixel_buffer_manager_v1",
+         version: 1,
+     },
++    GlobalDef {
++        name: GlobalName::PointerConstraints,
++        interface: "zwp_pointer_constraints_v1",
++        version: 1,
++    },
++    GlobalDef {
++        name: GlobalName::RelativePointerManager,
++        interface: "zwp_relative_pointer_manager_v1",
++        version: 1,
++    },
+ ];
+ 
+ // ---- wl_display ----
+@@ -579,3 +594,44 @@ pub mod wp_single_pixel_buffer_manager_v1 {
+     pub const REQ_DESTROY: u16 = 0;
+     pub const REQ_CREATE_U32_RGBA_BUFFER: u16 = 1;
+ }
++
++// ---- zwp_pointer_constraints_v1 / zwp_locked_pointer_v1 / zwp_confined_pointer_v1 ----
++pub mod zwp_pointer_constraints_v1 {
++    pub const REQ_DESTROY: u16 = 0;
++    pub const REQ_LOCK_POINTER: u16 = 1;
++    pub const REQ_CONFINE_POINTER: u16 = 2;
++
++    pub const ERR_ALREADY_CONSTRAINED: u32 = 1;
++
++    pub const LIFETIME_ONESHOT: u32 = 1;
++    pub const LIFETIME_PERSISTENT: u32 = 2;
++}
++
++pub mod zwp_locked_pointer_v1 {
++    pub const REQ_DESTROY: u16 = 0;
++    pub const REQ_SET_CURSOR_POSITION_HINT: u16 = 1;
++    pub const REQ_SET_REGION: u16 = 2;
++
++    pub const EVT_LOCKED: u16 = 0;
++    pub const EVT_UNLOCKED: u16 = 1;
++}
++
++pub mod zwp_confined_pointer_v1 {
++    pub const REQ_DESTROY: u16 = 0;
++    pub const REQ_SET_REGION: u16 = 1;
++
++    pub const EVT_CONFINED: u16 = 0;
++    pub const EVT_UNCONFINED: u16 = 1;
++}
++
++// ---- zwp_relative_pointer_manager_v1 / zwp_relative_pointer_v1 ----
++pub mod zwp_relative_pointer_manager_v1 {
++    pub const REQ_DESTROY: u16 = 0;
++    pub const REQ_GET_RELATIVE_POINTER: u16 = 1;
++}
++
++pub mod zwp_relative_pointer_v1 {
++    pub const REQ_DESTROY: u16 = 0;
++
++    pub const EVT_RELATIVE_MOTION: u16 = 0;
++}
+diff --git a/core/wayland/src/state/core_proto.rs b/core/wayland/src/state/core_proto.rs
+index 4b7465c..96bc443 100644
+--- a/core/wayland/src/state/core_proto.rs
++++ b/core/wayland/src/state/core_proto.rs
+@@ -126,6 +126,8 @@ impl CompositorState {
+             GlobalName::TextInputManagerV3 => ObjectKind::TextInputManagerV3,
+             GlobalName::Presentation => ObjectKind::Presentation,
+             GlobalName::SinglePixelBufferManager => ObjectKind::SinglePixelBufferManager,
++            GlobalName::PointerConstraints => ObjectKind::PointerConstraints,
++            GlobalName::RelativePointerManager => ObjectKind::RelativePointerManager,
+         };
+         if !client.alloc_object(new_id, kind) {
+             return Ok(());
+@@ -253,6 +255,7 @@ impl CompositorState {
+                 if self.pointer_focus == Some(skey) {
+                     self.pointer_focus = None;
+                 }
++                self.drop_surface_pointer_constraints(client_id, surface_id, effects);
+                 let had_kb_focus = self.keyboard_focus == Some(skey);
+                 self.touch_points.retain(|_, v| *v != skey);
+                 let prev = self.window_stack.len();
+@@ -414,7 +417,9 @@ impl CompositorState {
+             wl_surface::REQ_COMMIT => {
+                 let client = self.client_mut(client_id);
+                 Msg::new(surface_id, payload, &mut client.rx_fds).finish()?;
+-                self.commit_surface(client_id, surface_id, effects)
++                self.commit_surface(client_id, surface_id, effects)?;
++                self.commit_pointer_constraints(client_id, surface_id, effects);
++                Ok(())
+             }
+             _ => Err(ProtoError::unknown_opcode(surface_id, "wl_surface", opcode)),
+         }
+diff --git a/core/wayland/src/state/mod.rs b/core/wayland/src/state/mod.rs
+index 7d02ba5..5853a82 100644
+--- a/core/wayland/src/state/mod.rs
++++ b/core/wayland/src/state/mod.rs
+@@ -8,7 +8,8 @@
+ //! - [`commit`]: double-buffered surface commits, synchronized subsurface caching, damage mapping
+ //! - [`scene_build`]: window stack, focus, output resize, VSync, presentation feedback, snapshots,
+ //!   hit-testing
+-//! - [`seat`]: `wl_seat` (`wl_pointer`, `wl_keyboard`, `wl_touch`) protocol & host input injection
++//! - [`seat`]: `wl_seat` (`wl_pointer`, `wl_keyboard`, `wl_touch`), pointer constraints and relative
++//!   pointer protocol & host input injection
+ //! - [`text_input`]: `zwp_text_input_manager_v3` / `zwp_text_input_v3` IME protocol & fallback
+ //! - [`data_device`]: `wl_data_device_manager` clipboard selection & off-lock pipe I/O
+ 
+@@ -227,6 +228,11 @@ enum ObjectKind {
+     Presentation,
+     PresentationFeedback,
+     SinglePixelBufferManager,
++    PointerConstraints,
++    LockedPointer,
++    ConfinedPointer,
++    RelativePointerManager,
++    RelativePointer,
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -454,6 +460,25 @@ struct SurfaceKey {
+     surface_id: u32,
+ }
+ 
++/// A live `zwp_locked_pointer_v1` / `zwp_confined_pointer_v1`. Removed once the object is destroyed
++/// or defunct (its surface destroyed, or a oneshot constraint deactivated); the object then stays
++/// inert until the client destroys it.
++#[derive(Debug, Clone, PartialEq)]
++struct PointerConstraintState {
++    /// `zwp_locked_pointer_v1` when true, else `zwp_confined_pointer_v1`.
++    lock: bool,
++    surface_id: u32,
++    persistent: bool,
++    /// Surface-local region the pointer must be in (`None`: infinite).
++    region: Option<Vec<Rect>>,
++    /// `set_region` waiting for the surface's next `wl_surface.commit`.
++    pending_region: Option<Option<Vec<Rect>>>,
++    /// Surface-local position the cursor is moved to when a lock ends.
++    hint: Option<(f64, f64)>,
++    /// `set_cursor_position_hint` waiting for the surface's next `wl_surface.commit`.
++    pending_hint: Option<(f64, f64)>,
++}
++
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ struct CursorState {
+     client_id: u64,
+@@ -485,6 +510,8 @@ struct ClientState {
+     data_sources: HashMap<u32, DataSourceState>,
+     data_offers: HashMap<u32, DataOfferState>,
+     text_inputs: HashMap<u32, TextInputState>,
++    pointer_constraints: HashMap<u32, PointerConstraintState>,
++    relative_pointers: Vec<u32>,
+     failed: bool,
+ }
+ 
+@@ -515,6 +542,8 @@ impl ClientState {
+             data_sources: HashMap::new(),
+             data_offers: HashMap::new(),
+             text_inputs: HashMap::new(),
++            pointer_constraints: HashMap::new(),
++            relative_pointers: Vec::new(),
+             failed: false,
+         }
+     }
+@@ -725,6 +754,10 @@ pub(crate) struct CompositorState {
+     /// Whether the host can show frames; while false every `wp_presentation_feedback` is
+     /// discarded on commit.
+     presenting: bool,
++    /// Active pointer constraint `(client_id, constraint object)`.
++    active_constraint: Option<(u64, u32)>,
++    /// Last absolute host pointer position, for `zwp_relative_pointer_v1` deltas.
++    host_pointer_pos: Option<(f64, f64)>,
+ }
+ 
+ impl CompositorState {
+@@ -755,6 +788,8 @@ impl CompositorState {
+             last_ime_state: (false, None),
+             commit_seq: 0,
+             presenting: false,
++            active_constraint: None,
++            host_pointer_pos: None,
+         }
+     }
+ 
+@@ -794,6 +829,7 @@ impl CompositorState {
+         self.popup_grabs.clear();
+         self.cursor = None;
+         self.pointer_focus = None;
++        self.active_constraint = None;
+         self.keyboard_focus = None;
+         self.touch_points.clear();
+         self.selection = ClipboardSelection::None;
+@@ -888,6 +924,12 @@ impl CompositorState {
+         if self.pointer_focus.is_some_and(|k| k.client_id == client_id) {
+             self.pointer_focus = None;
+         }
++        if self
++            .active_constraint
++            .is_some_and(|(cid, _)| cid == client_id)
++        {
++            self.active_constraint = None;
++        }
+         if self
+             .keyboard_focus
+             .is_some_and(|k| k.client_id == client_id)
+@@ -1032,6 +1074,18 @@ impl CompositorState {
+             ObjectKind::SinglePixelBufferManager => {
+                 self.handle_single_pixel_buffer_manager(client_id, object_id, opcode, payload)
+             }
++            ObjectKind::PointerConstraints => {
++                self.handle_pointer_constraints(client_id, object_id, opcode, payload, &mut effects)
++            }
++            ObjectKind::LockedPointer | ObjectKind::ConfinedPointer => {
++                self.handle_pointer_constraint(client_id, object_id, opcode, payload, &mut effects)
++            }
++            ObjectKind::RelativePointerManager => {
++                self.handle_relative_pointer_manager(client_id, object_id, opcode, payload)
++            }
++            ObjectKind::RelativePointer => {
++                self.handle_relative_pointer(client_id, object_id, opcode, payload)
++            }
+             ObjectKind::PresentationFeedback => Err(ProtoError::new(
+                 object_id,
+                 wl_display::ERR_INVALID_METHOD,
+diff --git a/core/wayland/src/state/seat.rs b/core/wayland/src/state/seat.rs
+index f3bd287..aabf942 100644
+--- a/core/wayland/src/state/seat.rs
++++ b/core/wayland/src/state/seat.rs
+@@ -1,18 +1,21 @@
+ //! `wl_seat` (`wl_pointer`, `wl_keyboard`, `wl_touch`) protocol handlers, popup grab dismissal,
+-//! and host input injection.
++//! pointer constraints (`zwp_pointer_constraints_v1`), relative pointer motion
++//! (`zwp_relative_pointer_manager_v1`), and host input injection.
+ 
+ use appine_kernel::display::HostFd;
+ 
+ use crate::keymap;
+ use crate::protocol::{
+     WL_DISPLAY_ID, wl_display, wl_keyboard, wl_pointer, wl_seat, wl_touch, xdg_popup,
++    zwp_confined_pointer_v1, zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
++    zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1,
+ };
+-use crate::scene::LayerKind;
++use crate::scene::{LayerKind, Rect};
+ use crate::wire::{Fixed, WireEncoder};
+ 
+ use super::{
+-    CompositorEffects, CompositorState, CursorState, MAX_SUBSURFACE_DEPTH, Msg, ObjectKind,
+-    ProtoError, ProtoResult, SurfaceKey, SurfaceRole,
++    ClientState, CompositorEffects, CompositorState, CursorState, MAX_SUBSURFACE_DEPTH, Msg,
++    ObjectKind, PointerConstraintState, ProtoError, ProtoResult, SurfaceKey, SurfaceRole,
+ };
+ 
+ /// Maximum simultaneously pressed keys tracked in `wl_keyboard.enter` arrays.
+@@ -265,18 +268,42 @@ impl CompositorState {
+         if !dx.is_finite() || !dy.is_finite() {
+             return CompositorEffects::default();
+         }
++        // A later absolute position must not turn into one large relative jump.
++        self.host_pointer_pos = None;
++        let locked = self.pointer_locked();
++        self.send_relative_motion(dx, dy, time_ms, locked);
++        if locked {
++            return CompositorEffects::default();
++        }
+         let nx = self.pointer_pos.0 + dx;
+         let ny = self.pointer_pos.1 + dy;
+-        self.pointer_motion(nx, ny, time_ms)
++        self.move_pointer(nx, ny, time_ms)
+     }
+ 
++    /// Host absolute pointer motion. While a `zwp_locked_pointer_v1` is active the cursor stays
++    /// put and only `zwp_relative_pointer_v1` motion reaches the client.
+     pub(crate) fn pointer_motion(&mut self, x: f64, y: f64, time_ms: u32) -> CompositorEffects {
+-        let mut effects = CompositorEffects::default();
+         if !x.is_finite() || !y.is_finite() {
+-            return effects;
++            return CompositorEffects::default();
++        }
++        let locked = self.pointer_locked();
++        if let Some((px, py)) = self.host_pointer_pos.replace((x, y)) {
++            self.send_relative_motion(x - px, y - py, time_ms, locked);
+         }
++        if locked {
++            return CompositorEffects::default();
++        }
++        self.move_pointer(x, y, time_ms)
++    }
++
++    /// Moves the cursor to output position `(x, y)` (confined by an active
++    /// `zwp_confined_pointer_v1`), updates pointer focus with `enter` / `leave` / `motion`, and
++    /// re-evaluates pointer constraints.
++    fn move_pointer(&mut self, x: f64, y: f64, time_ms: u32) -> CompositorEffects {
++        let mut effects = CompositorEffects::default();
+         let max_x = self.output.logical_width().saturating_sub(1).max(0) as f64;
+         let max_y = self.output.logical_height().saturating_sub(1).max(0) as f64;
++        let (x, y) = self.confine_point(x, y);
+         let next = (x.clamp(0.0, max_x), y.clamp(0.0, max_y));
+         if next != self.pointer_pos || !self.cursor_visible {
+             self.pointer_pos = next;
+@@ -334,6 +361,7 @@ impl CompositorState {
+             }
+         }
+ 
++        self.update_pointer_constraint(&mut effects);
+         effects
+     }
+ 
+@@ -351,7 +379,7 @@ impl CompositorState {
+         }
+ 
+         if hit.map(|(k, _, _, _)| k) != self.pointer_focus {
+-            effects.merge(self.pointer_motion(self.pointer_pos.0, self.pointer_pos.1, time_ms));
++            effects.merge(self.move_pointer(self.pointer_pos.0, self.pointer_pos.1, time_ms));
+         }
+ 
+         if let Some(focus) = self.pointer_focus {
+@@ -445,7 +473,7 @@ impl CompositorState {
+         }
+         let hit = self.hit_test(self.pointer_pos.0, self.pointer_pos.1);
+         if hit.map(|(k, _, _, _)| k) != self.pointer_focus {
+-            effects.merge(self.pointer_motion(self.pointer_pos.0, self.pointer_pos.1, time_ms));
++            effects.merge(self.move_pointer(self.pointer_pos.0, self.pointer_pos.1, time_ms));
+         }
+         let Some(focus) = self.pointer_focus else {
+             return effects;
+@@ -657,3 +685,488 @@ impl CompositorState {
+         }
+     }
+ }
++
++/// Looks up the `wl_region` argument `region_id` (`0`: infinite) as surface-local rectangles.
++fn region_arg(client: &ClientState, region_id: u32) -> ProtoResult<Option<Vec<Rect>>> {
++    if region_id == 0 {
++        return Ok(None);
++    }
++    client
++        .regions
++        .get(&region_id)
++        .cloned()
++        .map(Some)
++        .ok_or_else(|| ProtoError::invalid_object("wl_region", region_id))
++}
++
++/// Pointer constraints and relative pointer motion.
++///
++/// At most one constraint is active: the one on the pointer-focus surface or, walking up its
++/// `wl_subsurface` parents, the nearest constrained ancestor (a nested compositor locks its main
++/// surface while the pointer is over its subsurface layers), provided the pointer is inside the
++/// constraint's region.
++impl CompositorState {
++    pub(super) fn handle_pointer_constraints(
++        &mut self,
++        client_id: u64,
++        mgr_id: u32,
++        opcode: u16,
++        payload: &[u8],
++        effects: &mut CompositorEffects,
++    ) -> ProtoResult {
++        let client = self.client_mut(client_id);
++        let mut msg = Msg::new(mgr_id, payload, &mut client.rx_fds);
++        match opcode {
++            zwp_pointer_constraints_v1::REQ_DESTROY => {
++                msg.finish()?;
++                client.destroy_object(mgr_id);
++                Ok(())
++            }
++            zwp_pointer_constraints_v1::REQ_LOCK_POINTER
++            | zwp_pointer_constraints_v1::REQ_CONFINE_POINTER => {
++                let (id, surface_id, pointer_id, region_id, lifetime) = (
++                    msg.new_id()?,
++                    msg.object()?,
++                    msg.object()?,
++                    msg.object()?,
++                    msg.u32()?,
++                );
++                msg.finish()?;
++                if !client.surfaces.contains_key(&surface_id) {
++                    return Err(ProtoError::invalid_object("wl_surface", surface_id));
++                }
++                if !matches!(
++                    client.objects.get(&pointer_id),
++                    Some(ObjectKind::Pointer { .. })
++                ) {
++                    return Err(ProtoError::invalid_object("wl_pointer", pointer_id));
++                }
++                let region = region_arg(client, region_id)?;
++                let persistent = match lifetime {
++                    zwp_pointer_constraints_v1::LIFETIME_ONESHOT => false,
++                    zwp_pointer_constraints_v1::LIFETIME_PERSISTENT => true,
++                    _ => {
++                        return Err(ProtoError::new(
++                            mgr_id,
++                            wl_display::ERR_INVALID_METHOD,
++                            format!("invalid pointer constraint lifetime {lifetime}"),
++                        ));
++                    }
++                };
++                if client
++                    .pointer_constraints
++                    .values()
++                    .any(|c| c.surface_id == surface_id)
++                {
++                    return Err(ProtoError::new(
++                        mgr_id,
++                        zwp_pointer_constraints_v1::ERR_ALREADY_CONSTRAINED,
++                        "surface already has a pointer lock or confinement",
++                    ));
++                }
++                let lock = opcode == zwp_pointer_constraints_v1::REQ_LOCK_POINTER;
++                let kind = if lock {
++                    ObjectKind::LockedPointer
++                } else {
++                    ObjectKind::ConfinedPointer
++                };
++                if client.alloc_object(id, kind) {
++                    let state = PointerConstraintState {
++                        lock,
++                        surface_id,
++                        persistent,
++                        region,
++                        pending_region: None,
++                        hint: None,
++                        pending_hint: None,
++                    };
++                    client.pointer_constraints.insert(id, state);
++                    self.update_pointer_constraint(effects);
++                }
++                Ok(())
++            }
++            _ => Err(ProtoError::unknown_opcode(
++                mgr_id,
++                "zwp_pointer_constraints_v1",
++                opcode,
++            )),
++        }
++    }
++
++    /// `zwp_locked_pointer_v1` and `zwp_confined_pointer_v1` requests; defunct objects accept
++    /// them and ignore everything but `destroy`.
++    pub(super) fn handle_pointer_constraint(
++        &mut self,
++        client_id: u64,
++        id: u32,
++        opcode: u16,
++        payload: &[u8],
++        effects: &mut CompositorEffects,
++    ) -> ProtoResult {
++        let client = self.client_mut(client_id);
++        let lock = client.objects.get(&id) == Some(&ObjectKind::LockedPointer);
++        let mut msg = Msg::new(id, payload, &mut client.rx_fds);
++        match (lock, opcode) {
++            (_, zwp_locked_pointer_v1::REQ_DESTROY) => {
++                msg.finish()?;
++                if self.active_constraint == Some((client_id, id)) {
++                    self.active_constraint = None;
++                    self.end_pointer_constraint(client_id, id, false, effects);
++                }
++                let client = self.client_mut(client_id);
++                client.pointer_constraints.remove(&id);
++                client.destroy_object(id);
++                self.update_pointer_constraint(effects);
++                Ok(())
++            }
++            (true, zwp_locked_pointer_v1::REQ_SET_CURSOR_POSITION_HINT) => {
++                let (x, y) = (msg.fixed()?, msg.fixed()?);
++                msg.finish()?;
++                if let Some(c) = client.pointer_constraints.get_mut(&id) {
++                    c.pending_hint = Some((x.to_f64(), y.to_f64()));
++                }
++                Ok(())
++            }
++            (true, zwp_locked_pointer_v1::REQ_SET_REGION)
++            | (false, zwp_confined_pointer_v1::REQ_SET_REGION) => {
++                let region_id = msg.object()?;
++                msg.finish()?;
++                let region = region_arg(client, region_id)?;
++                if let Some(c) = client.pointer_constraints.get_mut(&id) {
++                    c.pending_region = Some(region);
++                }
++                Ok(())
++            }
++            _ => Err(ProtoError::unknown_opcode(
++                id,
++                if lock {
++                    "zwp_locked_pointer_v1"
++                } else {
++                    "zwp_confined_pointer_v1"
++                },
++                opcode,
++            )),
++        }
++    }
++
++    pub(super) fn handle_relative_pointer_manager(
++        &mut self,
++        client_id: u64,
++        mgr_id: u32,
++        opcode: u16,
++        payload: &[u8],
++    ) -> ProtoResult {
++        let client = self.client_mut(client_id);
++        let mut msg = Msg::new(mgr_id, payload, &mut client.rx_fds);
++        match opcode {
++            zwp_relative_pointer_manager_v1::REQ_DESTROY => {
++                msg.finish()?;
++                client.destroy_object(mgr_id);
++                Ok(())
++            }
++            zwp_relative_pointer_manager_v1::REQ_GET_RELATIVE_POINTER => {
++                let (id, pointer_id) = (msg.new_id()?, msg.object()?);
++                msg.finish()?;
++                if !matches!(
++                    client.objects.get(&pointer_id),
++                    Some(ObjectKind::Pointer { .. })
++                ) {
++                    return Err(ProtoError::invalid_object("wl_pointer", pointer_id));
++                }
++                if client.alloc_object(id, ObjectKind::RelativePointer) {
++                    client.relative_pointers.push(id);
++                }
++                Ok(())
++            }
++            _ => Err(ProtoError::unknown_opcode(
++                mgr_id,
++                "zwp_relative_pointer_manager_v1",
++                opcode,
++            )),
++        }
++    }
++
++    pub(super) fn handle_relative_pointer(
++        &mut self,
++        client_id: u64,
++        id: u32,
++        opcode: u16,
++        payload: &[u8],
++    ) -> ProtoResult {
++        if opcode != zwp_relative_pointer_v1::REQ_DESTROY {
++            return Err(ProtoError::unknown_opcode(
++                id,
++                "zwp_relative_pointer_v1",
++                opcode,
++            ));
++        }
++        let client = self.client_mut(client_id);
++        Msg::new(id, payload, &mut client.rx_fds).finish()?;
++        client.relative_pointers.retain(|&r| r != id);
++        client.destroy_object(id);
++        Ok(())
++    }
++
++    /// Applies the double-buffered `set_region` / `set_cursor_position_hint` of constraints on
++    /// `surface_id` on its `wl_surface.commit`, then re-evaluates the active constraint.
++    pub(super) fn commit_pointer_constraints(
++        &mut self,
++        client_id: u64,
++        surface_id: u32,
++        effects: &mut CompositorEffects,
++    ) {
++        let Some(client) = self.clients.get_mut(&client_id) else {
++            return;
++        };
++        for c in client.pointer_constraints.values_mut() {
++            if c.surface_id == surface_id {
++                if let Some(region) = c.pending_region.take() {
++                    c.region = region;
++                }
++                if let Some(hint) = c.pending_hint.take() {
++                    c.hint = Some(hint);
++                }
++            }
++        }
++        self.update_pointer_constraint(effects);
++    }
++
++    /// Ends the constraints of a destroyed `wl_surface` (`unlocked` / `unconfined` if active); their
++    /// objects stay inert until the client destroys them.
++    pub(super) fn drop_surface_pointer_constraints(
++        &mut self,
++        client_id: u64,
++        surface_id: u32,
++        effects: &mut CompositorEffects,
++    ) {
++        if let Some((cid, id)) = self.active_constraint
++            && cid == client_id
++            && self.clients[&cid]
++                .pointer_constraints
++                .get(&id)
++                .is_some_and(|c| c.surface_id == surface_id)
++        {
++            self.active_constraint = None;
++            self.end_pointer_constraint(cid, id, true, effects);
++        }
++        if let Some(client) = self.clients.get_mut(&client_id) {
++            client
++                .pointer_constraints
++                .retain(|_, c| c.surface_id != surface_id);
++        }
++        self.update_pointer_constraint(effects);
++    }
++
++    fn pointer_locked(&self) -> bool {
++        self.active_constraint.is_some_and(|(cid, id)| {
++            self.clients
++                .get(&cid)
++                .and_then(|c| c.pointer_constraints.get(&id))
++                .is_some_and(|c| c.lock)
++        })
++    }
++
++    /// Output position of a mapped surface's top-left corner.
++    fn surface_origin(&self, skey: SurfaceKey) -> Option<(f64, f64)> {
++        self.build_layers_with_keys()
++            .into_iter()
++            .find(|(k, _)| *k == skey)
++            .map(|(_, l)| (l.dst_rect.x as f64, l.dst_rect.y as f64))
++    }
++
++    /// The constraint that should be active now (see the `impl` docs).
++    fn wanted_pointer_constraint(&self) -> Option<(u64, u32)> {
++        let focus = self.pointer_focus?;
++        let client = self.clients.get(&focus.client_id)?;
++        if client.pointer_constraints.is_empty() {
++            return None;
++        }
++        let mut cur = focus.surface_id;
++        for _ in 0..=MAX_SUBSURFACE_DEPTH {
++            if let Some((&id, c)) = client
++                .pointer_constraints
++                .iter()
++                .find(|(_, c)| c.surface_id == cur)
++            {
++                let inside = match &c.region {
++                    None => true,
++                    Some(rects) => self
++                        .surface_origin(SurfaceKey {
++                            client_id: focus.client_id,
++                            surface_id: cur,
++                        })
++                        .is_some_and(|(ox, oy)| {
++                            let lx = (self.pointer_pos.0 - ox).floor() as i32;
++                            let ly = (self.pointer_pos.1 - oy).floor() as i32;
++                            rects.iter().any(|r| r.contains_point(lx, ly))
++                        }),
++                };
++                return inside.then_some((focus.client_id, id));
++            }
++            match client.surfaces.get(&cur)?.role {
++                SurfaceRole::Subsurface {
++                    parent_surface_id, ..
++                } => cur = parent_surface_id,
++                _ => return None,
++            }
++        }
++        None
++    }
++
++    /// Activates the wanted constraint (`locked` / `confined`) after deactivating the previous one
++    /// (`unlocked` / `unconfined`; a oneshot constraint then becomes defunct).
++    pub(super) fn update_pointer_constraint(&mut self, effects: &mut CompositorEffects) {
++        if self.active_constraint.is_none()
++            && self.pointer_focus.is_none_or(|f| {
++                self.clients
++                    .get(&f.client_id)
++                    .is_none_or(|c| c.pointer_constraints.is_empty())
++            })
++        {
++            return;
++        }
++        let want = self.wanted_pointer_constraint();
++        if want == self.active_constraint {
++            return;
++        }
++        if let Some((cid, id)) = self.active_constraint.take() {
++            self.end_pointer_constraint(cid, id, true, effects);
++        }
++        // Ending a oneshot constraint may make the wanted one defunct.
++        let want = want.filter(|(cid, id)| {
++            self.clients
++                .get(cid)
++                .is_some_and(|c| c.pointer_constraints.contains_key(id))
++        });
++        if let Some((cid, id)) = want
++            && let Some(client) = self.clients.get(&cid)
++            && let Some(c) = client.pointer_constraints.get(&id)
++        {
++            let opcode = if c.lock {
++                zwp_locked_pointer_v1::EVT_LOCKED
++            } else {
++                zwp_confined_pointer_v1::EVT_CONFINED
++            };
++            client.send(WireEncoder::new(id, opcode));
++            self.active_constraint = Some((cid, id));
++        }
++    }
++
++    /// Deactivates constraint `id` (already cleared from `active_constraint`): sends `unlocked` /
++    /// `unconfined` when `notify`, drops a oneshot constraint, and moves the cursor to a lock's
++    /// position hint.
++    fn end_pointer_constraint(
++        &mut self,
++        client_id: u64,
++        id: u32,
++        notify: bool,
++        effects: &mut CompositorEffects,
++    ) {
++        let Some(client) = self.clients.get_mut(&client_id) else {
++            return;
++        };
++        let Some(c) = client.pointer_constraints.get(&id).cloned() else {
++            return;
++        };
++        if notify {
++            let opcode = if c.lock {
++                zwp_locked_pointer_v1::EVT_UNLOCKED
++            } else {
++                zwp_confined_pointer_v1::EVT_UNCONFINED
++            };
++            client.send(WireEncoder::new(id, opcode));
++        }
++        if !c.persistent {
++            client.pointer_constraints.remove(&id);
++        }
++        if c.lock
++            && let Some((hx, hy)) = c.hint
++            && let Some((ox, oy)) = self.surface_origin(SurfaceKey {
++                client_id,
++                surface_id: c.surface_id,
++            })
++        {
++            let max_x = self.output.logical_width().saturating_sub(1).max(0) as f64;
++            let max_y = self.output.logical_height().saturating_sub(1).max(0) as f64;
++            self.pointer_pos = ((ox + hx).clamp(0.0, max_x), (oy + hy).clamp(0.0, max_y));
++            effects.request_frame = true;
++        }
++    }
++
++    /// Clamps output position `(x, y)` into the region of an active `zwp_confined_pointer_v1`
++    /// (nearest point of the region within the surface).
++    fn confine_point(&self, x: f64, y: f64) -> (f64, f64) {
++        let Some((cid, id)) = self.active_constraint else {
++            return (x, y);
++        };
++        let Some(client) = self.clients.get(&cid) else {
++            return (x, y);
++        };
++        let Some(c) = client.pointer_constraints.get(&id).filter(|c| !c.lock) else {
++            return (x, y);
++        };
++        let skey = SurfaceKey {
++            client_id: cid,
++            surface_id: c.surface_id,
++        };
++        let (Some(surf), Some((ox, oy))) = (
++            client.surfaces.get(&c.surface_id),
++            self.surface_origin(skey),
++        ) else {
++            return (x, y);
++        };
++        let (lw, lh) = surf.committed.logical_size;
++        let extent = Rect::new(0, 0, lw, lh);
++        let rects = match &c.region {
++            None => vec![extent],
++            Some(rects) => rects.iter().map(|r| r.intersect(extent)).collect(),
++        };
++        let (lx, ly) = (x - ox, y - oy);
++        rects
++            .into_iter()
++            .filter(|r| !r.is_empty())
++            .map(|r| {
++                let cx = lx.clamp(r.x as f64, (r.right() - 1) as f64);
++                let cy = ly.clamp(r.y as f64, (r.bottom() - 1) as f64);
++                (cx, cy, (cx - lx).powi(2) + (cy - ly).powi(2))
++            })
++            .min_by(|a, b| a.2.total_cmp(&b.2))
++            .map_or((x, y), |(cx, cy, _)| (ox + cx, oy + cy))
++    }
++
++    /// Sends `zwp_relative_pointer_v1.relative_motion` to the pointer-focus client, followed by
++    /// `wl_pointer.frame` when `frame` (no `wl_pointer.motion` follows while locked).
++    fn send_relative_motion(&self, dx: f64, dy: f64, time_ms: u32, frame: bool) {
++        if dx == 0.0 && dy == 0.0 {
++            return;
++        }
++        let Some(client) = self
++            .pointer_focus
++            .and_then(|f| self.clients.get(&f.client_id))
++        else {
++            return;
++        };
++        if client.relative_pointers.is_empty() {
++            return;
++        }
++        let utime = u64::from(time_ms) * 1000;
++        let (dx, dy) = (Fixed::from_f64(dx), Fixed::from_f64(dy));
++        for &rp in &client.relative_pointers {
++            let mut ev = WireEncoder::new(rp, zwp_relative_pointer_v1::EVT_RELATIVE_MOTION);
++            ev.u32((utime >> 32) as u32)
++                .u32(utime as u32)
++                .fixed(dx)
++                .fixed(dy)
++                .fixed(dx)
++                .fixed(dy);
++            client.send(ev);
++        }
++        if frame {
++            for &(pid, ver) in &client.pointers {
++                if ver >= 5 {
++                    client.send(WireEncoder::new(pid, wl_pointer::EVT_FRAME));
++                }
++            }
++        }
++    }
++}
+diff --git a/core/wayland/tests/compositor.rs b/core/wayland/tests/compositor.rs
+index fd77252..61352d3 100644
+--- a/core/wayland/tests/compositor.rs
++++ b/core/wayland/tests/compositor.rs
+@@ -11,10 +11,12 @@ use appine_wayland::keymap::{KEY_BACKSPACE, KEY_ENTER, MOD_CTRL, MOD_SHIFT};
+ use appine_wayland::protocol::{
+     MIN_SERVER_OBJECT_ID, wl_buffer, wl_callback, wl_compositor, wl_data_device,
+     wl_data_device_manager, wl_data_offer, wl_data_source, wl_display, wl_keyboard, wl_output,
+-    wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface,
+-    wl_surface, wl_touch, wp_fractional_scale_manager_v1, wp_fractional_scale_v1, wp_presentation,
+-    wp_presentation_feedback, wp_single_pixel_buffer_manager_v1, wp_viewport, wp_viewporter,
+-    xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base, zwp_text_input_manager_v3,
++    wl_pointer, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor,
++    wl_subsurface, wl_surface, wl_touch, wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
++    wp_presentation, wp_presentation_feedback, wp_single_pixel_buffer_manager_v1, wp_viewport,
++    wp_viewporter, xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
++    zwp_confined_pointer_v1, zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
++    zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1, zwp_text_input_manager_v3,
+     zwp_text_input_v3, zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
+ };
+ use appine_wayland::wire::{Fixed, HEADER_SIZE, WireDecoder, WireEncoder, peek_message};
+@@ -232,6 +234,8 @@ impl TestClient {
+             text_input_mgr: bind("zwp_text_input_manager_v3"),
+             presentation: bind("wp_presentation"),
+             single_pixel_mgr: bind("wp_single_pixel_buffer_manager_v1"),
++            pointer_constraints: bind("zwp_pointer_constraints_v1"),
++            relative_pointer_mgr: bind("zwp_relative_pointer_manager_v1"),
+         };
+         let _ = self.roundtrip();
+         out
+@@ -367,6 +371,8 @@ struct BoundGlobals {
+     text_input_mgr: u32,
+     presentation: u32,
+     single_pixel_mgr: u32,
++    pointer_constraints: u32,
++    relative_pointer_mgr: u32,
+ }
+ 
+ fn make_memfd(size: usize, bgra: [u8; 4], seal: bool) -> OwnedFd {
+@@ -3701,3 +3707,287 @@ fn single_pixel_buffer_renders_viewport_scaled_solid_color_and_releases() {
+ 
+     comp.stop();
+ }
++
++// ---- zwp_pointer_constraints_v1 / zwp_relative_pointer_manager_v1 ----
++
++impl TestClient {
++    fn get_pointer(&mut self, g: &BoundGlobals) -> u32 {
++        let ptr = self.alloc_id();
++        let mut gp = WireEncoder::new(g.seat, wl_seat::REQ_GET_POINTER);
++        gp.u32(ptr);
++        self.send(gp);
++        ptr
++    }
++
++    fn create_region(&mut self, g: &BoundGlobals, rects: &[Rect]) -> u32 {
++        let reg = self.alloc_id();
++        let mut cr = WireEncoder::new(g.compositor, wl_compositor::REQ_CREATE_REGION);
++        cr.u32(reg);
++        self.send(cr);
++        for r in rects {
++            let mut add = WireEncoder::new(reg, wl_region::REQ_ADD);
++            add.i32(r.x).i32(r.y).i32(r.width).i32(r.height);
++            self.send(add);
++        }
++        reg
++    }
++
++    /// Sends `lock_pointer` (`lock`) or `confine_pointer` and returns the new object ID.
++    fn constrain_pointer(
++        &mut self,
++        g: &BoundGlobals,
++        lock: bool,
++        surf: u32,
++        ptr: u32,
++        region: u32,
++        lifetime: u32,
++    ) -> u32 {
++        let id = self.alloc_id();
++        let op = if lock {
++            zwp_pointer_constraints_v1::REQ_LOCK_POINTER
++        } else {
++            zwp_pointer_constraints_v1::REQ_CONFINE_POINTER
++        };
++        let mut req = WireEncoder::new(g.pointer_constraints, op);
++        req.u32(id).u32(surf).u32(ptr).u32(region).u32(lifetime);
++        self.send(req);
++        id
++    }
++
++    /// Maps a configured toplevel with an opaque `w`×`h` buffer.
++    fn map_toplevel(&mut self, g: &BoundGlobals, title: &str, w: i32, h: i32) -> u32 {
++        let (surf, ..) = self.create_configured_toplevel(g, title, title, None);
++        let (_pool, buf, _fd) =
++            self.create_shm_buffer(g.shm, w, h, wl_shm::FORMAT_XRGB8888, [9, 9, 9, 0], true);
++        self.attach_and_commit(surf, buf, None);
++        let _ = self.roundtrip();
++        surf
++    }
++}
++
++/// Decodes the `(dx, dy)` of every `zwp_relative_pointer_v1.relative_motion` for `rp`.
++fn relative_motions(evs: &[Event], rp: u32) -> Vec<(f64, f64)> {
++    evs.iter()
++        .filter(|e| e.object_id == rp && e.opcode == zwp_relative_pointer_v1::EVT_RELATIVE_MOTION)
++        .map(|e| {
++            let mut q = VecDeque::new();
++            let mut d = WireDecoder::new(&e.payload, &mut q);
++            let (_hi, _lo) = (d.u32().unwrap(), d.u32().unwrap());
++            (d.fixed().unwrap().to_f64(), d.fixed().unwrap().to_f64())
++        })
++        .collect()
++}
++
++#[test]
++fn locked_pointer_activates_on_focus_holds_cursor_and_oneshot_ends_on_focus_loss() {
++    use zwp_locked_pointer_v1::{EVT_LOCKED, EVT_UNLOCKED};
++
++    let comp = Compositor::new(OutputConfig::new(200, 100, 120), MockSink::new());
++    let mut c = TestClient::connect(&comp);
++    let g = c.bind_all_globals();
++    let surf = c.map_toplevel(&g, "KWin", 200, 100);
++    let ptr = c.get_pointer(&g);
++    let rp = c.alloc_id();
++    let mut grp = WireEncoder::new(
++        g.relative_pointer_mgr,
++        zwp_relative_pointer_manager_v1::REQ_GET_RELATIVE_POINTER,
++    );
++    grp.u32(rp).u32(ptr);
++    c.send(grp);
++    let lk = c.constrain_pointer(
++        &g,
++        true,
++        surf,
++        ptr,
++        0,
++        zwp_pointer_constraints_v1::LIFETIME_ONESHOT,
++    );
++    let evs = c.roundtrip();
++    assert!(events_for(&evs, &[lk]).is_empty(), "no pointer focus yet");
++
++    // Entering the surface activates the lock.
++    comp.pointer_motion(10.0, 10.0, 1);
++    let evs = c.roundtrip();
++    assert_eq!(events_for(&evs, &[lk]), vec![(lk, EVT_LOCKED)]);
++    assert!(
++        evs.iter()
++            .any(|e| e.object_id == ptr && e.opcode == wl_pointer::EVT_ENTER)
++    );
++
++    // While locked the cursor stays and motion arrives only as relative motion.
++    comp.pointer_motion(30.0, 25.0, 2);
++    comp.pointer_motion_delta(5.0, -3.0, 3);
++    let evs = c.roundtrip();
++    assert_eq!(relative_motions(&evs, rp), vec![(20.0, 15.0), (5.0, -3.0)]);
++    assert!(
++        !evs.iter()
++            .any(|e| e.object_id == ptr && e.opcode == wl_pointer::EVT_MOTION)
++    );
++    assert_eq!(comp.snapshot().cursor_pos, Some((10.0, 10.0)));
++
++    // A new active window takes the pointer focus on the next button press: the oneshot lock
++    // ends for good.
++    let surf_b = c.map_toplevel(&g, "B", 200, 100);
++    comp.pointer_button(0x110, true, 4);
++    let evs = c.roundtrip();
++    assert_eq!(events_for(&evs, &[lk]), vec![(lk, EVT_UNLOCKED)]);
++    assert!(evs.iter().any(|e| {
++        e.object_id == ptr && e.opcode == wl_pointer::EVT_ENTER && {
++            let mut q = VecDeque::new();
++            let mut d = WireDecoder::new(&e.payload, &mut q);
++            let _serial = d.u32().unwrap();
++            d.u32().unwrap() == surf_b
++        }
++    }));
++    comp.pointer_motion_delta(30.0, 20.0, 5);
++    let evs = c.roundtrip();
++    assert_eq!(comp.snapshot().cursor_pos, Some((40.0, 30.0)));
++    assert_eq!(relative_motions(&evs, rp), vec![(30.0, 20.0)]);
++    assert!(
++        events_for(&evs, &[lk]).is_empty(),
++        "a oneshot lock never comes back"
++    );
++
++    // The defunct object still accepts its requests.
++    let mut hint = WireEncoder::new(lk, zwp_locked_pointer_v1::REQ_SET_CURSOR_POSITION_HINT);
++    hint.fixed(Fixed::from_i32(1)).fixed(Fixed::from_i32(1));
++    c.send(hint);
++    c.send(WireEncoder::new(lk, zwp_locked_pointer_v1::REQ_DESTROY));
++    let evs = c.roundtrip();
++    assert!(deleted_ids(&evs).contains(&lk));
++    assert!(!c.eof);
++
++    comp.stop();
++}
++
++#[test]
++fn confined_pointer_clamps_to_region_follows_subsurfaces_and_region_commits() {
++    use zwp_confined_pointer_v1::{EVT_CONFINED, EVT_UNCONFINED};
++
++    let comp = Compositor::new(OutputConfig::new(200, 100, 120), MockSink::new());
++    let mut c = TestClient::connect(&comp);
++    let g = c.bind_all_globals();
++    let surf = c.map_toplevel(&g, "KWin", 200, 100);
++    // A KWin-style layer: a synchronized subsurface over part of the main surface.
++    let (_child, _sub, _fd) = create_subsurface_with_buffer(
++        &mut c,
++        &g,
++        surf,
++        (50, 20),
++        (40, 40),
++        wl_shm::FORMAT_XRGB8888,
++        [1, 2, 3, 0],
++    );
++    c.send(WireEncoder::new(surf, wl_surface::REQ_COMMIT));
++    let ptr = c.get_pointer(&g);
++    let reg = c.create_region(&g, &[Rect::new(0, 0, 100, 50)]);
++    let cf = c.constrain_pointer(
++        &g,
++        false,
++        surf,
++        ptr,
++        reg,
++        zwp_pointer_constraints_v1::LIFETIME_PERSISTENT,
++    );
++    let _ = c.roundtrip();
++
++    // Focus on the subsurface layer counts as focus on the constrained main surface.
++    comp.pointer_motion(60.0, 30.0, 1);
++    let evs = c.roundtrip();
++    assert_eq!(events_for(&evs, &[cf]), vec![(cf, EVT_CONFINED)]);
++
++    comp.pointer_motion(190.0, 90.0, 2);
++    assert_eq!(comp.snapshot().cursor_pos, Some((99.0, 49.0)));
++    comp.pointer_motion_delta(-500.0, 3.0, 3);
++    assert_eq!(comp.snapshot().cursor_pos, Some((0.0, 49.0)));
++
++    // set_region is double-buffered: it applies on the surface's commit, which leaves the
++    // pointer outside the new region; a persistent confinement comes back once it is inside.
++    let reg2 = c.create_region(&g, &[Rect::new(150, 0, 50, 100)]);
++    let mut sr = WireEncoder::new(cf, zwp_confined_pointer_v1::REQ_SET_REGION);
++    sr.u32(reg2);
++    c.send(sr);
++    let evs = c.roundtrip();
++    assert!(events_for(&evs, &[cf]).is_empty());
++    c.send(WireEncoder::new(surf, wl_surface::REQ_COMMIT));
++    let evs = c.roundtrip();
++    assert_eq!(events_for(&evs, &[cf]), vec![(cf, EVT_UNCONFINED)]);
++    comp.pointer_motion(160.0, 10.0, 4);
++    let evs = c.roundtrip();
++    assert_eq!(events_for(&evs, &[cf]), vec![(cf, EVT_CONFINED)]);
++    comp.pointer_motion(10.0, 10.0, 5);
++    assert_eq!(comp.snapshot().cursor_pos, Some((150.0, 10.0)));
++
++    // Destroying the surface ends the confinement; the object stays inert.
++    c.send(WireEncoder::new(surf, wl_surface::REQ_DESTROY));
++    let evs = c.roundtrip();
++    assert_eq!(events_for(&evs, &[cf]), vec![(cf, EVT_UNCONFINED)]);
++    comp.pointer_motion(5.0, 5.0, 6);
++    assert_eq!(comp.snapshot().cursor_pos, Some((5.0, 5.0)));
++    assert!(!c.eof);
++
++    comp.stop();
++}
++
++#[test]
++fn locked_pointer_hint_warps_cursor_on_destroy_and_second_constraint_is_an_error() {
++    use zwp_locked_pointer_v1::EVT_LOCKED;
++
++    let comp = Compositor::new(OutputConfig::new(200, 100, 120), MockSink::new());
++    let mut c = TestClient::connect(&comp);
++    let g = c.bind_all_globals();
++    let surf = c.map_toplevel(&g, "KWin", 200, 100);
++    let ptr = c.get_pointer(&g);
++    let _ = c.roundtrip();
++    comp.pointer_motion(10.0, 10.0, 1);
++    let lk = c.constrain_pointer(
++        &g,
++        true,
++        surf,
++        ptr,
++        0,
++        zwp_pointer_constraints_v1::LIFETIME_PERSISTENT,
++    );
++    let evs = c.roundtrip();
++    assert_eq!(events_for(&evs, &[lk]), vec![(lk, EVT_LOCKED)]);
++
++    let mut hint = WireEncoder::new(lk, zwp_locked_pointer_v1::REQ_SET_CURSOR_POSITION_HINT);
++    hint.fixed(Fixed::from_f64(50.5)).fixed(Fixed::from_i32(40));
++    c.send(hint);
++    c.send(WireEncoder::new(surf, wl_surface::REQ_COMMIT));
++    c.send(WireEncoder::new(lk, zwp_locked_pointer_v1::REQ_DESTROY));
++    let evs = c.roundtrip();
++    assert!(events_for(&evs, &[lk]).is_empty());
++    assert_eq!(comp.snapshot().cursor_pos, Some((50.5, 40.0)));
++
++    // A surface takes one constraint at a time.
++    let _first = c.constrain_pointer(
++        &g,
++        false,
++        surf,
++        ptr,
++        0,
++        zwp_pointer_constraints_v1::LIFETIME_ONESHOT,
++    );
++    let _second = c.constrain_pointer(
++        &g,
++        true,
++        surf,
++        ptr,
++        0,
++        zwp_pointer_constraints_v1::LIFETIME_ONESHOT,
++    );
++    let evs = c.pop_events();
++    assert!(c.eof);
++    assert!(evs.iter().any(|e| {
++        e.object_id == 1 && e.opcode == wl_display::EVT_ERROR && {
++            let mut q = VecDeque::new();
++            let mut d = WireDecoder::new(&e.payload, &mut q);
++            let (obj, code) = (d.u32().unwrap(), d.u32().unwrap());
++            obj == g.pointer_constraints
++                && code == zwp_pointer_constraints_v1::ERR_ALREADY_CONSTRAINED
++        }
++    }));
++
++    comp.stop();
++}
+diff --git a/core/wayland/tests/fuzz/stateful_actions.rs b/core/wayland/tests/fuzz/stateful_actions.rs
+index ce1f585..85fd079 100644
+--- a/core/wayland/tests/fuzz/stateful_actions.rs
++++ b/core/wayland/tests/fuzz/stateful_actions.rs
+@@ -10,8 +10,10 @@ use appine_wayland::protocol::{
+     wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+     wl_touch, wp_fractional_scale_manager_v1, wp_fractional_scale_v1, wp_presentation,
+     wp_single_pixel_buffer_manager_v1, wp_viewport, wp_viewporter, xdg_popup, xdg_positioner,
+-    xdg_surface, xdg_toplevel, xdg_wm_base, zwp_text_input_manager_v3, zwp_text_input_v3,
+-    zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
++    xdg_surface, xdg_toplevel, xdg_wm_base, zwp_confined_pointer_v1, zwp_locked_pointer_v1,
++    zwp_pointer_constraints_v1, zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1,
++    zwp_text_input_manager_v3, zwp_text_input_v3, zxdg_decoration_manager_v1,
++    zxdg_toplevel_decoration_v1,
+ };
+ use appine_wayland::wire::Fixed;
+ 
+@@ -29,7 +31,7 @@ impl FuzzClient {
+             self.stalled_reader = !self.stalled_reader;
+         }
+ 
+-        match rng.gen_usize(30) {
++        match rng.gen_usize(31) {
+             0 => self.act_display_or_registry(rng),
+             1 => self.act_compositor(rng),
+             2..=5 => self.act_surface(rng),
+@@ -50,6 +52,7 @@ impl FuzzClient {
+             26 => self.act_surface_id_reuse_adversarial(rng),
+             27 => self.act_presentation(rng),
+             28 => self.act_single_pixel_buffer(rng),
++            29 => self.act_pointer_constraints(rng),
+             _ => self.act_region_subtract_storm(rng),
+         }
+     }
+@@ -971,6 +974,94 @@ impl FuzzClient {
+         }
+     }
+ 
++    /// Locks or confines the pointer to (possibly bogus) surfaces with boundary regions and
++    /// lifetimes, updates or destroys constraints, and creates or destroys relative pointers; host
++    /// pointer operations then drive activation, confinement, and relative motion.
++    fn act_pointer_constraints(&mut self, rng: &mut Rng) {
++        match rng.gen_usize(5) {
++            0 if self.obj.constraints.len() < 8 => {
++                let (Some(&mgr), Some(surf), Some(ptr)) = (
++                    rng.choose(&self.obj.constraint_mgrs),
++                    self.pick_or_bad(rng, &self.obj.surfaces),
++                    self.pick_or_bad(rng, &self.obj.pointers),
++                ) else {
++                    return;
++                };
++                let region = if rng.gen_bool() {
++                    0
++                } else {
++                    self.pick_or_bad(rng, &self.obj.regions).unwrap_or(0)
++                };
++                let lifetime = if rng.chance(1, 10) {
++                    rng.boundary_u32()
++                } else {
++                    rng.pick(&[
++                        zwp_pointer_constraints_v1::LIFETIME_ONESHOT,
++                        zwp_pointer_constraints_v1::LIFETIME_PERSISTENT,
++                    ])
++                };
++                let lock = rng.gen_bool();
++                let op = if lock {
++                    zwp_pointer_constraints_v1::REQ_LOCK_POINTER
++                } else {
++                    zwp_pointer_constraints_v1::REQ_CONFINE_POINTER
++                };
++                let id = self.alloc_id(rng);
++                self.send_enc(
++                    wl_msg!(mgr, op; u32(id), u32(surf), u32(ptr), u32(region), u32(lifetime)),
++                    rng,
++                );
++                self.obj.constraints.push((id, lock));
++            }
++            1 => {
++                let Some(&(id, lock)) = rng.choose(&self.obj.constraints) else {
++                    return;
++                };
++                if lock && rng.gen_bool() {
++                    let (x, y) = (Fixed(rng.boundary_i32()), Fixed(rng.boundary_i32()));
++                    self.send_enc(
++                        wl_msg!(id, zwp_locked_pointer_v1::REQ_SET_CURSOR_POSITION_HINT; fixed(x), fixed(y)),
++                        rng,
++                    );
++                } else {
++                    let region = self.pick_or_bad(rng, &self.obj.regions).unwrap_or(0);
++                    let op = if lock {
++                        zwp_locked_pointer_v1::REQ_SET_REGION
++                    } else {
++                        zwp_confined_pointer_v1::REQ_SET_REGION
++                    };
++                    self.send_u32(id, op, region, rng);
++                }
++            }
++            2 if !self.obj.constraints.is_empty() => {
++                let idx = rng.gen_usize(self.obj.constraints.len());
++                let (id, _) = self.obj.constraints.remove(idx);
++                self.send0(id, zwp_locked_pointer_v1::REQ_DESTROY, rng);
++            }
++            3 if self.obj.relative_pointers.len() < 4 => {
++                if let (Some(&mgr), Some(ptr)) = (
++                    rng.choose(&self.obj.relative_pointer_mgrs),
++                    self.pick_or_bad(rng, &self.obj.pointers),
++                ) {
++                    let id = self.create_u32_arg(
++                        mgr,
++                        zwp_relative_pointer_manager_v1::REQ_GET_RELATIVE_POINTER,
++                        ptr,
++                        rng,
++                    );
++                    self.obj.relative_pointers.push(id);
++                }
++            }
++            _ => {
++                if !self.obj.relative_pointers.is_empty() {
++                    let idx = rng.gen_usize(self.obj.relative_pointers.len());
++                    let id = self.obj.relative_pointers.remove(idx);
++                    self.send0(id, zwp_relative_pointer_v1::REQ_DESTROY, rng);
++                }
++            }
++        }
++    }
++
+     /// Repeatedly subtracts small rects from a `wl_region` to stress `MAX_REGION_RECTS`.
+     fn act_region_subtract_storm(&mut self, rng: &mut Rng) {
+         let Some(&comp_id) = rng.choose(&self.obj.compositors) else {
+diff --git a/core/wayland/tests/fuzz/stateful_fuzz.rs b/core/wayland/tests/fuzz/stateful_fuzz.rs
+index c3754d3..ae19f9e 100644
+--- a/core/wayland/tests/fuzz/stateful_fuzz.rs
++++ b/core/wayland/tests/fuzz/stateful_fuzz.rs
+@@ -72,6 +72,11 @@ pub(crate) struct Objects {
+     pub text_inputs: Vec<u32>,
+     pub presentations: Vec<u32>,
+     pub single_pixel_mgrs: Vec<u32>,
++    pub constraint_mgrs: Vec<u32>,
++    /// `(object, is_lock)` for `zwp_locked_pointer_v1` / `zwp_confined_pointer_v1`.
++    pub constraints: Vec<(u32, bool)>,
++    pub relative_pointer_mgrs: Vec<u32>,
++    pub relative_pointers: Vec<u32>,
+ }
+ 
+ impl Objects {
+@@ -90,6 +95,8 @@ impl Objects {
+             "zwp_text_input_manager_v3" => &mut self.ti_mgrs,
+             "wp_presentation" => &mut self.presentations,
+             "wp_single_pixel_buffer_manager_v1" => &mut self.single_pixel_mgrs,
++            "zwp_pointer_constraints_v1" => &mut self.constraint_mgrs,
++            "zwp_relative_pointer_manager_v1" => &mut self.relative_pointer_mgrs,
+             _ => return,
+         };
+         if slot.len() < max_entries {
+diff --git a/docs/gui.md b/docs/gui.md
+index 2626469..a206fd5 100644
+--- a/docs/gui.md
++++ b/docs/gui.md
+@@ -218,6 +218,8 @@ Create a new workspace member `core/wayland` (`edition = "2024"`, `license = "AG
+ | `zwp_text_input_manager_v3`, `zwp_text_input_v3` | 1 | Android IME enable/disable, cursor rectangle, preedit string, commit string, delete surrounding text |
+ | `wp_presentation`, `wp_presentation_feedback` | 2 | `CLOCK_MONOTONIC` presentation timestamps: `presented` once the frame holding the commit is swapped on the Android surface, `discarded` when superseded, the surface is destroyed or hidden, or the display is detached (background, locked) |
+ | `wp_single_pixel_buffer_manager_v1` | 1 | `create_u32_rgba_buffer`: 1×1 premultiplied `wl_buffer` (32 bits per channel, rounded to 8 bits) drawn as a solid colour scaled by `wp_viewport` (nested KWin's main surface) |
++| `zwp_pointer_constraints_v1`, `zwp_locked_pointer_v1`, `zwp_confined_pointer_v1` | 1 | Pointer lock / confinement (oneshot or persistent, double-buffered region and cursor hint), active while the pointer focus is on the surface or one of its subsurfaces and inside the region; a lock keeps the cursor still, a confinement clamps it |
++| `zwp_relative_pointer_manager_v1`, `zwp_relative_pointer_v1` | 1 | Unaccelerated relative motion of host pointer input for the focused client, also while its pointer is locked (nested KWin offers pointer lock only with both globals) |
+ | *(`zwp_linux_dmabuf_v1`)* | *(reserved)* | *Buffer trait (`SurfaceBuffer::Shm(...)`) leaves an enum slot for future Venus GPU / AHB external images* |
+ 
+ #### Surface Commit, Window Stack, and Scene Graph
