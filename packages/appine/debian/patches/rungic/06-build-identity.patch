@@ -13,8 +13,8 @@ Origin: vendor
 Forwarded: no
 Last-Update: 2026-12-23
 X-Rungic-Status: Inappropriate; Rungic build
-X-Rungic-Tests: runtime: APK on the X70 (docs/126)
-X-Rungic-Docs: docs/126
+X-Rungic-Tests: runtime: APK on the X70 (docs/127)
+X-Rungic-Docs: docs/127
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  android/app/build.gradle.kts                 | 4 ++--

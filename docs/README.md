@@ -254,7 +254,8 @@ Every feature, the experience it must give and the code, tests and documents beh
 | [122-converge-and-migrations.md](122-converge-and-migrations.md) | 设计稿：Android 设置每次开机收敛，发版能送到；一次性迁移统一成账本（P1、P2） |
 | [123-rungic-link.md](123-rungic-link.md) | 设计：Rungic Link 电脑配对与连接协议 v1（局域网与 SwiftWire、数字比较配对、短信/电话/远程桌面接口）；手机网关第一片的实现、临时轮询与离线测试；第二片的 NSD 注册、pasta 端口转发与 rungic-link-mesh 组网入站（均未经实机验收） |
 | [124-android-screen.md](124-android-screen.md) | 设计：在电脑上看和操作手机的 Android（Rungic Link）：设备后端按次以 Shell 身份启动 scrcpy 服务端，H.264 经 Android 屏的 Host 送到电脑，授权、档位、组网转发与已知限制 |
-| [126-appine.md](126-appine.md) | 接入：在 Appine（AGPL，非 root 的 Linux 用户态应用）上跑 Plasma：固定上游与补丁队列（presentation-time、single-pixel-buffer、pointer constraints、Rungic 构建默认值），构建方法与 X70 实测 |
+| [125-rungic-link-push.md](125-rungic-link-push.md) | Rungic Link 后台来电与短信：网关经推送中继到 APNs（iPhone）和 FCM（Android），VoIP 推送报给 CallKit，短信正文加密；检查与真机上没验证的见 §11 |
+| [127-appine.md](127-appine.md) | 接入：在 Appine（AGPL，非 root 的 Linux 用户态应用）上跑 Plasma：固定上游与补丁队列（presentation-time、single-pixel-buffer、pointer constraints、录音、AF_UNIX SO_TIMESTAMP、Rungic 构建默认值），构建方法、Rungic 移动壳容器与 X70 实测，硬件渲染为什么还用不上 |
 
 - [Android 屏幕共享探针](research/android-screen-share-probe.md)：G100 到 Mac 的出图、编码、传输和输入延迟拆解与实测（含 Martin 的优化前后数据），探针工具在 shared/android/screen-share-probe。
 - [Termux prefix 构建说明](research/termux-prefix-build.md)：固定来源、可重复构建及 Android 运行验收边界。

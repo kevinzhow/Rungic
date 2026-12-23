@@ -1,5 +1,5 @@
 {
-  "comment": "Appine (Linux user space as one Android app: user-space kernel, Wayland compositor, ALSA/AAudio, Venus) at master b364ef16, the base for running the Plasma desktop without root (docs/126). The upstream CI run 51096180809 built this commit.",
+  "comment": "Appine (Linux user space as one Android app: user-space kernel, Wayland compositor, ALSA/AAudio, Venus) at master b364ef16, the base for running the Plasma desktop without root (docs/127). The upstream CI run 51096180809 built this commit.",
   "kind": "git",
   "source": "appine",
   "version": "1.4.0+git20261222.b364ef16",

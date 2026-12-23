@@ -17,8 +17,8 @@ Origin: vendor
 Forwarded: no
 Last-Update: 2026-12-23
 X-Rungic-Status: Pending
-X-Rungic-Tests: L1: cargo test -p appine-wayland single_pixel_buffer_renders_viewport_scaled_solid_color_and_releases fuzz_layer_b_stateful_protocol; runtime: KWin nested on the X70 (docs/126)
-X-Rungic-Docs: docs/126
+X-Rungic-Tests: L1: cargo test -p appine-wayland single_pixel_buffer_renders_viewport_scaled_solid_color_and_releases fuzz_layer_b_stateful_protocol; runtime: KWin nested on the X70 (docs/127)
+X-Rungic-Docs: docs/127
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .agents/maps/wayland.md                     |   4 +-

@@ -24,8 +24,8 @@ Origin: vendor
 Forwarded: no
 Last-Update: 2026-12-23
 X-Rungic-Status: Pending
-X-Rungic-Tests: L1: cargo test -p appine-wayland locked_pointer_activates_on_focus_holds_cursor_and_oneshot_ends_on_focus_loss confined_pointer_clamps_to_region_follows_subsurfaces_and_region_commits locked_pointer_hint_warps_cursor_on_destroy_and_second_constraint_is_an_error fuzz_layer_b_stateful_protocol; runtime: KWin nested on the X70 (docs/126)
-X-Rungic-Docs: docs/126
+X-Rungic-Tests: L1: cargo test -p appine-wayland locked_pointer_activates_on_focus_holds_cursor_and_oneshot_ends_on_focus_loss confined_pointer_clamps_to_region_follows_subsurfaces_and_region_commits locked_pointer_hint_warps_cursor_on_destroy_and_second_constraint_is_an_error fuzz_layer_b_stateful_protocol; runtime: KWin nested on the X70 (docs/127)
+X-Rungic-Docs: docs/127
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .agents/maps/wayland.md                     |   4 +-

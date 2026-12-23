@@ -15,6 +15,7 @@
 | 05-desktop-display-defaults | 用户没设置时：缩放 1.0、直接触控、沉浸式全屏 | Rungic 构建专用 |
 | 06-build-identity | 包名后缀 `.rungic`，名称 "Appine (Rungic)"。我们的调试签名与上游 CI 不同，必须能并装 | Rungic 构建专用 |
 | 07-alsa-capture | 录音：ALSA 采集设备 `pcmC0D0c`（16 个子流，READI/read/mmap，Linux 的开始、溢出、暂停、排空规则），安卓端每个子流开一个 AAudio 输入流（VOICE_RECOGNITION）。清单声明 RECORD_AUDIO，但应用不弹授权框：没授权时打开设备返回 EACCES，在系统设置里给麦克风权限（或 `pm grant`）后下一次打开即生效。后台录音没做 | Pending（可以送上游） |
+| 08-unix-so-timestamp | AF_UNIX 数据报和 seqpacket 套接字支持 `SO_TIMESTAMP`/`SO_TIMESTAMPNS`（旧、新两种取值）：发送时打时间戳，接收时作为第一条控制消息交出，标志位的读写与 Linux 相同。journald 因此能启动（§5） | Pending（可以送上游） |
 
 为什么要补 01–03：KWin 6.6.6 的嵌套 Wayland 后端发现宿主缺 wp_single_pixel_buffer_manager_v1、zwp_pointer_constraints_v1 或 wp_presentation 中的任何一个，就拒绝启动（KWin `src/backends/wayland/wayland_display.cpp:252-271`）。我们的 `--android-host` 后端也先调用同一个检查（`packages/kwin/debian/patches/rungic/android-backend.patch:406-410`）。上游 master 只广播 11 个 global，这三个都没有（X70 上用 wayland-info 测过；源码 `core/wayland/src/protocol.rs:46-102`）。KWin 要等到 `presented` 才认为一帧结束，只有帧回调不够（`wayland_output.cpp:211-231,327-333`）。
 
@@ -70,10 +71,12 @@ K8 上，在 8G 内存上限、4 个 worker 的条件下，从零构建约 4 分
   - Plasma 缺 `org.kde.quickcharts` 等 QML 模块，个别小部件加载失败，只是缺包。
   - 没有 Breeze 窗口装饰。
 
-![图 1 第 0 步：Xwayland 里的 KWin 与 Plasma](images/126/step0-xwayland-kwin-plasma.jpg)
-![图 2 第 1 步：嵌套 KWin 与 Plasma](images/126/step1-kwin-nested-plasma.jpg)
-![图 3 第 1 步：--android-host 与 foot](images/126/step1-android-host-foot.jpg)
-![图 4 第 1 步：--android-host 与 Plasma](images/126/step1-android-host-plasma.jpg)
+截图不进仓库（`docs/images/` 只放 README 用的图），放在 K17 的 `/var/tmp/Alice/rungic-appine/ev/shots/doc127/`：
+
+- 图 1 第 0 步，Xwayland 里的 KWin 与 Plasma：`step0-xwayland-kwin-plasma.jpg`
+- 图 2 第 1 步，嵌套 KWin 与 Plasma：`step1-kwin-nested-plasma.jpg`
+- 图 3 第 1 步，`--android-host` 与 foot：`step1-android-host-foot.jpg`
+- 图 4 第 1 步，`--android-host` 与 Plasma：`step1-android-host-plasma.jpg`
 
 ## 5. Rungic 自己的 Plasma Mobile 会话（X70，2026-12-23 07:29–07:42Z，软件渲染）
 
@@ -96,6 +99,7 @@ KWin 报告 `Compositing Type: QPainter`，plasmashell 带 `QT_QUICK_BACKEND=sof
 - 失败的只有 journald 这一组：journald、journal-flush 和两个 journal socket。
   - 原因（读代码得出；X70 这次只看到单元失败，错误码 92 是 03:08Z 那次看到的）：Appine 的 AF_UNIX 不支持 `SO_TIMESTAMP`，`core/kernel/src/net.rs` 的 `SockOpts::set` 对它返回 ENOPROTOOPT。systemd 259 的 journald 把这个当成致命错误（`journald-native.c:498-500`、`journald-syslog.c:520-522`）。
   - 后果：日志进不了 journal，会话的输出要另外重定向才看得到。
+  - 补丁 08 补上了 `SO_TIMESTAMP`。装了 01–08 的构建（APK sha256 fa8e2a75…）在 X70 上测过（2026-12-23 08:16:53Z）：系统状态 running，没有失败的单元，journald 在运行，`journalctl` 有 243 行，`--list-boots` 输出 2 行。`logger` 写的一条（syslog）和 `logger --journald` 写的一条（native）都带 `_SOURCE_REALTIME_TIMESTAMP`，分别比 `__REALTIME_TIMESTAMP` 早 147 µs 和 74 µs。journald 只在收到 SCM_TIMESTAMP 时写这个字段（`journald-manager.c:1156-1159`），所以时间戳确实送到了。会话照常起来（KWin `--android-host`、plasmashell）。
 - 第一次启动会话失败了，原因在共享目录：
   - bindfs 以 shell 的 uid 2000 运行（`system/shared-storage`），所以充当安卓共享存储的那个目录要让 uid 2000 可写。安卓上的 /sdcard 本来就是这样。
   - 否则 `rungic-user-dirs` 的 mkdir 会失败，会话在 4 次重启后停下。
@@ -123,6 +127,8 @@ KWin 报告 `Compositing Type: QPainter`，plasmashell 带 `QT_QUICK_BACKEND=sof
 - 补丁 07 在 X70 上能录音：客体里 `arecord -D hw:0,0` 录 5 秒，同时放一段 1 kHz 的音，录音里的 1 kHz 分量从不到 1 升到约 325。
 - 容器里的 PulseAudio 接 Appine 的 ALSA 卡，放音和录音都通：放 1 kHz 时同时录，1 kHz 分量约 330。
 - 带 `tsched=0` 时，Appine 拒绝软件参数（ENODEV），所以 `pulse.pa` 用默认参数。
+  - 原因（X70 上探测，08:13Z）：`tsched=0` 让 PulseAudio 设 `period_event=1`（`alsa-util.c:463-497`），alsa-lib 于是为这个 PCM 打开一个 PCM 类定时器（`pcm_hw.c:433-455`、`timer_hw.c` 的 `SNDRV_TIMER_IOCTL_SELECT`）。Appine 的 `/dev/snd/timer` 只实现全局系统定时器，别的定时器一律返回 ENODEV（`core/kernel/src/syscall/audio/timer.rs` 的 `check_system_timer_id`）。实测 `snd_pcm_sw_params` 在 `period_event=0` 时返回 0，`period_event=1` 时返回 -19；`snd_timer_open` 打开全局类定时器（CLASS=1）返回 0，声卡类（CLASS=2）返回 -19；PCM 类（CLASS=3）没有直接打开过，按 `check_system_timer_id` 的代码也是 ENODEV。
+  - 所以这不是软件参数处理的错，而是 Appine 缺 PCM 定时器。补上要做按子流、每个周期触发、随流启动的定时器，估计 150–300 行加测试（推测），不小。默认的 tsched 能用，先不补。
 
 **帧时间与 CPU**
 
@@ -140,13 +146,30 @@ KWin 报告 `Compositing Type: QPainter`，plasmashell 带 `QT_QUICK_BACKEND=sof
 - 计时结束后又单独上滑一次，3 秒后截图，仍是主屏，应用抽屉没有停在打开状态。滑动时动的究竟是什么，没核。
 - `dumpsys SurfaceFlinger --latency` 对这个层在 Android 17 上不出数据，所以改用 timestats。
 
-![图 5 systemd 下的 Rungic 移动壳（--android-host）](images/126/step2-systemd-mobile-shell.jpg)
-![图 6 不用 systemd 的 Rungic 移动壳（--android-host）](images/126/step2-nosystemd-mobile-shell.jpg)
-![图 7 嵌套 KWin，缩放 1](images/126/step2-nested-mobile-shell-scale1.jpg)
+截图（同一目录）：
 
-## 6. 待办与差距
+- 图 5 systemd 下的 Rungic 移动壳（`--android-host`）：`step2-systemd-mobile-shell.jpg`
+- 图 6 不用 systemd 的 Rungic 移动壳（`--android-host`）：`step2-nosystemd-mobile-shell.jpg`
+- 图 7 嵌套 KWin，缩放 1：`step2-nested-mobile-shell-scale1.jpg`
+- 补丁 08 之后、journald 在运行时 systemd 下的移动壳（08:17Z）：`/var/tmp/Alice/rungic-appine/ev/shots/20261223T0817Z-s3-journald-session.png`
 
-- Rungic 这边：§5 的容器做法里，不用 systemd 的启动脚本、CPU 合成的 GPU 环境、接 Appine ALSA 的 `pulse.pa` 都已经有了。还缺：journald（要么给 Appine 补 AF_UNIX 的 `SO_TIMESTAMP`，要么让会话的日志写文件）；共享目录接到真正的安卓存储；应用抽屉打开时的帧时间要重测。
-- Appine 这边，以后再做：dmabuf/PRIME 与客体 GL（L）；录音已有补丁 07，还没上真机；通用的宿主 socket 注册，让 `platform.sock` 和 `\0com.rungic.device.v1` 不改代码就能用（M）。
+## 6. 硬件渲染：为什么现在用不上 GPU（X70，2026-12-23 08:12:57–08:14:14Z）
+
+证据在 K17 的 `/var/tmp/Alice/rungic-appine/ev/`：`20261223T081257Z-S3a-gpu-alsa.txt`、`20261223T081408Z-S3b-zink-nodrm.txt`，完整扩展列表 `20261223T0813Z-s3-guest-vulkaninfo.txt`（客体）和 `20261223T0813Z-s3-host-vkjson.json`（安卓 `cmd gpu vkjson`）。客体是 .rungic 里的 Alpine，Mesa 26.1.6。
+
+- EGL 走渲染节点时到不了 Zink：`MESA_LOADER_DRIVER_OVERRIDE=zink` 时 eglinfo 报 "DRI2: failed to load driver"，退回 llvmpipe（surfaceless 和 gbm 都一样）。原因在 Mesa：`zink_drm_create_screen` 要求设备有 `VK_KHR_external_memory_fd`（`zink_screen.c:3908-3911`），这句提示用 `debug_printf`，发布版不打印。
+- 不经 DRM fd 时 Zink 本身能用：`GALLIUM_DRIVER=zink eglinfo -p surfaceless` 报 `zink Vulkan 1.4(Virtio-GPU Venus (Adreno (TM) 829))`，OpenGL 4.6、GLES 3.2。
+- 客体 Venus 有 151 个设备扩展，缺 `VK_KHR_external_memory_fd`、`VK_EXT_external_memory_dma_buf`、`VK_EXT_image_drm_format_modifier`。Venus 只在渲染端（Appine 的解码器）报出 dma_buf 时才给前两个（`vn_physical_device.c:1039-1049,1207-1213`）。宿主 Adreno 829 的驱动没有 dma_buf 和 drm modifier 扩展，有 `VK_KHR_external_memory_fd` 和 `VK_ANDROID_external_memory_android_hardware_buffer`。
+- Rungic 镜像里没有 Venus 驱动：Rungic 的 Mesa 只编 `-Dvulkan-drivers=freedreno`（`desktop/mesa-meson-options:7`），镜像里没有 Vulkan ICD。任何 GPU 方案都要一个只给 Appine 用的 Venus ICD，不能改 LXC 版用的 Mesa。
+
+剩下的路：
+
+- R2，不改 Appine：客户端用 Zink 画，Mesa 的 Wayland 软件路径（wl_shm）每帧拷回 CPU。还没测（`GALLIUM_DRIVER=zink eglinfo -p wayland`、es2gears_wayland 帧率）。只帮 GL 客户端，KWin 仍是 QPainter。
+- R1，用 AHardwareBuffer 模拟 dma-buf：解码器报 dma_buf（drm modifier 只给 LINEAR），内核加 PRIME 和 dma-buf 文件，合成器加 linux-dmabuf 并把 AHardwareBuffer 导入成 EGLImage。粗估 2.5–3.5k 行（推测）。风险：Adreno 的图像要 UBWC，LINEAR 费带宽；隐式同步；两层翻译的性能没测。
+
+## 7. 待办与差距
+
+- Rungic 这边：§5 的容器做法里，不用 systemd 的启动脚本、CPU 合成的 GPU 环境、接 Appine ALSA 的 `pulse.pa` 都已经有了，journald 由补丁 08 解决。还缺：共享目录接到真正的安卓存储；应用抽屉打开时的帧时间要重测。
+- Appine 这边，以后再做：硬件渲染（§6）；录音补丁 07 已在 X70 上录到声音（§5），后台录音没做；通用的宿主 socket 注册，让 `platform.sock` 和 `\0com.rungic.device.v1` 不改代码就能用（M）。
 - 需要 root 的功能（锁屏、投屏、通话音频、DeviceDaemon）在 Appine 版里关闭。
 - 许可证：凡是和 Appine 一起编进 APK 的 Rungic 代码，都要用与 AGPL 兼容的许可证（Kevin 定）。

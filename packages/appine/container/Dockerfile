@@ -1,5 +1,5 @@
 # Rungic's Plasma Mobile session (Ubuntu 26.04 + the Rungic overlay of 2026-10-08) for a Docker
-# container inside Appine (docs/126 §5). Build natively on arm64. The context needs repo/: the newest
+# container inside Appine (docs/127 §5). Build natively on arm64. The context needs repo/: the newest
 # version of each overlay package plus their Packages index, made by
 #   python3 appine/pick-overlay.py <Rungic apt repo> repo
 # and appine/rungic-release.pref pins exactly those versions, as a deploy's rungic-release pins do
