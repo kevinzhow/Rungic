@@ -1045,6 +1045,7 @@ features:
         text: 容器、BuildKit 的 RUN 步骤（含 docker-container 构建器里的）中，内核自动分配的端口不落在安卓拒绝绑定的端口上：先绑端口 0、记下端口再按端口号绑定，不会得到 EPERM；安卓的封锁表变化后一秒内跟上。
         evidence:
           - {doc: docs/85-lxc-rootless-docker.md, date: 2026-12-23, note: "G100：新网络命名空间里先绑 0 再重绑 30000 次，修前 68 次 EPERM，写入封锁表后 0 次"}
+          - {doc: docs/85-lxc-rootless-docker.md, date: 2026-12-23, note: "G100：SwiftWire 测试那一步（docker-container 构建器的 RUN --network=none）没有 EPERM；接连 10 个 --network none 容器都在 0.6 秒内写好"}
         device: 封锁表来自安卓 netd 的 bind4 程序和高通基带的端口代理，只有手机上有
     pitfalls:
       - text: 安卓 netd 在 cgroup 根上独占挂了 bind4 程序，对它的 blocked_ports_map 里的端口一律回 EPERM，所有命名空间都算；高通基带的端口代理（nicmd）把基带在用的端口写进这张表，并只在安卓的网络命名空间里写 ip_local_reserved_ports。新的网络命名空间里这一项是空的，内核会把被封锁的端口当空闲端口分出去（绑端口 0），再按端口号绑定就 EPERM。rungic-docker-reserved-ports 把表同步进 rootless Docker 的各个网络命名空间；子 cgroup 无法替换或绕过这个 bind4 程序。

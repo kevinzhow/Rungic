@@ -189,13 +189,18 @@ G100 上另外做的：`~/.docker/config.json` 删掉 `proxies`（备份 `config
 - runner 的 cgroup 绕不开 bind4 程序（独占挂载）。清 netd 的表也不行：那是基带在用的端口，等于放松整个系统。
 - 作业的测试步骤是 SwiftWire Dockerfile 里的 `RUN --network=none`，在共用的 docker-container 构建器 `swiftwire-ci-shared-arm64` 里执行（`scripts/ci-docker-builder.sh` 建立这个构建器并跨作业保留；第 5 节复现时用的是默认构建器）。新的网络命名空间由构建器镜像里 BuildKit 自带的 runc 建立：BuildKit 没有给 RUN 步骤加 sysctl 的配置，runc 在镜像里，运行侧插不进去；新命名空间也不继承安卓的设置。
 
-修复：`rungic-docker` 新增系统服务 `rungic-docker-reserved-ports`（`/usr/libexec/rungic-docker/reserved-ports`，Python）。它每秒读一次 netd 的表：表的固定路径在容器外，所以按 id 找名为 `blocked_ports_m` 的表，只读打开，需要 CAP_SYS_ADMIN，容器 root 有。然后找出每个 rootless dockerd 所在 user namespace 里所有进程的网络命名空间，包括 dockerd 自己的、各容器的、BuildKit RUN 步骤的（含 docker-container 构建器里的）。对还没同步的命名空间，fork 一个子进程进入它的 user 与 network namespace，经嵌套用的 `/dev/.lxc/proc/sys/net/ipv4/ip_local_reserved_ports` 写入（sysctl 写入的是写入者所在的网络命名空间）。命名空间自己保留的端口不动；表变了，就把上次写入的那部分换成新的。没有 rootless dockerd 时每 5 秒看一次，手机上没有这张表时每分钟一次。
+修复：`rungic-docker` 新增系统服务 `rungic-docker-reserved-ports`（`/usr/libexec/rungic-docker/reserved-ports`，Python）。它每秒读一次 netd 的表：表的固定路径在容器外，所以按 id 找名为 `blocked_ports_m` 的表，只读打开，需要 CAP_SYS_ADMIN，容器 root 有。然后找出每个 rootless dockerd 所在 user namespace 里所有进程的网络命名空间，包括 dockerd 自己的、各容器的、BuildKit RUN 步骤的（含 docker-container 构建器里的）。对还没同步的命名空间，fork 一个子进程进入它的 user 与 network namespace，经嵌套用的 `/dev/.lxc/proc/sys/net/ipv4/ip_local_reserved_ports` 写入（sysctl 写入的是写入者所在的网络命名空间）。命名空间自己保留的端口不动；表变了，就把上次写入的那部分换成新的。没有 rootless dockerd 时每 5 秒看一次，手机上没有这张表时每分钟一次。看进程的办法：每个进程在出现的那一轮看一次、下一轮再看一次（fork 之后可能马上 exec dockerd 或 unshare 新命名空间），每 10 秒全部重看一遍。处理过的命名空间，服务一直持有它的一个 fd，直到里面没有进程：内核把最小的空闲 inode 号给新命名空间，前一个命名空间刚结束，下一个常拿到同一个号（实测 4026535400 先是 07:55 构建开始时 BuildKit 的一个容器，后是 08:20 测试步骤的命名空间），不持有的话，两轮之间结束又新建的命名空间会被当成已经写过：不持有 fd 的旧版下，接连启动的 10 个 `--network none` 容器都拿到 4026535400，其中 5 个 4 秒内一直没有写入；持有之后号在两个之间交替，10 个都写好了（08:42–08:43Z）。
 
-- 范围：只写 rootless Docker 的网络命名空间。不碰安卓的网络，不碰 Plasma 容器自己的网络命名空间（容器没有 net_admin，本来也写不了），也不碰 Docker 以外的 user namespace（浏览器沙箱等）。`ip_local_reserved_ports` 只影响内核自动分配端口，显式绑定不受影响。
+- 范围：只写 rootless Docker 的网络命名空间。不碰安卓的网络，不碰 Plasma 容器自己的网络命名空间（容器没有 net_admin，本来也写不了），也不碰 Docker 以外的 user namespace（浏览器沙箱等）。容器里再建的 user namespace（rootless BuildKit、容器里的 `unshare -rn`）不在 dockerd 的 user namespace 里，其中的网络命名空间也不写，仍有这个问题。`ip_local_reserved_ports` 只影响内核自动分配端口，显式绑定不受影响。
 - 不用重启 Docker 或 runner：服务从外面写，已经在跑的容器也会跟上。
-- 剩下的窗口：新命名空间建好到服务写入之间，最多约 1 秒；基带在测试中途新占的端口，最多约 1 秒后跟上。
-- 开销（G100 实测）：读表 6.6 ms（批量读取），扫描进程 2.3 ms。
+- 剩下的窗口：新命名空间建好到服务写入之间，一般不到 1 秒：接连启动 10 个 `--network none` 容器，从容器里的 shell 起来到列表就位 0.01–0.56 s（08:43Z）。进程出现一秒多以后才 unshare 出新命名空间的，最多要等 10 秒的全部重看。基带在测试中途新占的端口，最多约 1 秒后跟上。
+- 开销（G100 实测，08:44Z 起 60 秒，`/proc/<pid>/schedstat`）：每秒约 5.0 ms CPU，63 次唤醒；每个处理过的命名空间多占一个 fd，最多晚一轮释放。原先每轮把约 85 个进程全看一遍，每秒 11–12 ms：服务每秒醒来一次时缓存是冷的，这一遍约 8.8 ms，读表约 1.5 ms；Plasma 容器每秒起好几个进程（10 秒 78 个），“没有新进程就不看”几乎从不成立，所以改成上面的只看新进程。
 - 内核里的另一种修法（未做）：让 `inet_is_local_reserved_port()` 同时查 `init_net` 的保留端口，所有命名空间就会实时跟随安卓的列表，没有上面的窗口，但要重编内核、刷机。
+
+验证（2026-12-23 07:55–08:30Z，G100，tester，runner 空闲时）：SwiftWire main `6e71a1fb`（v0.2.125 加上 #108 的测试修正），与 release.yml `linux-agent-arm64` 测试那一步相同的 `docker buildx build --builder swiftwire-ci-shared-arm64 --platform linux/arm64 --target test`，构建参数相同，不加 `--load`。编译与测试共 35 分钟。
+- 用例测试（SwiftWireUseCaseTests）：424 个全部通过，含先前 EPERM 的 `RouterLANProxyUseCaseTests`（UC-ROUTER-010），以及 #108 修正过的 `SignalSilenceWatchdogUseCaseTests`（UC-CONNECT-052）。
+- 组件测试（SwiftWireTests）：2431 个里 2 个失败。`RelaySocketBufferBudgetTests.swift:56-57`，是第 7 节的内核问题，预期之中。`AndroidExitTCPStreamPortalTests.swift:158`：`connect` 得到 ECONNRESET（`.socket(104)`），不是 EPERM，与端口封锁无关；同一 runner 上 run 51246290799 第 2 次作业里这个用例通过。先前 EPERM 的 `LinuxProxyDefaultExitTests` 通过。
+- 整个日志里没有 EPERM（`Operation not permitted`）。08:27Z 检查测试步骤的网络命名空间（`--network=none`，runc 新建），封锁表的端口都在它的 `ip_local_reserved_ports` 里；构建器容器与 RootlessKit 的命名空间也一样。这次的服务还是持有 fd 之前的版本（测试步骤的命名空间拿到的是 07:55 一个容器用过的号，这一次服务仍写入了）；持有 fd 的版本用上面接连启动的容器验证。
 
 ### 7. 容器里读不到 net.core.rmem_max / wmem_max（2026-12-23，未解决：要改内核或测试）
 
