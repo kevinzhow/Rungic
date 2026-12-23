@@ -50,6 +50,42 @@ def test_the_kernel_list_format_round_trips():
 
 
 # covers: apps.docker/E10
+def test_processes_are_looked_at_when_they_appear_and_once_more(monkeypatch):
+    rp = service()
+    world = {'1': (1, 100, False), '10': (5, 50, True), '11': (5, 51, False), '12': (5, 100, False)}
+    looked = []
+
+    class Fake(rp.Processes):
+        def look(self, pid):
+            looked.append(pid)
+            seen = world.get(pid)
+            return None if seen is None else (seen[0], None if seen[0] == 1 else seen[1], seen[2])
+
+    monkeypatch.setattr(rp.os, 'listdir', lambda path: list(world) + ['self', 'net'])
+    processes = Fake()
+    processes.own_user, processes.own_net = 1, 100
+    # All on the first pass; Docker's namespaces, not the container's own (pid 12, slirp4netns).
+    assert processes.namespaces() == ({50: '10', 51: '11'}, True)
+    assert sorted(looked) == ['1', '10', '11', '12']
+    # A new process, unsharing its network namespace after the first look: seen on the next pass.
+    looked.clear()
+    world['13'] = (5, 51, False)
+    assert processes.namespaces()[0] == {50: '10', 51: '11'}
+    world['13'] = (5, 52, False)
+    looked.clear()
+    assert processes.namespaces()[0] == {50: '10', 51: '11', 52: '13'}
+    assert looked == ['13']
+    # Settled: nothing looked at again until RESCAN; a process that went away is dropped.
+    looked.clear()
+    del world['11']
+    assert processes.namespaces() == ({50: '10', 52: '13'}, True)
+    assert looked == []
+    # Without dockerd its user namespace is no longer Docker's.
+    del world['10']
+    assert processes.namespaces() == ({}, False)
+
+
+# covers: apps.docker/E10
 def test_the_service_ships_enabled_and_deploys_restart_it():
     package = json.loads((ROOT / 'packaging/rungic-docker/package.json').read_text())
     assert 'rungic-docker-reserved-ports.service' in package['units']['system']

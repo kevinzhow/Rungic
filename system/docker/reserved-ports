@@ -41,7 +41,7 @@ NR_BPF = {'aarch64': 280, 'x86_64': 321}.get(os.uname().machine)
 BUSY = 1.0      # seconds between passes while a rootless dockerd runs
 IDLE = 5.0      # while none does
 NO_MAP = 60.0   # while the phone has no such map
-RESCAN = 10.0   # a full look at the processes at least this often, even when none started
+RESCAN = 10.0   # a look at every process at least this often (Processes)
 
 _libc = ctypes.CDLL(None, use_errno=True)
 
@@ -195,38 +195,63 @@ def words(raw):
     return {keys[i]: values[i] for i in range(count) if values[i]}
 
 
-def docker_namespaces():
-    """{network namespace inode: a pid in it} for every process in the user namespace of a dockerd
-    that runs in a user namespace other than ours (rootless Docker), and whether there was one. Not
-    our own network namespace, the container's: slirp4netns joins the user namespace and stays there."""
-    own = os.stat('/proc/self/ns/user').st_ino
-    own_net = os.stat('/proc/self/ns/net').st_ino
-    users = {}
-    for name in os.listdir('/proc'):
-        if name.isdigit():
-            try:
-                users[name] = os.stat(f'/proc/{name}/ns/user').st_ino
-            except OSError:
-                pass
-    docker = set()
-    for pid, user in users.items():
-        if user != own and user not in docker:
-            try:
-                with open(f'/proc/{pid}/comm', 'rb') as comm:
-                    if comm.read().strip() == b'dockerd':
-                        docker.add(user)
-            except OSError:
-                pass
-    found = {}
-    for pid, user in users.items():
-        if user in docker:
-            try:
-                net = os.stat(f'/proc/{pid}/ns/net').st_ino
-            except OSError:
+class Processes:
+    """The network namespaces of rootless Docker: those of the processes in the user namespace of a
+    dockerd that runs in a user namespace other than ours. Not our own network namespace, the
+    container's: slirp4netns joins the user namespace and stays there.
+
+    Looking at every process is most of a pass's cost, and the container starts several a second.
+    So a process is looked at when it appears and once more on the next pass (it may exec dockerd or
+    unshare a namespace right after fork); all of them again every RESCAN seconds."""
+
+    def __init__(self):
+        self.own_user = os.stat('/proc/self/ns/user').st_ino
+        self.own_net = os.stat('/proc/self/ns/net').st_ino
+        self.known = {}      # pid -> (user namespace, network namespace or None, is dockerd)
+        self.fresh = set()   # pids that appeared on the last pass
+        self.scanned = None  # when all were last looked at
+
+    def look(self, pid):
+        """(user namespace, network namespace, is dockerd), or None when the process is gone."""
+        try:
+            user = os.stat(f'/proc/{pid}/ns/user').st_ino
+            if user == self.own_user:
+                return user, None, False   # the container's own processes: never Docker's
+            net = os.stat(f'/proc/{pid}/ns/net').st_ino
+            with open(f'/proc/{pid}/comm', 'rb') as comm:
+                return user, net, comm.read().strip() == b'dockerd'
+        except OSError:
+            return None
+
+    def forget(self, pid):
+        """The process went away: look again at its pid if it is still listed."""
+        self.known.pop(pid, None)
+
+    def namespaces(self):
+        """{network namespace inode: a pid in it}, and whether a rootless dockerd runs."""
+        pids = {name for name in os.listdir('/proc') if name.isdigit()}
+        if self.scanned is None or time.monotonic() - self.scanned >= RESCAN:
+            self.scanned = time.monotonic()
+            todo = pids
+        else:
+            todo = (pids - self.known.keys()) | (self.fresh & pids)
+        self.known = {pid: seen for pid, seen in self.known.items() if pid in pids}
+        fresh = set()
+        for pid in todo:
+            seen = self.look(pid)
+            if seen is None:
+                self.known.pop(pid, None)
                 continue
-            if net != own_net:
+            if pid not in self.known:
+                fresh.add(pid)
+            self.known[pid] = seen
+        self.fresh = fresh
+        docker = {user for user, _, dockerd in self.known.values() if dockerd}
+        found = {}
+        for pid, (user, net, _) in self.known.items():
+            if user in docker and net != self.own_net:
                 found.setdefault(net, pid)
-    return found, bool(docker)
+        return found, bool(docker)
 
 
 def write_ports(path, ports):
@@ -238,13 +263,6 @@ def write_ports(path, ports):
             data = data[os.write(fd, data):]
     finally:
         os.close(fd)
-
-
-def newest_pid():
-    """The last process id handed out in our pid namespace; the same as before: no process started
-    since (one in a nested pid namespace, as in a container, counts here too)."""
-    with open('/proc/loadavg', 'rb') as loadavg:
-        return loadavg.read().split()[-1]
 
 
 DONE, GONE, FAILED = 0, 2, 1
@@ -289,7 +307,7 @@ def main():
     written = {}   # network namespace inode -> the blocked ports last written there
     failed = {}    # network namespace inode -> the blocked ports a write failed with
     problem = None
-    found, running, newest, scanned = {}, False, None, 0.0
+    processes = Processes()
     while True:
         try:
             now = blocked.read()
@@ -309,15 +327,10 @@ def main():
             log(f'blocked ports: {len(now)}; added {ranges(now - ports) or "none"}; '
                 f'removed {ranges(ports - now) or "none"}')
             ports = now
-        # Namespaces come with new processes: look at all of them only when one started (or now and
-        # then); that look is most of a pass's cost.
-        latest = newest_pid()
-        if latest != newest or time.monotonic() - scanned >= RESCAN:
-            newest, scanned = latest, time.monotonic()
-            found, running = docker_namespaces()
-            for record in (written, failed):
-                for gone in record.keys() - found.keys():
-                    del record[gone]
+        found, running = processes.namespaces()
+        for record in (written, failed):
+            for gone in record.keys() - found.keys():
+                del record[gone]
         for namespace, pid in found.items():
             before = written.get(namespace)
             if before == ports or failed.get(namespace) == ports:
@@ -331,7 +344,7 @@ def main():
             elif result == FAILED:
                 failed[namespace] = ports   # logged; tried again when the ports change
             else:
-                newest = None               # the process went away: look again next pass
+                processes.forget(pid)       # gone: next pass takes another pid of the namespace
         time.sleep(BUSY if running else IDLE)
 
 
