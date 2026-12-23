@@ -53,7 +53,8 @@ void main() {
     expect(ios.here, '这台设备');
     // Android shows calls through its own call system too (Telecom, test/android_calls_test.dart).
     expect([LinkCapabilities.macos.systemCallUi, LinkCapabilities.android.systemCallUi], [false, true]);
-    expect([ios.pushes, LinkCapabilities.macos.pushes, LinkCapabilities.android.pushes], [true, false, false]);
+    // Pushes while away: APNs on the iPhone, FCM on Android (docs/125); the Mac stays connected.
+    expect([ios.pushes, LinkCapabilities.macos.pushes, LinkCapabilities.android.pushes], [true, false, true]);
   });
 
   // covers: desktop.rungic-link-ios-client/E2

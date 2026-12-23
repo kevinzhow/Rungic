@@ -34,6 +34,11 @@ import kotlinx.coroutines.sync.Mutex
  * with its full-screen call screen (LinkNotifications, posted here now rather than by Flutter), a
  * call in progress is LinkService's notification in CallStyle (phoneCall). Without Telecom (the
  * device has none, or registering failed) the notifications are the same and nothing else happens.
+ *
+ * A call announced by an FCM push while the link was down ([pushed], LinkPush) rings at once, as
+ * CallKitCalls.reportPushed does on iOS, with the number the push carried sealed (or 来电); it is
+ * confirmed once Flutter, connected again, lists it, and after 10 s without that it ends and a
+ * notification says the phone could not be reached. Presses on it wait for the confirmation.
  */
 class TelecomCalls(private val app: LinkApplication) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -48,7 +53,7 @@ class TelecomCalls(private val app: LinkApplication) {
     /** Telecom adds one call at a time (CallsManager.addCall). */
     private val adding = Mutex()
 
-    private class Session(val call: CallPlan.Call) {
+    private class Session(var call: CallPlan.Call) {
         var control: CallControlScope? = null
         var ended = false
         var endpoints: List<CallEndpointCompat> = emptyList()
@@ -65,15 +70,51 @@ class TelecomCalls(private val app: LinkApplication) {
 
     val available: Boolean get() = manager != null
 
-    /** Flutter's `calls`. */
-    fun report(calls: List<CallPlan.Call>) {
+    /** Flutter's `calls`: [online] the link is up, [seen] the newest push the list was asked for after. */
+    fun report(calls: List<CallPlan.Call>, online: Boolean = true, seen: Int = 0) {
         listed = calls.associateBy { it.id }
-        for (step in plan.report(calls, SystemClock.elapsedRealtime())) {
+        carry(plan.report(calls, SystemClock.elapsedRealtime(), online, seen))
+    }
+
+    /**
+     * An FCM push announced [callId] ([number]: opened from the push, null when it could not be).
+     * Returns the push's `seq` for Flutter's `pushWake`.
+     */
+    fun pushed(callId: String, number: String?): Int {
+        val (seq, ring) = plan.pushed(callId, number, SystemClock.elapsedRealtime())
+        if (ring != null) {
+            carry(listOf(ring))
+            main.postDelayed({ carry(plan.expire(SystemClock.elapsedRealtime())) }, CallPlan.PUSH_WAIT_MS)
+        }
+        return seq
+    }
+
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun carry(steps: List<CallPlan.Step>) {
+        for (step in steps) {
             when (step) {
                 is CallPlan.Step.Ring -> {
-                    app.notifications.notify(notificationId(step.id), "call", "来电", shownNumber(step.call.number), mapOf("call" to step.id))
-                    add(step.call, CallAttributesCompat.DIRECTION_INCOMING, answer = false)
+                    val name = ringingName(step.call.number, step.numberUnknown)
+                    app.notifications.notify(notificationId(step.id), "call", "来电", name, mapOf("call" to step.id))
+                    add(step.call, CallAttributesCompat.DIRECTION_INCOMING, answer = false, name = name)
                 }
+                is CallPlan.Step.Confirmed -> {
+                    val session = sessions[step.id]
+                    session?.let { it.call = it.call.copy(number = step.number) }
+                    // Still ringing: the notification shows the phone's number; in progress: the call's.
+                    if (!step.answered) {
+                        app.notifications.notify(notificationId(step.id), "call", "来电", shownNumber(step.number), mapOf("call" to step.id))
+                    } else if (session != null && LinkService.ongoing?.callId == step.id) {
+                        inCall(session.call)
+                    }
+                }
+                is CallPlan.Step.PushFailed -> {
+                    finish(step.id, DisconnectCause.MISSED, rangUnanswered = !step.wasHere)
+                    app.notifications.notify("push-call-${step.id}", "", "Rungic Link", "连不上手机，这通来电没法在这里接", emptyMap())
+                }
+                is CallPlan.Step.Send ->
+                    app.native.notificationAction(notificationId(step.id), step.action, null, mapOf("call" to step.id))
                 is CallPlan.Step.Place -> {
                     inCall(step.call)
                     add(step.call, CallAttributesCompat.DIRECTION_OUTGOING, answer = false, active = step.call.active)
@@ -108,13 +149,17 @@ class TelecomCalls(private val app: LinkApplication) {
      */
     fun pressAnswer(callId: String, forward: () -> Unit) {
         val session = sessions[callId]
-        if (manager == null || session == null || !plan.showing(callId)) return forward()
+        if (manager == null || session == null || !plan.showing(callId)) {
+            if (!plan.hold(callId, "answer", SystemClock.elapsedRealtime())) forward()
+            return
+        }
         plan.answeredOutside(callId, SystemClock.elapsedRealtime())
         app.notifications.cancel(notificationId(callId))
         inCall(session.call)
         control(callId) {
             when (val result = answer(CallAttributesCompat.CALL_TYPE_AUDIO_CALL)) {
-                is CallControlResult.Success -> forward()
+                // A pushed call not confirmed yet: the answer goes to the phone once it lists the call.
+                is CallControlResult.Success -> if (!plan.hold(callId, "answer", SystemClock.elapsedRealtime())) forward()
                 is CallControlResult.Error -> {
                     Log.w(TAG, "Telecom would not answer $callId: ${result.errorCode}")
                     // The SIM call stays; the Link call is left to the app's own screen.
@@ -130,10 +175,15 @@ class TelecomCalls(private val app: LinkApplication) {
         }
     }
 
-    /** The notification's 挂断 (or 拒接): off Telecom now; Flutter hangs up on the phone. */
-    fun pressHangUp(callId: String) {
-        val unanswered = plan.endedHere(callId) ?: return
+    /**
+     * The notification's 挂断 (or 拒接): off Telecom now; Flutter hangs up on the phone. True when
+     * the hang-up waits for the link (a pushed call not confirmed yet) and must not go to Flutter now.
+     */
+    fun pressHangUp(callId: String): Boolean {
+        val held = plan.hold(callId, "hangup", SystemClock.elapsedRealtime())
+        val unanswered = plan.endedHere(callId) ?: return held
         finish(callId, if (unanswered) DisconnectCause.REJECTED else DisconnectCause.LOCAL, rangUnanswered = unanswered)
+        return held
     }
 
     /** The 扬声器 switch while Telecom routes the call: true once asked, null when Telecom has no
@@ -147,11 +197,11 @@ class TelecomCalls(private val app: LinkApplication) {
         return true
     }
 
-    private fun add(call: CallPlan.Call, direction: Int, answer: Boolean, active: Boolean = false) {
+    private fun add(call: CallPlan.Call, direction: Int, answer: Boolean, active: Boolean = false,
+                    name: String = shownNumber(call.number)) {
         val calls = manager ?: return
         val session = Session(call)
         sessions[call.id] = session
-        val name = shownNumber(call.number)
         val attributes = CallAttributesCompat(
             displayName = name,
             address = Uri.fromParts("tel", call.number.ifEmpty { name }, null),
@@ -227,13 +277,16 @@ class TelecomCalls(private val app: LinkApplication) {
     private fun fromTelecom(callId: String, action: String) {
         Log.i(TAG, "Telecom: $action $callId")
         val now = SystemClock.elapsedRealtime()
+        var held = false
         when (action) {
             "answer" -> {
                 plan.answeredOutside(callId, now)
                 app.notifications.cancel(notificationId(callId))
                 sessions[callId]?.let { inCall(it.call) }
+                held = plan.hold(callId, action, now)
             }
             "hangup" -> {
+                held = plan.hold(callId, action, now)
                 // Only for a call Telecom still had from us (not one this side already ended).
                 val unanswered = plan.endedHere(callId) ?: return
                 sessions.remove(callId)?.ended = true
@@ -243,6 +296,7 @@ class TelecomCalls(private val app: LinkApplication) {
             }
             "release" -> app.native.stopCallAudio()
         }
+        if (held) return                 // a pushed call: sent once the phone lists it
         app.native.notificationAction(notificationId(callId), action, null, mapOf("call" to callId))
     }
 
@@ -258,6 +312,10 @@ class TelecomCalls(private val app: LinkApplication) {
     }
 
     private fun shownNumber(number: String) = number.ifEmpty { "未知号码" }
+
+    /** A pushed call whose number is not known yet says 来电 until the phone's list gives it; a known
+     * empty number says 未知号码 (as CallKitCalls.update(number:)). */
+    private fun ringingName(number: String, unknown: Boolean) = if (unknown) "来电" else shownNumber(number)
 
     companion object {
         private const val TAG = "rl-telecom"

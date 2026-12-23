@@ -23,34 +23,42 @@ public struct DeviceRecord: Codable, Sendable, Equatable {
     public var device: String
     public var voipToken: String?
     public var alertToken: String?
+    /// An Android app's FCM registration token (`topic` is then its package; `environment` is
+    /// production and unused). A record holds either APNs tokens or this.
+    public var fcmToken: String?
     public var topic: String
     public var environment: PushEnvironment
     public var updated: Date
 
     enum CodingKeys: String, CodingKey {
-        case gateway, device, voipToken, alertToken, topic, environment, updated
+        case gateway, device, voipToken, alertToken, fcmToken, topic, environment, updated
     }
 
     public init(
-        gateway: String, device: String, voipToken: String?, alertToken: String?,
+        gateway: String, device: String, voipToken: String?, alertToken: String?, fcmToken: String? = nil,
         topic: String, environment: PushEnvironment, updated: Date
     ) {
         self.gateway = gateway
         self.device = device
         self.voipToken = voipToken
         self.alertToken = alertToken
+        self.fcmToken = fcmToken
         self.topic = topic
         self.environment = environment
         self.updated = updated
     }
 
-    // Absent tokens are written as explicit nulls so the file shows every field.
+    public var isAndroid: Bool { fcmToken != nil }
+
+    // Absent APNs tokens are written as explicit nulls so the file shows every field; fcmToken only
+    // when there is one (files written before Android stay byte-for-byte the same).
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(gateway, forKey: .gateway)
         try c.encode(device, forKey: .device)
         try c.encode(voipToken, forKey: .voipToken)
         try c.encode(alertToken, forKey: .alertToken)
+        try c.encodeIfPresent(fcmToken, forKey: .fcmToken)
         try c.encode(topic, forKey: .topic)
         try c.encode(environment, forKey: .environment)
         try c.encode(updated, forKey: .updated)
@@ -60,6 +68,7 @@ public struct DeviceRecord: Codable, Sendable, Equatable {
 public enum TokenKind: Sendable {
     case voip
     case alert
+    case fcm
 }
 
 /// The contents of `relay.json`.
@@ -159,8 +168,11 @@ public actor RelayStore {
         case .alert:
             guard record.alertToken == token else { return }
             record.alertToken = nil
+        case .fcm:
+            guard record.fcmToken == token else { return }
+            record.fcmToken = nil
         }
-        if record.voipToken == nil && record.alertToken == nil {
+        if record.voipToken == nil && record.alertToken == nil && record.fcmToken == nil {
             try deleteDevice(gateway: gateway, device: device)
         } else {
             try upsert(record)

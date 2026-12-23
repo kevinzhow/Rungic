@@ -5,14 +5,20 @@ package com.rungic.link
  * from Flutter's `calls` list (CallCenter.notifyListeners -> NativeBridge.reportCalls). Plain logic,
  * no Android calls, so the JVM tests (android/app/src/test) run it; TelecomCalls carries the steps
  * out with core-telecom. The call state machine itself stays in Dart (CallCenter): this only
- * follows it, as ios/Runner/CallKitCalls.swift does for CallKit, without the push parts.
+ * follows it, as ios/Runner/CallKitCalls.swift does for CallKit, push parts included.
  *
  * A call is on Telecom exactly while it rings here or its sound is here (`here`: dialled here,
  * answered here, or taken over): Telecom then routes its sound, holds it for a SIM call and lets a
  * headset answer or end it. A call the phone handles by itself is not on Telecom, and one leaves
  * it when its sound goes back to the phone or it was answered on the phone.
+ *
+ * A call announced by a push while the link was down (docs/125, [pushed]) rings before Flutter has
+ * connected, as on iOS: it is confirmed once Flutter, connected again, lists it; until then
+ * answering and hanging up wait ([hold]), and after [pushWaitMs] without a confirmation the call
+ * ends as failed ([expire]). Only a list read after the push (`seen`) may end it: one read before
+ * does not have it yet.
  */
-class CallPlan(private val settleMs: Long = SETTLE_MS) {
+class CallPlan(private val settleMs: Long = SETTLE_MS, private val pushWaitMs: Long = PUSH_WAIT_MS) {
     /** One call from Flutter's list: only live calls are listed. */
     data class Call(val id: String, val number: String, val state: String, val incoming: Boolean, val here: Boolean) {
         val ringing: Boolean get() = state == "ringing"
@@ -37,8 +43,19 @@ class CallPlan(private val settleMs: Long = SETTLE_MS) {
     sealed interface Step {
         val id: String
 
-        /** A new incoming call rings: add it to Telecom (incoming) and show it. */
-        data class Ring(val call: Call) : Step { override val id get() = call.id }
+        /** A new incoming call rings: add it to Telecom (incoming) and show it. [numberUnknown]: a
+         * pushed call whose sealed payload could not be opened (the screen says 来电 until the
+         * phone's list gives the number, as CallKitCalls); otherwise [Call.number] is the number. */
+        data class Ring(val call: Call, val numberUnknown: Boolean = false) : Step { override val id get() = call.id }
+
+        /** A pushed call the phone lists: its number as the phone gives it; [answered] here already. */
+        data class Confirmed(override val id: String, val number: String, val answered: Boolean) : Step
+
+        /** A pushed call not confirmed in time: ended as failed, the person is told. */
+        data class PushFailed(override val id: String, val wasHere: Boolean) : Step
+
+        /** A press that waited for the link ([hold]): send it to Flutter now. */
+        data class Send(override val id: String, val action: String) : Step
 
         /** Dialled here: add it to Telecom (outgoing). */
         data class Place(val call: Call) : Step { override val id get() = call.id }
@@ -60,8 +77,20 @@ class CallPlan(private val settleMs: Long = SETTLE_MS) {
         var answered = false
         var answeredAt = 0L
         var connected = false
+        /** Announced by push number [pushSeq] (the `pushWake` `seq`) and not yet listed; 0: not pending. */
+        var pushSeq = 0
+        var pushedAt = 0L
+        /** The number shown; null: not known yet (a push that could not be opened). */
+        var number: String? = null
         val here: Boolean get() = answered || !incoming
+        val pending: Boolean get() = pushSeq != 0
     }
+
+    private class Press(val id: String, val action: String, val at: Long)
+
+    /** Presses on a pushed call before the link was back: sent once Flutter lists the call. */
+    private val queued = mutableListOf<Press>()
+    private var pushes = 0
 
     private val shown = LinkedHashMap<String, Shown>()
 
@@ -74,13 +103,32 @@ class CallPlan(private val settleMs: Long = SETTLE_MS) {
     /** Whether a call on Telecom has its sound here (answered or dialled here): Telecom routes it. */
     val anyHere: Boolean get() = shown.values.any { it.here }
 
-    /** Flutter's list after a change; [now] in milliseconds. */
-    fun report(calls: List<Call>, now: Long): List<Step> {
+    /** Whether [id] was announced by a push and is not confirmed yet. */
+    fun pending(id: String): Boolean = shown[id]?.pending == true
+
+    /**
+     * Flutter's list after a change; [now] in milliseconds. [online]: the link is up, so held
+     * presses can go out. [seen]: the newest push the list was asked for after.
+     */
+    fun report(calls: List<Call>, now: Long, online: Boolean = true, seen: Int = 0): List<Step> {
         val steps = mutableListOf<Step>()
         val live = calls.associateBy { it.id }
-        refused.retainAll(live.keys)
+        // A call turned down before the link was back stays refused until its hang-up has gone out.
+        refused.retainAll { it in live || queued.any { press -> press.id == it } }
         for ((id, entry) in shown.entries.toList()) {
             val call = live[id]
+            if (entry.pending) {
+                if (online && call != null) {
+                    entry.pushSeq = 0
+                    if (entry.answered) entry.answeredAt = now      // the answer reaches the phone only now
+                    if (call.number != entry.number) steps += Step.Confirmed(id, call.number, entry.answered)
+                    entry.number = call.number
+                } else if (online && call == null && seen >= entry.pushSeq) {
+                    shown.remove(id)                                 // over before the link was back
+                    steps += Step.Ended(id, End.REMOTE, entry.here)
+                }
+                continue
+            }
             if (call == null) {
                 shown.remove(id)
                 val missed = entry.incoming && !entry.answered
@@ -98,6 +146,7 @@ class CallPlan(private val settleMs: Long = SETTLE_MS) {
         for (call in calls) {
             if (call.id in refused) continue
             val entry = shown[call.id]
+            if (entry != null && entry.pending) continue
             if (entry != null) {
                 if (entry.incoming && call.here && !entry.answered) {
                     entry.answered = true
@@ -125,7 +174,54 @@ class CallPlan(private val settleMs: Long = SETTLE_MS) {
                 }
             }
         }
+        if (online) {
+            queued.removeAll { now - it.at > PRESS_KEEP_MS }
+            val ready = queued.filter { it.id in live && shown[it.id]?.pending != true }
+            queued.removeAll(ready)
+            ready.forEach { steps += Step.Send(it.id, it.action) }
+        }
         return steps
+    }
+
+    /**
+     * A push announced call [id] ([number] from the sealed payload, null when it could not be
+     * opened). Returns the push's number (`seq`) and the [Step.Ring] when the call is new here; a
+     * call already shown, or turned down here, does not ring again.
+     */
+    fun pushed(id: String, number: String?, now: Long): Pair<Int, Step.Ring?> {
+        pushes += 1
+        if (id.isEmpty() || id in refused || id in shown) return pushes to null
+        shown[id] = Shown(incoming = true).also {
+            it.pushSeq = pushes
+            it.pushedAt = now
+            it.number = number
+        }
+        return pushes to Step.Ring(Call(id, number ?: "", "ringing", incoming = true, here = false), numberUnknown = number == null)
+    }
+
+    /** Pushed calls still not confirmed [pushWaitMs] after their push: they end as failed. */
+    fun expire(now: Long): List<Step> {
+        val steps = mutableListOf<Step>()
+        for ((id, entry) in shown.entries.toList()) {
+            if (!entry.pending || now - entry.pushedAt < pushWaitMs) continue
+            shown.remove(id)
+            queued.removeAll { it.id == id }
+            steps += Step.PushFailed(id, entry.here)
+        }
+        return steps
+    }
+
+    /**
+     * A press for Flutter ([action] `answer` or `hangup`) on [id], asked before the press changes
+     * the plan ([endedHere]): true when the call is still pending and the press waits for the link
+     * (a later [report] gives it as [Step.Send]); false when it goes to Flutter now. A hang-up
+     * replaces a waiting answer.
+     */
+    fun hold(id: String, action: String, now: Long): Boolean {
+        if (shown[id]?.pending != true) return false
+        if (action == "hangup") queued.removeAll { it.id == id }
+        queued += Press(id, action, now)
+        return true
     }
 
     /**
@@ -160,11 +256,18 @@ class CallPlan(private val settleMs: Long = SETTLE_MS) {
     fun reset() {
         shown.clear()
         refused.clear()
+        queued.clear()
     }
 
     companion object {
         /** After an answer, how long a call may still be listed without its sound here. */
         const val SETTLE_MS = 5000L
+
+        /** How long a pushed call waits for the link before it ends as failed (docs/125 §6.3). */
+        const val PUSH_WAIT_MS = 10_000L
+
+        /** How long a press on a pushed call waits for the link. */
+        const val PRESS_KEEP_MS = 60_000L
 
         /** Flutter's `calls` arguments, as NativeBridge.reportCalls sends them. */
         fun parse(list: List<*>?): List<Call> = list.orEmpty().mapNotNull { item ->

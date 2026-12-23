@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 173 条功能、804 条体验，其中 753 条有检查。
+共 173 条功能、805 条体验，其中 754 条有检查。
 
 ## Agent 能力
 
@@ -2617,7 +2617,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - **E5** 配对进行中（从连接到结束）应用算“已配对”，前台服务和常驻通知（“正在配对…”）一直开着，配对结束（成功、失败、取消、离开配对页）就收起。Android 15 起，没有前台服务的后台应用会被断网并销毁 socket；不这样做，看完数字切去别的应用时配对连接在几秒内就断了。（单元测试；只能在手机上看：模拟器（Android 16）对演示网关看过：没有这条时按 Home 后 7 秒网关记配对结束，netpolicy 显示 blocked=APP_BACKGROUND。）
 - **E6** 手机的 Linux 桌面在触屏设备上手指就是光标（点哪里就点哪里），画面下面一条“键盘”按钮打开系统键盘；输入法提交的文字按 RDP Unicode 发，换行发回车键，退格、回车、方向键等按键发扫描码（输入法发来的按键没有扫描码，按键的含义换成 USB 键）。（单元测试）
 - **E7** Link 的通话登记给系统电话（Jetpack core-telecom，自管理通话），和 iPhone 上报给 CallKit 是同一份清单（`calls`）：响铃的来电、在这台设备上拨出或接管声音的通话进 Telecom，来电仍是 CallStyle 通知加全屏；系统、通知、耳机键上的接听和挂断经 notificationAction 到手机；声音的路由（听筒、扬声器、蓝牙、有线耳机）交给 Telecom。通话期间来了 SIM 卡电话并接起时，Link 通话被系统保持，声音回到 Rungic 手机上（通话不挂断），在电话页点“在这台设备上”再拿回来；SIM 通话中来了 Link 电话，接起后 SIM 通话被保持。在手机上接起或挂掉的通话从 Telecom 消失。通话状态仍只在 Dart（CallCenter）里，Kotlin 只照清单登记。（单元测试、人工；只能在手机上看：真实蓝牙耳机、听筒和扬声器之间切换（模拟器只有扬声器一条路由）、锁屏全屏来电界面、真实网关要在真手机上看。）
-- **E8** 配对后链接常驻：Link 的前台服务被系统杀掉后由系统重新拉起（START_STICKY），开机和应用更新后（BOOT_COMPLETED、MY_PACKAGE_REPLACED）在已配对时自己启动，进程起来后 Dart 照常连手机。第一次连上手机时用一句白话问一次能否不受电池优化限制（系统对话框，“以后再说”后不再弹），设置里“后台运行”随时可开；ColorOS / OPPO、MIUI / HyperOS、EMUI / 鸿蒙的手机多一行自启动在哪里开的说明。只用系统接口，不做保活技巧。（单元测试、人工；只能在手机上看：各厂商自启动设置的实际位置和效果、真机上长时间 Doze 后的来电延迟，要在那些手机上看。）
+- **E8** 配对后链接常驻：Link 的前台服务被系统杀掉后由系统重新拉起（START_STICKY），开机和应用更新后（BOOT_COMPLETED、MY_PACKAGE_REPLACED）在已配对时自己启动，进程起来后 Dart 照常连手机。应用不自己请求电池优化豁免（有 FCM 后按 Google 的规定去掉了第一次连上时的询问），设置里“后台运行”显示是否已允许，“去设置”打开系统的电池优化设置页；ColorOS / OPPO、MIUI / HyperOS、EMUI / 鸿蒙的手机多一行自启动在哪里开的说明。只用系统接口，不做保活技巧。（单元测试、人工；只能在手机上看：各厂商自启动设置的实际位置和效果、真机上长时间 Doze 后的来电延迟，要在那些手机上看。）
 
 注意：
 - Android 16 会把一个应用未分组的通知自动归成一组并把组员标成静音：普通通知形式的来电在通知栏里已有短信时不响铃。来电用 CallStyle（需要全屏 Intent）后不被这样分组。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
@@ -2648,15 +2648,16 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)、[docs/125-rungic-link-push.md](../docs/125-rungic-link-push.md)
 
-#### iPhone 在后台时的来电与短信（推送，第二阶段）（实验）
+#### iPhone 与 Android 在后台时的来电与短信（推送）（实验）
 
-`desktop.rungic-link-push` · Linux 系统功能 — iPhone 上的 Rungic Link 到后台被系统挂起时，手机网关经 dmit-gia 上的推送中继（services/rungic-push-relay：Swift、Vapor、APNSwift，.p8 令牌认证，双向 TLS）和 APNs 推给它。来电是 VoIP 推送，PushKit 立刻报给 CallKit、再连网关；短信是提醒推送，号码和正文用 iPhone 交给网关的密钥加密，通知服务扩展解开后显示，中继和 Apple 只见密文。见 docs/125。
+`desktop.rungic-link-push` · Linux 系统功能 — iPhone 上的 Rungic Link 到后台被系统挂起时，手机网关经 dmit-gia 上的推送中继（services/rungic-push-relay：Swift、Vapor、APNSwift，.p8 令牌认证，双向 TLS）和 APNs 推给它。来电是 VoIP 推送，PushKit 立刻报给 CallKit、再连网关；短信是提醒推送，号码和正文用 iPhone 交给网关的密钥加密，通知服务扩展解开后显示，中继和 Apple 只见密文。Android 同一条路：中继经 FCM HTTP v1（服务账号）发高优先级数据消息，应用自己的 FirebaseMessagingService 拉起常驻连接、解开密文，来电和短信的样子照 iPhone。见 docs/125（Android 在 §13）。
 
 - **E1** iPhone 每次连上（有 calls 或 sms 授权时）发 push.register，交给网关 VoIP 与提醒两种令牌、topic、环境和加密密钥；网关存进配对记录（peers.json，0600），只有登记变了、中继还没有或丢了这台设备时才告诉中继。令牌和密钥不进日志，peers 只显示有没有。没有 calls 或 sms 授权的电脑登记不了。默认就推，config.json 的 "push":false 关掉，也可换中继地址和指纹。（单元测试）
 - **E2** 网关以自己的身份证书连中继，按 SHA-256 固定中继证书，指纹不对一个字节都不发。iPhone 没连着或报了 push.away 时，新的响铃来电（每通一次）走 VoIP 推送，每条 sms.received 走提醒推送；连着并在前台时不推。中继回 410 时网关删掉那个令牌，回 404 时下次重新登记；忘掉这台 iPhone 时告诉中继。（单元测试、人工）
 - **E3** 推送里只有不透明的通话 id、短信条数和 sealed。sealed 是 AES-256-GCM（CryptoKit 的 combined 格式，附加数据是 iPhone 的身份 id），明文是号码、通讯录名字和正文前 600 字节；网关经系统 libcrypto 加密，iPhone 用 CryptoKit 解开，别的设备的密文解不开。（单元测试）
 - **E4** iPhone 一侧：Flutter 引擎在 AppDelegate 里显式建，VoIP 推送在没有窗口时拉起应用也能跑 Dart。VoIP 推送立刻报给 CallKit（解得开就显示号码），马上连网关、重新要通话列表；列表里有才确认，推送之后要的列表里没有才结束；确认前的接听、拒接先记下；10 秒连不上以失败结束并发本地通知。前后台切换时告诉网关（push.away）。通知服务扩展从共享钥匙串读密钥解开短信，标题是名字或号码、正文是短信；解不开就显示“新短信”。（单元测试；只能在手机上看：PushKit 拉起被杀掉的应用、CallKit 来电界面、锁屏时扩展读钥匙串、production 环境的令牌只能在真机和 TestFlight 构建上看。模拟器上经真中继和 APNs sandbox 看过：扩展解开短信、密钥不对时显示“新短信”、VoIP 推送到达并报给 CallKit（docs/125 §11）。）
 - **E5** 推送中继：网关 id 是客户端证书 DER 的 SHA-256，第一次调用就登记（每个来源 IP 每小时最多 10 个新网关），没有客户端证书的连接在握手时被拒；每个网关只看得到自己登记的设备。限额：来电每分钟 10、每天 200，短信每分钟 30、每天 500，登记变更每小时 30，全局每秒 50，超了回 429 和 Retry-After。APNs 说令牌无效时删掉令牌回 410。relay.json 0600；日志不带令牌、sealed、通话 id、证书和密钥。（单元测试、人工）
+- **E6** Android 一侧（Firebase 项目 rungic-link，包名 com.rungic.link）：应用拿到 FCM 令牌后经和 iPhone 相同的 Dart 登记流程发 push.register（platform android、fcmToken、topic 包名、加密密钥）；网关只把令牌和包名交给中继。中继用服务账号（jwt-kit 签 OAuth2 断言，访问令牌缓存到过期前 60 秒）调 FCM HTTP v1，只发数据消息、优先级 HIGH，来电 TTL 60 秒、短信 24 小时；FCM 说 UNREGISTERED、INVALID_ARGUMENT、SENDER_ID_MISMATCH 时删掉令牌回 410。应用的 FirebaseMessagingService 收到后先启动常驻服务（高优先级 FCM 允许后台启动前台服务），再走 Dart 的 pushWake（和 iPhone 的 VoIP 唤醒同一段代码）；来电照 iPhone 的做法立刻在 Telecom 里响、连上后按清单确认、10 秒连不上以失败结束并发通知；短信由应用解开后自己发通知（名字或号码、正文），解不开时“新短信”。有了 FCM 后不再直接请求电池优化豁免。（单元测试；只能在手机上看：真 FCM 消息到达、没有 Google 服务的手机、OEM 省电策略下高优先级消息是否准时，要在真手机上看；被强行停止的应用收不到 FCM（系统规定）。）
 
 注意：
 - iOS 模拟器的 `xcrun simctl push` 能显示通知，但不调起通知服务扩展；扩展的解密只能用真 APNs 推送看（iOS 27.3 模拟器在 Apple 芯片的 Mac 上拿得到 sandbox 令牌）。 [docs/125-rungic-link-push.md](../docs/125-rungic-link-push.md) [docs/123-rungic-link.md](../docs/123-rungic-link.md)

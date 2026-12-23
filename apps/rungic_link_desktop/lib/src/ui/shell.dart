@@ -66,7 +66,6 @@ class _LinkShellState extends State<LinkShell> {
     // Before any page listens, so this runs first: the SMS page then takes the conversation.
     s.sms.addListener(_smsOpening);
     _hidden = s.native.windowHidden.listen((_) => _toPanel());
-    s.background?.addListener(_backgroundChanged);
     _publishStatus();
   }
 
@@ -74,36 +73,8 @@ class _LinkShellState extends State<LinkShell> {
   void dispose() {
     s.link.removeListener(_linkChanged);
     s.sms.removeListener(_smsOpening);
-    s.background?.removeListener(_backgroundChanged);
     unawaited(_hidden?.cancel());
     super.dispose();
-  }
-
-  /// Android, once: may Link stay connected in the background (BackgroundCare)? Plain words, the
-  /// system's own dialog behind 允许, and where the maker's autostart switch is when it has one.
-  void _backgroundChanged() {
-    final care = s.background;
-    if (care == null || !mounted || !care.takePrompt()) return;
-    final autostart = care.info?.autostart;
-    unawaited(showRChoiceSheet<String>(
-      context,
-      title: '让 Rungic Link 在后台连着手机',
-      current: '',
-      choices: [
-        const RChoice('allow', '允许在后台运行',
-            subtitle: '系统接着会问一次，选“允许”。这样 Rungic Link 不在屏幕上、屏幕关着时，手机的来电和短信也能马上到这台设备。'),
-        if (autostart != null) RChoice('autostart', '打开应用信息', subtitle: autostart),
-        const RChoice('later', '以后再说', subtitle: '随时可以在 设置 › 后台运行 里打开'),
-      ],
-      onChosen: (choice) {
-        switch (choice) {
-          case 'allow':
-            unawaited(care.allow());
-          case 'autostart':
-            unawaited(care.openAppSettings());
-        }
-      },
-    ));
   }
 
   void _linkChanged() {

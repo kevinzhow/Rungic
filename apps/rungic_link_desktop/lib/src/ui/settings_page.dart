@@ -171,12 +171,12 @@ class _SettingsPageState extends State<SettingsPage> {
           title: '不受电池优化限制',
           subtitle: info.batteryExempt
               ? 'Rungic Link 不在屏幕上时也连着手机，来电和短信马上到'
-              : '没有允许时，屏幕关上一阵后系统会断开连接，来电和短信要等打开 Rungic Link 才到',
-          value: info.batteryExempt ? '已允许' : '去允许',
+              : '没有允许时，屏幕关上一阵后系统可能断开连接，来电和短信改由推送送到',
+          value: info.batteryExempt ? '已允许' : '去设置',
           dot: info.batteryExempt ? RDot.positive : RDot.none,
           accessory: info.batteryExempt ? RAccessory.none : RAccessory.external,
           subtitleMaxLines: 3,
-          onTap: info.batteryExempt ? null : () => unawaited(care.allow()),
+          onTap: info.batteryExempt ? null : () => unawaited(care.openBatterySettings()),
         ),
         if (info.autostart case final autostart?)
           RListRow(

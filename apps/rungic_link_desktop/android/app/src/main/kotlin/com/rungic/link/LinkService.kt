@@ -96,6 +96,9 @@ class LinkService : Service() {
         private var keptKnown: Boolean? = null
         private var microphone = false
         private var call: OngoingCall? = null
+
+        /** The call in progress here, as the notification shows it. */
+        val ongoing: OngoingCall? get() = call
         private var title = ""
         private var tooltip = ""
         private var online = false

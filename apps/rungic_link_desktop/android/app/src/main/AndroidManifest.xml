@@ -23,9 +23,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL"/>
     <!-- LinkService back after a reboot while a phone is paired (LinkBoot). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
-    <!-- The system's one-tap dialog that exempts Link from battery optimisation, asked once in
-         plain words (BackgroundCare). -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <!-- The incoming-call notification's full-screen call screen (granted at install before
          Android 14; on 14+ the user decides, and without it the call is a heads-up). -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
@@ -82,6 +79,14 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>
         </receiver>
+        <!-- FCM's data messages and token changes (LinkPush): calls and texts while the link is down. -->
+        <service
+            android:name=".LinkMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT"/>
+            </intent-filter>
+        </service>
         <!-- 回复 and 挂断 pressed on a notification. -->
         <receiver
             android:name=".NotificationActionReceiver"

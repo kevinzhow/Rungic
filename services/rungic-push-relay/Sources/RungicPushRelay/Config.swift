@@ -11,6 +11,14 @@ public struct RelayConfig: Sendable {
     /// The app bundle id; VoIP pushes use `topic + ".voip"`.
     public var topic: String
     public var dataDirectory: String
+    /// The FCM service-account key file (Android pushes); nil: no Android pushes.
+    public var fcmServiceAccountPath: String?
+    /// The Android app's package (an Android registration's `topic`).
+    public var androidPackage: String
+
+    public static let defaultAndroidPackage = "com.rungic.link"
+    /// Where the deployment mounts the service account (read-only, like the APNs key).
+    public static let defaultFCMServiceAccount = "/opt/rungic-push-relay/fcm-service-account.json"
 
     public init(
         port: Int = 47400,
@@ -20,7 +28,9 @@ public struct RelayConfig: Sendable {
         apnsKeyID: String = "",
         apnsTeamID: String = "",
         topic: String,
-        dataDirectory: String = "/data"
+        dataDirectory: String = "/data",
+        fcmServiceAccountPath: String? = nil,
+        androidPackage: String = RelayConfig.defaultAndroidPackage
     ) {
         self.port = port
         self.tlsCertPath = tlsCertPath
@@ -30,6 +40,8 @@ public struct RelayConfig: Sendable {
         self.apnsTeamID = apnsTeamID
         self.topic = topic
         self.dataDirectory = dataDirectory
+        self.fcmServiceAccountPath = fcmServiceAccountPath
+        self.androidPackage = androidPackage
     }
 
     public struct MissingSetting: Error, CustomStringConvertible {
@@ -58,6 +70,20 @@ public struct RelayConfig: Sendable {
         }
         if let data = env["RELAY_DATA"], !data.isEmpty {
             config.dataDirectory = data
+        }
+        // FCM_SERVICE_ACCOUNT names the key file (it must then be readable); "off" turns Android
+        // pushes off; unset: the default path when that file exists.
+        switch env["FCM_SERVICE_ACCOUNT"] {
+        case "off":
+            config.fcmServiceAccountPath = nil
+        case let path? where !path.isEmpty:
+            config.fcmServiceAccountPath = path
+        default:
+            config.fcmServiceAccountPath = FileManager.default.fileExists(atPath: defaultFCMServiceAccount)
+                ? defaultFCMServiceAccount : nil
+        }
+        if let package = env["FCM_PACKAGE"], !package.isEmpty {
+            config.androidPackage = package
         }
         if needServer {
             config.tlsCertPath = try required("RELAY_TLS_CERT")

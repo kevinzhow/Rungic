@@ -1201,11 +1201,11 @@ features:
         device: 真实蓝牙耳机、听筒和扬声器之间切换（模拟器只有扬声器一条路由）、锁屏全屏来电界面、真实网关要在真手机上看。
         gap: 登记步骤的判断（CallPlan、Endpoints）有 JVM 测试，Telecom 本身只在模拟器上看过；Dart 一侧的 release、takeOver 有离线测试（test/android_calls_test.dart）。
       - id: E8
-        text: 配对后链接常驻：Link 的前台服务被系统杀掉后由系统重新拉起（START_STICKY），开机和应用更新后（BOOT_COMPLETED、MY_PACKAGE_REPLACED）在已配对时自己启动，进程起来后 Dart 照常连手机。第一次连上手机时用一句白话问一次能否不受电池优化限制（系统对话框，“以后再说”后不再弹），设置里“后台运行”随时可开；ColorOS / OPPO、MIUI / HyperOS、EMUI / 鸿蒙的手机多一行自启动在哪里开的说明。只用系统接口，不做保活技巧。
+        text: 配对后链接常驻：Link 的前台服务被系统杀掉后由系统重新拉起（START_STICKY），开机和应用更新后（BOOT_COMPLETED、MY_PACKAGE_REPLACED）在已配对时自己启动，进程起来后 Dart 照常连手机。应用不自己请求电池优化豁免（有 FCM 后按 Google 的规定去掉了第一次连上时的询问），设置里“后台运行”显示是否已允许，“去设置”打开系统的电池优化设置页；ColorOS / OPPO、MIUI / HyperOS、EMUI / 鸿蒙的手机多一行自启动在哪里开的说明。只用系统接口，不做保活技巧。
         evidence:
           - {doc: docs/123-rungic-link.md, date: 2026-12-22, note: "Android：系统通话与常驻·模拟器 API 34：kill -9 后 1 秒系统重启服务、来电照响；重启后 LinkBoot 启动服务、来电照响；电池优化对话框允许后设置显示已允许，deviceidle 白名单里有应用"}
         device: 各厂商自启动设置的实际位置和效果、真机上长时间 Doze 后的来电延迟，要在那些手机上看。
-        gap: 自启动说明的选择、是否常驻的记录有 JVM 测试；问一次的条件有 Dart 测试；重启和开机自启只在模拟器上看过。
+        gap: 自启动说明的选择、是否常驻的记录有 JVM 测试；不自己询问、设置里的入口有 Dart 测试；重启和开机自启只在模拟器上看过。
     pitfalls:
       - text: Android 16 会把一个应用未分组的通知自动归成一组并把组员标成静音：普通通知形式的来电在通知栏里已有短信时不响铃。来电用 CallStyle（需要全屏 Intent）后不被这样分组。
         docs: [docs/123-rungic-link.md]
@@ -1268,12 +1268,12 @@ features:
     docs: [docs/123-rungic-link.md, docs/125-rungic-link-push.md]
 
   - id: desktop.rungic-link-push
-    title: iPhone 在后台时的来电与短信（推送，第二阶段）
+    title: iPhone 与 Android 在后台时的来电与短信（推送）
     scenario: desktop.companion
     status: experimental
     platform: linux
     interfaces: []
-    summary: iPhone 上的 Rungic Link 到后台被系统挂起时，手机网关经 dmit-gia 上的推送中继（services/rungic-push-relay：Swift、Vapor、APNSwift，.p8 令牌认证，双向 TLS）和 APNs 推给它。来电是 VoIP 推送，PushKit 立刻报给 CallKit、再连网关；短信是提醒推送，号码和正文用 iPhone 交给网关的密钥加密，通知服务扩展解开后显示，中继和 Apple 只见密文。见 docs/125。
+    summary: iPhone 上的 Rungic Link 到后台被系统挂起时，手机网关经 dmit-gia 上的推送中继（services/rungic-push-relay：Swift、Vapor、APNSwift，.p8 令牌认证，双向 TLS）和 APNs 推给它。来电是 VoIP 推送，PushKit 立刻报给 CallKit、再连网关；短信是提醒推送，号码和正文用 iPhone 交给网关的密钥加密，通知服务扩展解开后显示，中继和 Apple 只见密文。Android 同一条路：中继经 FCM HTTP v1（服务账号）发高优先级数据消息，应用自己的 FirebaseMessagingService 拉起常驻连接、解开密文，来电和短信的样子照 iPhone。见 docs/125（Android 在 §13）。
     experience:
       - id: E1
         text: iPhone 每次连上（有 calls 或 sms 授权时）发 push.register，交给网关 VoIP 与提醒两种令牌、topic、环境和加密密钥；网关存进配对记录（peers.json，0600），只有登记变了、中继还没有或丢了这台设备时才告诉中继。令牌和密钥不进日志，peers 只显示有没有。没有 calls 或 sms 授权的电脑登记不了。默认就推，config.json 的 "push":false 关掉，也可换中继地址和指纹。
@@ -1291,6 +1291,10 @@ features:
         text: 推送中继：网关 id 是客户端证书 DER 的 SHA-256，第一次调用就登记（每个来源 IP 每小时最多 10 个新网关），没有客户端证书的连接在握手时被拒；每个网关只看得到自己登记的设备。限额：来电每分钟 10、每天 200，短信每分钟 30、每天 500，登记变更每小时 30，全局每秒 50，超了回 429 和 Retry-After。APNs 说令牌无效时删掉令牌回 410。relay.json 0600；日志不带令牌、sealed、通话 id、证书和密钥。
         evidence:
           - {doc: docs/125-rungic-link-push.md, date: 2026-12-22, note: "§11：apns-check 在 production 与 sandbox、提醒与 VoIP 四种组合都回 BadDeviceToken（认证通过）"}
+      - id: E6
+        text: Android 一侧（Firebase 项目 rungic-link，包名 com.rungic.link）：应用拿到 FCM 令牌后经和 iPhone 相同的 Dart 登记流程发 push.register（platform android、fcmToken、topic 包名、加密密钥）；网关只把令牌和包名交给中继。中继用服务账号（jwt-kit 签 OAuth2 断言，访问令牌缓存到过期前 60 秒）调 FCM HTTP v1，只发数据消息、优先级 HIGH，来电 TTL 60 秒、短信 24 小时；FCM 说 UNREGISTERED、INVALID_ARGUMENT、SENDER_ID_MISMATCH 时删掉令牌回 410。应用的 FirebaseMessagingService 收到后先启动常驻服务（高优先级 FCM 允许后台启动前台服务），再走 Dart 的 pushWake（和 iPhone 的 VoIP 唤醒同一段代码）；来电照 iPhone 的做法立刻在 Telecom 里响、连上后按清单确认、10 秒连不上以失败结束并发通知；短信由应用解开后自己发通知（名字或号码、正文），解不开时“新短信”。有了 FCM 后不再直接请求电池优化豁免。
+        device: 真 FCM 消息到达、没有 Google 服务的手机、OEM 省电策略下高优先级消息是否准时，要在真手机上看；被强行停止的应用收不到 FCM（系统规定）。
+        gap: 中继对假的 Google 令牌端点和假 FCM 端点有 Swift 测试；解封、推送来电的确认与超时有 JVM 测试；模拟器上的唤醒是 adb 广播模拟 FCM 投递（docs/125 §13）。
     pitfalls:
       - text: iOS 模拟器的 `xcrun simctl push` 能显示通知，但不调起通知服务扩展；扩展的解密只能用真 APNs 推送看（iOS 27.3 模拟器在 Apple 芯片的 Mac 上拿得到 sandbox 令牌）。
         docs: [docs/125-rungic-link-push.md, docs/123-rungic-link.md]
@@ -1305,6 +1309,9 @@ features:
       - services/rungic-push-relay/
       - apps/rungic_link_desktop/lib/src/app/push_registration.dart
       - apps/rungic_link_desktop/test/push_registration_test.dart
+      - apps/rungic_link_desktop/android/app/src/main/kotlin/com/rungic/link/LinkPush.kt
+      - apps/rungic_link_desktop/android/app/src/main/kotlin/com/rungic/link/PushSeal.kt
+      - apps/rungic_link_desktop/android/app/src/test/kotlin/com/rungic/link/PushTest.kt
       - tools/tests/test_rungic_link_push.py
     docs: [docs/125-rungic-link-push.md, docs/123-rungic-link.md]
 

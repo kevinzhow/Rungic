@@ -1,6 +1,7 @@
 // Android (docs/123 “Android：系统通话与常驻”): calls go to Android's call system through the same
 // `calls` report as CallKit's, Telecom's hold and resume come back as `release` and `takeOver`;
-// staying connected in the background is asked once (BackgroundCare) and kept under 设置.
+// staying connected in the background is kept under 设置 › 后台运行 (BackgroundCare), never asked for
+// on its own (with FCM, Google Play does not allow the one-tap exemption request).
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -9,7 +10,6 @@ import 'package:rungic_link_desktop/src/app/background_care.dart';
 import 'package:rungic_link_desktop/src/app/call_center.dart';
 import 'package:rungic_link_desktop/src/platform/capabilities.dart';
 import 'package:rungic_link_desktop/src/platform/native.dart';
-import 'package:rungic_link_desktop/src/protocol/phone_link.dart';
 import 'package:rungic_link_desktop/src/protocol/wire.dart';
 import 'package:rungic_link_desktop/src/ui/app.dart';
 import 'package:rungic_link_desktop/src/ui/settings_page.dart';
@@ -34,8 +34,7 @@ void main() {
   // covers: desktop.rungic-link-android-client/E7
   test('Android shows calls through the system and cares for the background; the Mac and iPhone do not', () {
     const android = LinkCapabilities.android;
-    expect([android.systemCallUi, android.backgroundCare], [true, true]);
-    expect(android.pushes, isFalse);
+    expect([android.systemCallUi, android.backgroundCare, android.pushes], [true, true, true]);
     expect([LinkCapabilities.macos.backgroundCare, LinkCapabilities.ios.backgroundCare], [false, false]);
   });
 
@@ -86,56 +85,23 @@ void main() {
   });
 
   group('BackgroundCare', () {
-    late FakeLink link;
-    late bool onScreen;
     late Map<String, Object?> info;
     late List<String> methods;
 
     setUp(() {
-      link = FakeLink(identity: testIdentity());
-      onScreen = true;
-      info = {'batteryExempt': false, 'prompted': false, 'autostart': null};
+      info = {'batteryExempt': false, 'autostart': null};
       methods = answerBackground(() => info);
     });
 
-    Future<BackgroundCare> care() async {
-      final care = BackgroundCare(link, NativeBridge(), onScreen: () => onScreen);
+    // covers: desktop.rungic-link-android-client/E8
+    test('never asks on its own: no one-tap exemption request, only the settings list from 设置', () async {
+      final care = BackgroundCare(NativeBridge());
       addTearDown(care.dispose);
       await settle();
-      return care;
-    }
-
-    // covers: desktop.rungic-link-android-client/E8
-    test('asks once, while the phone is online and Link is on screen', () async {
-      final background = await care();
-      expect(background.wantsPrompt, isTrue);
-      expect(background.takePrompt(), isTrue);
-      expect(background.takePrompt(), isFalse);
-      expect(methods, contains('backgroundPrompted'));
-
-      await background.allow();
-      expect(methods.sublist(methods.length - 2), ['backgroundPrompted', 'backgroundAsk']);
-    });
-
-    // covers: desktop.rungic-link-android-client/E8
-    test('does not ask when exempt already, asked before, offline or not on screen', () async {
-      info = {'batteryExempt': true, 'prompted': false};
-      expect((await care()).wantsPrompt, isFalse);
-      info = {'batteryExempt': false, 'prompted': true};
-      expect((await care()).wantsPrompt, isFalse);
-      info = {'batteryExempt': false, 'prompted': false};
-      onScreen = false;
-      expect((await care()).wantsPrompt, isFalse);
-      onScreen = true;
-      link.setStatus(LinkStatus.offline);
-      final background = await care();
-      expect(background.wantsPrompt, isFalse);
-      // The phone comes online: now it asks (the shell listens).
-      var told = 0;
-      background.addListener(() => told++);
-      link.setStatus(LinkStatus.online);
-      expect(told, 1);
-      expect(background.wantsPrompt, isTrue);
+      expect(care.info?.batteryExempt, isFalse);
+      expect(methods, ['backgroundInfo']);
+      await care.openBatterySettings();
+      expect(methods, ['backgroundInfo', 'backgroundAsk']);
     });
 
     // covers: desktop.rungic-link-android-client/E8
@@ -144,9 +110,9 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final base = fakeServices(capabilities: LinkCapabilities.android);
-      info = {'batteryExempt': false, 'prompted': true, 'autostart': 'ColorOS 还要在应用信息里打开“耗电管理”'};
+      info = {'batteryExempt': false, 'autostart': 'ColorOS 还要在应用信息里打开“耗电管理”'};
       methods = answerBackground(() => info);
-      final background = BackgroundCare(base.link, base.native, onScreen: () => true);
+      final background = BackgroundCare(base.native);
       addTearDown(background.dispose);
       final services = Services(identity: base.identity, link: base.link, native: base.native, discovery: base.discovery,
                                 sms: base.sms, calls: base.calls, capabilities: LinkCapabilities.android, background: background);
@@ -154,13 +120,14 @@ void main() {
       await tester.runAsync(settle);
       await tester.pump();
       expect(find.text('后台运行'), findsOneWidget);
-      expect(find.text('去允许'), findsOneWidget);
+      expect(find.text('去设置'), findsOneWidget);
+      expect(find.textContaining('推送'), findsOneWidget);
       expect(find.textContaining('ColorOS'), findsOneWidget);
       await tester.tap(find.text('不受电池优化限制'));
       await tester.runAsync(settle);
       expect(methods, contains('backgroundAsk'));
 
-      info = {'batteryExempt': true, 'prompted': true};
+      info = {'batteryExempt': true};
       await tester.runAsync(background.refresh);
       await tester.pump();
       expect(find.text('已允许'), findsOneWidget);

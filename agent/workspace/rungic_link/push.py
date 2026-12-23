@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: MIT
-"""Push to a paired iPhone while it is not connected (docs/125).
+"""Push to a paired iPhone or Android device while it is not connected (docs/125).
 
-An iPhone app gives the gateway its PushKit (VoIP) and alert tokens and a 32-byte sealing key over
-its paired rl-ctl/1 connection (`push.register`); they are kept in its peers.json entry (0600). While
-that iPhone has no live control connection (or said it went to the background: `push.away`), a
-ringing incoming call is sent as a VoIP push and a received SMS as an alert push, through the push
-relay (services/rungic-push-relay) which holds the APNs key. The relay and Apple see only the
-call's opaque id and ciphertext: the number, the sender and the text are sealed with the iPhone's key.
+An iPhone app gives the gateway its PushKit (VoIP) and alert tokens, an Android app its FCM
+registration token (`platform: android`), and either a 32-byte sealing key, over its paired rl-ctl/1
+connection (`push.register`); they are kept in its peers.json entry (0600). While that device has no
+live control connection (or, an iPhone, said it went to the background: `push.away`), a ringing
+incoming call and a received SMS are pushed through the push relay (services/rungic-push-relay),
+which holds the APNs key and the FCM service account: the same two relay requests for both
+platforms, the relay picks APNs or FCM by the device's registration. The relay, Apple and Google
+see only the call's opaque id and ciphertext: the number, the sender and the text are sealed with
+the device's key.
 
   seal(key, plaintext, aad)  AES-256-GCM through OpenSSL's libcrypto (ctypes): the phone's Python has
                              no `cryptography`, and `openssl enc` refuses AEAD ciphers. The result is
@@ -45,8 +48,11 @@ NONCE_BYTES = 12
 TAG_BYTES = 16
 TEXT_BYTES = 600         # an SMS's text in a push, at most (the full text loads when the app connects)
 TOKEN = re.compile(r'^(?:[0-9a-f]{2}){16,200}$')
+FCM_TOKEN = re.compile(r'^[A-Za-z0-9_:-]{32,4096}$')     # opaque; the relay checks the same
 ENVIRONMENTS = ('production', 'sandbox')
-RELAYED = ('voipToken', 'alertToken', 'topic', 'environment')     # what the relay holds of a registration
+PLATFORMS = ('ios', 'android')
+# What the relay holds of a registration: a change is told to it again.
+RELAYED = ('voipToken', 'alertToken', 'fcmToken', 'topic', 'environment')
 TIMEOUT_S = 10.0
 
 
@@ -162,8 +168,36 @@ def call_plaintext(call):
     return json.dumps({'number': call.get('number') or ''}, ensure_ascii=False).encode()
 
 
+def _seal_key(frame):
+    try:
+        key = base64.b64decode(frame.get('sealKey') or '', validate=True)
+    except (ValueError, TypeError):
+        key = b''
+    if len(key) != KEY_BYTES:
+        raise ValueError('sealKey must be 32 bytes in base64')
+    return base64.b64encode(key).decode()
+
+
+def _topic(frame, what):
+    topic = frame.get('topic')
+    if not isinstance(topic, str) or not re.match(r'^[A-Za-z0-9._-]{1,155}$', topic):
+        raise ValueError(f'topic must be {what}')
+    return topic
+
+
 def check_registration(frame):
-    """push.register's fields (docs/125 §5): the tokens, topic, environment and the sealing key."""
+    """push.register's fields (docs/125 §5): an iPhone's tokens, topic (bundle id), environment and
+    sealing key; an Android device's (`platform: android`) FCM token, topic (package) and sealing
+    key. Without `platform` it is an iPhone, as before Android."""
+    platform = frame.get('platform', 'ios')
+    if platform not in PLATFORMS:
+        raise ValueError(f'platform must be one of {", ".join(PLATFORMS)}')
+    if platform == 'android':
+        token = frame.get('fcmToken')
+        if not isinstance(token, str) or not FCM_TOKEN.match(token):
+            raise ValueError('fcmToken must be 32 to 4096 characters of A-Z a-z 0-9 - _ :')
+        return {'platform': 'android', 'fcmToken': token, 'topic': _topic(frame, 'a package name'),
+                'sealKey': _seal_key(frame)}
     tokens = {}
     for kind in ('voipToken', 'alertToken'):
         value = frame.get(kind)
@@ -179,14 +213,18 @@ def check_registration(frame):
         raise ValueError('topic must be a bundle id')
     if environment not in ENVIRONMENTS:
         raise ValueError(f'environment must be one of {", ".join(ENVIRONMENTS)}')
-    try:
-        key = base64.b64decode(frame.get('sealKey') or '', validate=True)
-    except (ValueError, TypeError):
-        key = b''
-    if len(key) != KEY_BYTES:
-        raise ValueError('sealKey must be 32 bytes in base64')
     return {'voipToken': tokens.get('voipToken'), 'alertToken': tokens.get('alertToken'), 'topic': topic,
-            'environment': environment, 'sealKey': base64.b64encode(key).decode()}
+            'environment': environment, 'sealKey': _seal_key(frame)}
+
+
+def call_token(push):
+    """The token a call goes to: an iPhone's VoIP token, an Android device's FCM token."""
+    return 'fcmToken' if push.get('fcmToken') else 'voipToken'
+
+
+def text_token(push):
+    """The token a text goes to: an iPhone's alert token, an Android device's FCM token."""
+    return 'fcmToken' if push.get('fcmToken') else 'alertToken'
 
 
 class RelayError(Exception):
@@ -235,6 +273,8 @@ class RelayClient:
             connection.close()
 
     def register(self, device, push):
+        if push.get('fcmToken'):
+            return self.request('PUT', f'/v1/devices/{device}', {'fcmToken': push['fcmToken'], 'topic': push['topic']})
         return self.request('PUT', f'/v1/devices/{device}', {
             'voipToken': push.get('voipToken'), 'alertToken': push.get('alertToken'),
             'topic': push['topic'], 'environment': push['environment']})
@@ -269,7 +309,8 @@ def relay_settings(config):
 
 class Pusher:
     """What to push to whom (docs/125 §2): a ringing incoming call once per call, every received SMS,
-    to each iPhone that registered for push, has the event's grant and is not connected now."""
+    to each iPhone or Android device that registered for push, has the event's grant and is not
+    connected now."""
 
     def __init__(self, gateway, settings, client=None):
         self.gateway = gateway
@@ -323,19 +364,21 @@ class Pusher:
         return base64.b64decode(peer['push']['sealKey'])
 
     async def send_call(self, peer, call):
-        if not peer['push'].get('voipToken'):
+        token = call_token(peer['push'])
+        if not peer['push'].get(token):
             return
         sealed = seal(self.key(peer), call_plaintext(call), peer['id'].encode())
-        await self.deliver(peer, 'call', 'voipToken', lambda: self.client.call(peer['id'], call['id'], sealed))
+        await self.deliver(peer, 'call', token, lambda: self.client.call(peer['id'], call['id'], sealed))
 
     async def send_sms(self, peer, message):
-        if not peer['push'].get('alertToken'):
+        token = text_token(peer['push'])
+        if not peer['push'].get(token):
             return
         sealed = seal(self.key(peer), sms_plaintext(message), peer['id'].encode())
-        await self.deliver(peer, 'sms', 'alertToken', lambda: self.client.sms(peer['id'], 1, sealed))
+        await self.deliver(peer, 'sms', token, lambda: self.client.sms(peer['id'], 1, sealed))
 
     async def deliver(self, peer, kind, token, send):
-        """One push; a token Apple no longer takes (410) is dropped here as the relay dropped it."""
+        """One push; a token Apple or Google no longer takes (410) is dropped here as the relay dropped it."""
         try:
             await asyncio.to_thread(send)
             log.info('push %s to %s: sent', kind, peer['name'])
@@ -349,7 +392,7 @@ class Pusher:
             log.info('push %s to %s: relay unreachable (%s)', kind, peer['name'], e.__class__.__name__)
 
     async def register(self, peer):
-        """Tells the relay this iPhone's tokens; False (and why, in the log) when it could not."""
+        """Tells the relay this device's tokens; False (and why, in the log) when it could not."""
         if not self.enabled:
             return False
         try:

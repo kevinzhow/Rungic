@@ -33,7 +33,7 @@ Future<void> main() async {
     calls: CallCenter(link, native, statsLog: File('${support.path}/call-audio.log'),
                       recents: RecentCalls(File('${support.path}/recent-calls.json')), systemCallUi: can.systemCallUi),
     capabilities: can,
-    background: can.backgroundCare ? BackgroundCare(link, native) : null,
+    background: can.backgroundCare ? BackgroundCare(native) : null,
   );
   if (can.pushes) PushRegistration(link, native, services.calls);
   await discovery.start();

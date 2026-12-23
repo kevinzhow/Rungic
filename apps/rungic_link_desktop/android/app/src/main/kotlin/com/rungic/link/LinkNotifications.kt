@@ -62,8 +62,14 @@ class LinkNotifications(private val context: Context) {
         ))
     }
 
-    fun notify(id: String, kind: String, title: String, body: String, info: Map<String, String>, replied: String? = null) {
-        val channel = when (kind) { "sms" -> SMS; "call" -> CALL; else -> GENERAL }
+    /**
+     * [kind] `sms` (a text Dart shows, with 回复), `push-sms` (a text from a push, shown as iOS's
+     * notification service shows it: [subtitle] under the title, no 回复), `call`, or anything else
+     * (其他).
+     */
+    fun notify(id: String, kind: String, title: String, body: String, info: Map<String, String>, replied: String? = null,
+               subtitle: String? = null) {
+        val channel = when (kind) { "sms", "push-sms" -> SMS; "call" -> CALL; else -> GENERAL }
         val builder = Notification.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_phone)
             .setContentTitle(title)
@@ -71,7 +77,9 @@ class LinkNotifications(private val context: Context) {
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setContentIntent(activity(id, kind, OPEN, info))
             .setShowWhen(true)
+        if (subtitle != null) builder.setSubText(subtitle)
         when (kind) {
+            "push-sms" -> builder.setCategory(Notification.CATEGORY_MESSAGE).setAutoCancel(true)
             "sms" -> {
                 val input = RemoteInput.Builder(KEY_TEXT).setLabel("短信").build()
                 builder.setCategory(Notification.CATEGORY_MESSAGE)
@@ -203,8 +211,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
             LinkNotifications.HANGUP -> {
                 // The ringing stops at once, and the call leaves Telecom; Dart hangs up on the phone.
                 app.notifications.cancel(press.id)
-                press.info["call"]?.let(app.telecom::pressHangUp)
-                app.native.notificationAction(press.id, press.action, null, press.info)
+                // A pushed call not listed yet: the hang-up goes to the phone once it lists the call.
+                val held = press.info["call"]?.let(app.telecom::pressHangUp) ?: false
+                if (!held) app.native.notificationAction(press.id, press.action, null, press.info)
             }
         }
     }

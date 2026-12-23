@@ -608,6 +608,8 @@ def shown_peer(peer):
     if peer.get('push'):
         shown['push'] = {'voip': bool(peer['push'].get('voipToken')), 'alert': bool(peer['push'].get('alertToken')),
                          'environment': peer['push'].get('environment'), 'relayed': bool(peer['push'].get('relayed'))}
+        if peer['push'].get('fcmToken'):                 # an Android device
+            shown['push']['fcm'] = True
     return shown
 
 
@@ -1036,7 +1038,7 @@ class CtlSession:
 
     # ---- push (docs/125) ----------------------------------------------------------------------
     async def push_register(self, frame, peer):
-        """An iPhone's tokens and sealing key, kept in peers.json. Sent on every connection; the relay
+        """An iPhone's or Android device's tokens and sealing key, kept in peers.json. Sent on every connection; the relay
         is told only when what it holds changed or it has not taken it yet (its limit is 30 an hour).
         `relay` says whether the relay has them."""
         if not {'calls', 'sms'} & set(peer['grants']):
@@ -1047,7 +1049,7 @@ class CtlSession:
             raise LinkError('invalid', str(e)) from None
         self.away = frame.get('away') is True
         old = peer.get('push') or {}
-        known = old.get('relayed') and all(old.get(k) == push[k] for k in RELAYED)
+        known = old.get('relayed') and all(old.get(k) == push.get(k) for k in RELAYED)
         peer = self.gateway.store.set_push(self.peer_id, dict(push, relayed=bool(known)))
         self.gateway.refresh_sources()
         if not known and await self.gateway.pusher.register(peer):

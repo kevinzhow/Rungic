@@ -18,7 +18,9 @@ let package = Package(
         // tests also use it to generate throwaway certificates.
         .package(url: "https://github.com/apple/swift-certificates.git", from: "1.14.0"),
         .package(url: "https://github.com/apple/swift-asn1.git", from: "1.0.0"),
-        // Test-only: mTLS client.
+        // FCM (Android): signs the service account's OAuth2 assertion (RS256); AsyncHTTPClient
+        // reaches Google's token endpoint and FCM (tests: also the mTLS client).
+        .package(url: "https://github.com/vapor/jwt-kit.git", from: "5.0.0"),
         .package(url: "https://github.com/swift-server/async-http-client.git", from: "1.25.0"),
     ],
     targets: [
@@ -33,6 +35,8 @@ let package = Package(
                 .product(name: "SwiftASN1", package: "swift-asn1"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "JWTKit", package: "jwt-kit"),
+                .product(name: "AsyncHTTPClient", package: "async-http-client"),
             ]
         ),
         .executableTarget(
@@ -52,6 +56,9 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "APNSCore", package: "APNSwift"),
+                .product(name: "JWTKit", package: "jwt-kit"),
+                // A throwaway RSA key for the fake Google token endpoint.
+                .product(name: "CryptoExtras", package: "swift-crypto"),
             ]
         ),
     ]
