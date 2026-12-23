@@ -176,6 +176,9 @@ KWin 报告 `Compositing Type: QPainter`，plasmashell 带 `QT_QUICK_BACKEND=sof
     - 所以 GPU 执行和 Zink 自己的读回没问题，坏在 WSI 的软件 present 路径：GPU 图像先拷进 host-visible 缓冲区，再 memcpy 到 wl_shm（Mesa `wsi_common.c:3207`、`wsi_common_wayland.c:3217`）。原来猜的"解码器不给 dedicated 分配做映射"不太像：WSI 建交换链时就映射这块内存，被拒绝的话 `vn_MapMemory2` 会报错（`vn_device_memory.c:457-460`），日志里没有。具体坏在哪一步没查清（推测：GPU 写的内容没到客体映射的那份内存）。
   - 所以 R2 现在不能用。R1 做成后 Venus 走 dma-buf 的 WSI 路径，不经过这段 CPU 拷贝（推测）。
 - R1，用 AHardwareBuffer 模拟 dma-buf：解码器报 dma_buf（drm modifier 只给 LINEAR），内核加 PRIME 和 dma-buf 文件，合成器加 linux-dmabuf 并把 AHardwareBuffer 导入成 EGLImage。粗估 2.5–3.5k 行（推测）。风险：Adreno 的图像要 UBWC，LINEAR 费带宽；隐式同步；两层翻译的性能没测。
+  - 分四步：1 解码器模拟 dma-buf 扩展，2 内核 PRIME 和 dma-buf 文件（含 sync_file），3 合成器 linux-dmabuf，4 打包。每步都能单独合入，中间不坏东西。
+  - 开关：安卓系统属性 `debug.appine.venus.dmabuf`，默认关。`adb shell setprop debug.appine.venus.dmabuf 1` 打开，设成 `0` 关闭，不用重编、不用重装、不用 root。Appine 每次启动机器时在主进程读一次，传给解码器（GPU_OPEN），以后也传给内核和合成器，所以改了要等 Appine 重启才生效；重启手机后属性清空，回到关。关的时候解码器的行为和上游 master 逐字节相同（有测试）。
+  - 第 1 步已写完（上游仓库的本地提交 b68e08f8，分支 rungic/r1-decoder-dmabuf，还没推送）：只给 LINEAR，支持 6 种单平面格式和 B8G8R8A8/R8G8B8A8 的 SRGB。离线测试在 x86_64 和 arm64 上都过了，手机上还没跑。
 
 ## 7. 待办与差距
 
