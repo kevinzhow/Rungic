@@ -14,10 +14,16 @@ import 'rungic/rungic.dart';
 
 /// Pairing (docs/123 §4): pick the phone (found on the LAN, or by address), compare six digits,
 /// wait for the phone's “一致”. One primary action per step.
+///
+/// [adding]: 添加手机 from the phone menu (docs/123 “几台手机”), beside the phone in use, which
+/// stays connected: titled 添加手机 with 取消, the phones already paired listed as 已添加 and not
+/// offered. [onDone]: paired, or 取消.
 class PairPage extends StatefulWidget {
-  const PairPage({required this.services, super.key});
+  const PairPage({required this.services, this.adding = false, this.onDone, super.key});
 
   final Services services;
+  final bool adding;
+  final VoidCallback? onDone;
 
   @override
   State<PairPage> createState() => _PairPageState();
@@ -35,14 +41,14 @@ class _PairPageState extends State<PairPage> {
   @override
   void dispose() {
     _pending?.cancel();
-    final link = widget.services.link;
-    scheduleMicrotask(() => link.pairing = false);       // not while the tree is being torn down
+    final phones = widget.services.phones;
+    scheduleMicrotask(() => phones.pairing = false);     // not while the tree is being torn down
     _address.dispose();
     super.dispose();
   }
 
-  /// A pairing is under way from connecting until it ends (PhoneLink.pairing).
-  set _underWay(bool on) => widget.services.link.pairing = on;
+  /// A pairing is under way from connecting until it ends (Phones.pairing).
+  set _underWay(bool on) => widget.services.phones.pairing = on;
 
   /// What was typed (§2): used as typed, nothing else is tried.
   Endpoint? _typed() {
@@ -86,8 +92,9 @@ class _PairPageState extends State<PairPage> {
     setState(() => _step = _Step.waiting);
     try {
       final paired = await pending.confirm();
-      await widget.services.link.adopt(paired);
+      await widget.services.phones.adopt(paired);        // a new phone joins the others and is shown
       _underWay = false;                                 // the link's own service takes over
+      widget.onDone?.call();
     } on Object catch (error) {
       if (!mounted) return;
       _underWay = false;
@@ -129,7 +136,12 @@ class _PairPageState extends State<PairPage> {
   Widget _page(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      const RPageHeader(title: '连接手机'),
+      RPageHeader(
+        title: widget.adding ? '添加手机' : '连接手机',
+        actions: [
+          if (widget.adding && _step == _Step.choose) RPillButton(label: '取消', compact: true, onPressed: widget.onDone),
+        ],
+      ),
       Expanded(
         child: switch (_step) {
           _Step.connecting => const REmptyState(busy: true, message: '正在连接手机…'),
@@ -148,6 +160,8 @@ class _PairPageState extends State<PairPage> {
     builder: (context, adverts, _) {
       final typing = _typing || adverts.isEmpty;
       final typed = _typed();
+      // Phones already paired here (by the id their adverts carry, §2): listed, not offered again.
+      final paired = {for (final s in widget.services.phones.sessions) ?s.link.phone?.idPrefix};
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -164,15 +178,24 @@ class _PairPageState extends State<PairPage> {
             const RSectionLabel('局域网里的手机', inset: RungicTokens.spaceXs),
             RListGroup(children: [
               for (final advert in adverts)
-                RListRow(
-                  title: phoneName(advert.name),
-                  subtitle: advert.hosts.firstOrNull ?? '',
-                  leading: const RIcon('phone', size: RungicTokens.iconL),
-                  accessory: RAccessory.chevron,
-                  onTap: advert.hosts.isEmpty
-                      ? null
-                      : () => _start(Endpoint(advert.hosts.first, advert.port, route: LinkRoute.lan)),
-                ),
+                if (widget.adding && paired.contains(advert.idPrefix))
+                  RListRow(
+                    title: phoneName(advert.name),
+                    subtitle: advert.hosts.firstOrNull ?? '',
+                    leading: const RIcon('phone', size: RungicTokens.iconL),
+                    value: '已添加',
+                    enabled: false,
+                  )
+                else
+                  RListRow(
+                    title: phoneName(advert.name),
+                    subtitle: advert.hosts.firstOrNull ?? '',
+                    leading: const RIcon('phone', size: RungicTokens.iconL),
+                    accessory: RAccessory.chevron,
+                    onTap: advert.hosts.isEmpty
+                        ? null
+                        : () => _start(Endpoint(advert.hosts.first, advert.port, route: LinkRoute.lan)),
+                  ),
             ]),
             const SizedBox(height: RungicTokens.spaceL),
           ],

@@ -12,15 +12,21 @@ import '../protocol/phone_link.dart';
 /// with Link on screen; 设置 › 后台运行 keeps both afterwards. The native half
 /// (android/…/BackgroundCare.kt) only reports and opens the system's own pages.
 class BackgroundCare extends ChangeNotifier {
-  BackgroundCare(this.link, this.native, {bool Function()? onScreen})
+  /// One phone's [link].
+  BackgroundCare(PhoneLink link, NativeBridge native, {bool Function()? onScreen})
+    : this.watching(link, () => link.status == LinkStatus.online, native, onScreen: onScreen);
+
+  /// Every paired phone (app/phones.dart): [changes] when any link changes, [online] when one is.
+  BackgroundCare.watching(this.changes, this.online, this.native, {bool Function()? onScreen})
     : _onScreen = onScreen ?? (() => WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-    link.addListener(_linkChanged);
+    changes.addListener(_linkChanged);
     // Back from the system's dialog or settings page: what changed there shows at once.
     _lifecycle = AppLifecycleListener(onResume: () => unawaited(refresh()));
     unawaited(refresh());
   }
 
-  final PhoneLink link;
+  final Listenable changes;
+  final bool Function() online;
   final NativeBridge native;
   final bool Function() _onScreen;
   late final AppLifecycleListener _lifecycle;
@@ -30,12 +36,11 @@ class BackgroundCare extends ChangeNotifier {
 
   bool _asking = false;
 
-  /// Whether the one-time question should show now: the phone is online, Link is on screen, it is
+  /// Whether the one-time question should show now: a phone is online, Link is on screen, it is
   /// not exempt yet and was never asked.
   bool get wantsPrompt {
     final known = info;
-    return known != null && !known.batteryExempt && !known.prompted && !_asking &&
-        link.status == LinkStatus.online && _onScreen();
+    return known != null && !known.batteryExempt && !known.prompted && !_asking && online() && _onScreen();
   }
 
   /// The shell shows the question: true once, so it is never shown twice.
@@ -64,7 +69,7 @@ class BackgroundCare extends ChangeNotifier {
   Future<void> openAppSettings() => native.openAppSettings();
 
   void _linkChanged() {
-    if (link.status == LinkStatus.online && wantsPrompt) notifyListeners();
+    if (online() && wantsPrompt) notifyListeners();
   }
 
   bool _disposed = false;
@@ -72,7 +77,7 @@ class BackgroundCare extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    link.removeListener(_linkChanged);
+    changes.removeListener(_linkChanged);
     _lifecycle.dispose();
     super.dispose();
   }

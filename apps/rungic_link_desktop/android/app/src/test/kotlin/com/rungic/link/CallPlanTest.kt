@@ -15,6 +15,16 @@ class CallPlanTest {
     private fun ringing(id: String = "c1", here: Boolean = false) = Call(id, "10086", "ringing", incoming = true, here = here)
     private fun active(id: String = "c1", here: Boolean = true, incoming: Boolean = true) = Call(id, "10086", "active", incoming, here)
 
+    // covers: desktop.rungic-link-mac/E10
+    @Test fun theListNamesThePhoneOnlyWhenSeveralArePaired() {
+        val calls = CallPlan.parse(listOf(
+            mapOf("id" to "c1", "number" to "10086", "state" to "ringing", "incoming" to true, "here" to false),
+            mapOf("id" to "bb22bb22:c1", "number" to "10010", "state" to "ringing", "incoming" to true, "here" to false, "phone" to "Pixel 9"),
+        ))
+        assertEquals(listOf(null, "Pixel 9"), calls.map { it.phone })
+        assertEquals(listOf(Step.Ring(calls[0]), Step.Ring(calls[1])), plan.report(calls, 0))
+    }
+
     @Test fun aRingingCallIsAddedOnceAndMissedWhenItStops() {
         assertEquals(listOf(Step.Ring(ringing())), plan.report(listOf(ringing()), 0))
         assertEquals(emptyList<Step>(), plan.report(listOf(ringing()), 10))

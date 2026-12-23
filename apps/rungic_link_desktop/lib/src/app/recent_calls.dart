@@ -38,8 +38,32 @@ class RecentCall {
 }
 
 /// The calls this computer saw, newest first, at most [limit], kept in [file] (Application
-/// Support, beside phones.json). [CallCenter] feeds it from `call.state`.
+/// Support, beside phones.json; one list for each paired phone, [fileFor]). [CallCenter] feeds it
+/// from `call.state`.
 class RecentCalls extends ChangeNotifier {
+  /// [phoneId]'s list in [folder].
+  static File fileFor(String folder, String phoneId) => File('$folder/recent-calls-${phoneId.substring(0, 16)}.json');
+
+  /// A version that knew one phone kept its list in recent-calls.json: it becomes [phoneId]'s.
+  static void adoptOld(String folder, String phoneId) {
+    final old = File('$folder/recent-calls.json');
+    final next = fileFor(folder, phoneId);
+    try {
+      if (old.existsSync() && !next.existsSync()) old.renameSync(next.path);
+    } on FileSystemException {
+      // the list is a convenience: it starts afresh
+    }
+  }
+
+  /// [phoneId] was removed: its list goes with it.
+  static void removeFor(String folder, String phoneId) {
+    try {
+      fileFor(folder, phoneId).deleteSync();
+    } on FileSystemException {
+      // never written
+    }
+  }
+
   RecentCalls(this.file, {this.limit = 100, DateTime Function()? clock}) : _clock = clock ?? DateTime.now {
     try {
       final raw = file?.existsSync() ?? false ? jsonDecode(file!.readAsStringSync()) : null;

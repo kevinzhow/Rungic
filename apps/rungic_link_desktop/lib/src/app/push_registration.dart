@@ -1,7 +1,8 @@
 /// This iPhone's pushes while it is away (docs/125 §5): on every connection the push tokens and the
 /// sealing key go to the phone gateway (`push.register`), going to the background and back is told
 /// (`push.away`), and a VoIP push that put a call on CallKit's screen connects now and asks the
-/// phone for its calls again.
+/// phone for its calls again. One for each paired phone (app/phones.dart): each phone's gateway
+/// pushes on its own, and a push names no phone, so every phone is asked again.
 library;
 
 import 'dart:async';
@@ -15,7 +16,7 @@ class PushRegistration {
   PushRegistration(this.link, this.native, this.calls) {
     link.addListener(_linkChanged);
     _events = native.pushEvents.listen(_event);
-    native.onPushAway = _away;
+    native.pushAway.add(_away);
     // A VoIP push that launched the app came before anyone listened: its call is on CallKit's
     // screen, and the first list (the link connects at start anyway) must count as after it.
     unawaited(native.lastWake().then((wake) {
@@ -73,6 +74,6 @@ class PushRegistration {
   void dispose() {
     link.removeListener(_linkChanged);
     unawaited(_events.cancel());
-    native.onPushAway = null;
+    native.pushAway.remove(_away);
   }
 }

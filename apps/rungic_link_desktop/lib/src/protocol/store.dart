@@ -121,25 +121,34 @@ class PhoneRecord {
   };
 }
 
-/// `phones.json` in the app's support folder.
+/// `phones.json` in the app's support folder: `phones`, the paired phones in pairing order, and
+/// `active`, the id of the one on view (app/phones.dart; absent in a file written by a version
+/// that knew one phone, which read only the first record).
 class PhoneStore {
   PhoneStore(this.file);
 
   final File file;
 
   Future<List<PhoneRecord>> load() async {
+    final json = await _read();
+    return [for (final p in json['phones'] as List? ?? const []) PhoneRecord.fromJson(p as Map<String, Object?>)];
+  }
+
+  /// The phone on view; null before there were several.
+  Future<String?> loadActive() async => (await _read())['active'] as String?;
+
+  Future<Map<String, Object?>> _read() async {
     try {
-      final json = jsonDecode(await file.readAsString()) as Map<String, Object?>;
-      return [for (final p in json['phones'] as List? ?? const []) PhoneRecord.fromJson(p as Map<String, Object?>)];
+      return jsonDecode(await file.readAsString()) as Map<String, Object?>;
     } on PathNotFoundException {
-      return const [];
+      return const {};
     }
   }
 
-  Future<void> save(List<PhoneRecord> phones) async {
+  Future<void> save(List<PhoneRecord> phones, {String? active}) async {
     await file.parent.create(recursive: true);
     final next = File('${file.path}.new');
-    await next.writeAsString(jsonEncode({'phones': [for (final p in phones) p.toJson()]}), flush: true);
+    await next.writeAsString(jsonEncode({'phones': [for (final p in phones) p.toJson()], 'active': ?active}), flush: true);
     await next.rename(file.path);
   }
 }

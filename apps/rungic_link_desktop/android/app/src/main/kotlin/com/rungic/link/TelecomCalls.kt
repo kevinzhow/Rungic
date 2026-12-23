@@ -71,7 +71,9 @@ class TelecomCalls(private val app: LinkApplication) {
         for (step in plan.report(calls, SystemClock.elapsedRealtime())) {
             when (step) {
                 is CallPlan.Step.Ring -> {
-                    app.notifications.notify(notificationId(step.id), "call", "来电", shownNumber(step.call.number), mapOf("call" to step.id))
+                    // With several phones paired, which phone rings (as the Dart notification on a Mac and CallKit say).
+                    val title = step.call.phone?.let { "来电 · $it" } ?: "来电"
+                    app.notifications.notify(notificationId(step.id), "call", title, shownNumber(step.call.number), mapOf("call" to step.id))
                     add(step.call, CallAttributesCompat.DIRECTION_INCOMING, answer = false)
                 }
                 is CallPlan.Step.Place -> {
