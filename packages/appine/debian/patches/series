@@ -1,0 +1,6 @@
+rungic/01-wp-presentation.patch
+rungic/02-wp-single-pixel-buffer.patch
+rungic/03-pointer-constraints.patch
+rungic/04-gui-default-on.patch
+rungic/05-desktop-display-defaults.patch
+rungic/06-build-identity.patch

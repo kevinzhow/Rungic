@@ -1,0 +1,126 @@
+From: Alice <alice@raft.local>
+Date: Wed, 23 Dec 2026 14:39:26 +0900
+Subject: android: desktop defaults for the display (scale 1.0, direct touch,
+ full screen)
+
+Rungic shows a full Plasma desktop, which scales itself and is touched
+directly. When the user has not chosen otherwise, the display now uses output
+scale 1.0 instead of Auto and direct wl_touch input instead of the virtual
+touchpad (same settings keys, display_scale and display_direct_touch; the
+toolbar still switches both), and DisplayActivity runs immersive full screen:
+the system bars are hidden, a swipe shows them over the desktop for a moment
+without resizing it, and they are hidden again when the window regains focus.
+The floating toolbar stays, as the way back to the terminal. DisplayTest
+restores the effective previous values of both settings, so a test run does
+not change the defaults on the device.
+
+Origin: vendor
+Forwarded: no
+Last-Update: 2026-12-23
+X-Rungic-Status: Inappropriate; Rungic build
+X-Rungic-Tests: runtime: APK on the X70 (docs/126)
+X-Rungic-Docs: docs/126
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../androidTest/java/io/github/mthli/appine/DisplayTest.kt   |  6 +++---
+ .../src/main/java/io/github/mthli/appine/DisplayActivity.kt  |  8 ++++++++
+ android/app/src/main/java/io/github/mthli/appine/Settings.kt | 12 ++++++++----
+ 3 files changed, 19 insertions(+), 7 deletions(-)
+
+diff --git a/android/app/src/androidTest/java/io/github/mthli/appine/DisplayTest.kt b/android/app/src/androidTest/java/io/github/mthli/appine/DisplayTest.kt
+index 8bbc7dd..d4f52f4 100644
+--- a/android/app/src/androidTest/java/io/github/mthli/appine/DisplayTest.kt
++++ b/android/app/src/androidTest/java/io/github/mthli/appine/DisplayTest.kt
+@@ -774,7 +774,7 @@ class DisplayTest {
+     fun alpineFootInputImeExtraKeysAndTouchpad() {
+         assumeTrue(InstrumentationRegistry.getArguments().getString("network") == "true")
+         val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+-        val prevDirectTouch = prefs.getBoolean("display_direct_touch", false)
++        val prevDirectTouch = Settings.displayDirectTouch(app)
+         prefs.edit(commit = true) { putBoolean("display_direct_touch", false) }
+ 
+         try {
+@@ -1025,7 +1025,7 @@ class DisplayTest {
+     fun alpineClipboardSwitcherScaleAndPrivacy() {
+         assumeTrue(InstrumentationRegistry.getArguments().getString("network") == "true")
+         val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+-        val prevScale = prefs.getFloat("display_scale", 0f)
++        val prevScale = Settings.displayScale(app)
+         prefs.edit(commit = true) { putFloat("display_scale", 0f) }
+ 
+         try {
+@@ -1295,7 +1295,7 @@ class DisplayTest {
+     fun alpineAppineX11RootfulXwayland() {
+         assumeTrue(InstrumentationRegistry.getArguments().getString("network") == "true")
+         val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+-        val prevScale = prefs.getFloat("display_scale", 0f)
++        val prevScale = Settings.displayScale(app)
+         prefs.edit(commit = true) { putFloat("display_scale", 1.0f) }
+ 
+         try {
+diff --git a/android/app/src/main/java/io/github/mthli/appine/DisplayActivity.kt b/android/app/src/main/java/io/github/mthli/appine/DisplayActivity.kt
+index e26d986..e41590c 100644
+--- a/android/app/src/main/java/io/github/mthli/appine/DisplayActivity.kt
++++ b/android/app/src/main/java/io/github/mthli/appine/DisplayActivity.kt
+@@ -33,6 +33,7 @@ import androidx.appcompat.app.AlertDialog
+ import androidx.core.view.ViewCompat
+ import androidx.core.view.WindowCompat
+ import androidx.core.view.WindowInsetsCompat
++import androidx.core.view.WindowInsetsControllerCompat
+ import androidx.core.view.updatePadding
+ import androidx.fragment.app.FragmentActivity
+ import com.google.android.material.color.DynamicColors
+@@ -176,6 +177,10 @@ class DisplayActivity : FragmentActivity(), TerminalService.Listener, Privacy.Li
+         WindowCompat.getInsetsController(window, window.decorView).apply {
+             isAppearanceLightStatusBars = false
+             isAppearanceLightNavigationBars = false
++            // Rungic desktop: immersive full screen; a swipe shows the system bars over the
++            // desktop for a moment without resizing it.
++            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
++            hide(WindowInsetsCompat.Type.systemBars())
+         }
+ 
+         clipboardManager = getSystemService(ClipboardManager::class.java)
+@@ -324,6 +329,9 @@ class DisplayActivity : FragmentActivity(), TerminalService.Listener, Privacy.Li
+     override fun onWindowFocusChanged(hasFocus: Boolean) {
+         super.onWindowFocusChanged(hasFocus)
+         if (hasFocus) {
++            // Dialogs and other windows may have brought the system bars back.
++            WindowCompat.getInsetsController(window, window.decorView)
++                .hide(WindowInsetsCompat.Type.systemBars())
+             syncHostClipboardToGuest()
+         }
+     }
+diff --git a/android/app/src/main/java/io/github/mthli/appine/Settings.kt b/android/app/src/main/java/io/github/mthli/appine/Settings.kt
+index b432acf..b105a20 100644
+--- a/android/app/src/main/java/io/github/mthli/appine/Settings.kt
++++ b/android/app/src/main/java/io/github/mthli/appine/Settings.kt
+@@ -75,10 +75,11 @@ internal object Settings {
+ 
+     /**
+      * Whether touchscreen fingers in [DisplayActivity] send direct `wl_touch` events instead of
+-     * driving the virtual touchpad (off by default: virtual touchpad).
++     * driving the virtual touchpad (on by default in the Rungic build: a desktop is touched
++     * directly).
+      */
+     fun displayDirectTouch(context: Context): Boolean =
+-        prefs(context).getBoolean(KEY_DISPLAY_DIRECT_TOUCH, false)
++        prefs(context).getBoolean(KEY_DISPLAY_DIRECT_TOUCH, true)
+ 
+     fun setDisplayDirectTouch(context: Context, on: Boolean) =
+         prefs(context).edit { putBoolean(KEY_DISPLAY_DIRECT_TOUCH, on) }
+@@ -91,9 +92,12 @@ internal object Settings {
+         return DISPLAY_SCALE_OPTIONS.firstOrNull { kotlin.math.abs(it - value) < 0.01f } ?: 0f
+     }
+ 
+-    /** Persisted display scale override (`0f` = Auto, or `1.0f`/`1.25f`/`1.5f`/`2.0f`). */
++    /**
++     * Persisted display scale override (`0f` = Auto, or `1.0f`/`1.25f`/`1.5f`/`2.0f`); `1.0f` by
++     * default in the Rungic build, where the nested desktop scales itself.
++     */
+     fun displayScale(context: Context): Float =
+-        normalizeDisplayScale(prefs(context).getFloat(KEY_DISPLAY_SCALE, 0f))
++        normalizeDisplayScale(prefs(context).getFloat(KEY_DISPLAY_SCALE, 1.0f))
+ 
+     fun setDisplayScale(context: Context, scale: Float) =
+         prefs(context).edit { putFloat(KEY_DISPLAY_SCALE, normalizeDisplayScale(scale)) }
