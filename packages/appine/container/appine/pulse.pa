@@ -1,0 +1,12 @@
+.fail
+load-module module-device-restore
+load-module module-stream-restore restore_device=false
+load-module module-native-protocol-unix auth-cookie=/var/lib/rungic-host/audio-cookie
+# Appine: its ALSA card (AAudio on the Android side) instead of the tunnel to Android's PulseAudio.
+# Default module arguments: with tsched=0 Appine refuses the software parameters (ENODEV, X70 2026-12-23).
+load-module module-alsa-sink device=hw:0,0 sink_name=android sink_properties=device.description=Android
+.nofail
+# Capture exists only with packages/appine 07-alsa-capture; without it this line fails.
+load-module module-alsa-source device=hw:0,0 source_name=android_mic source_properties=device.description=Android-Mic
+.fail
+load-module module-suspend-on-idle timeout=3
