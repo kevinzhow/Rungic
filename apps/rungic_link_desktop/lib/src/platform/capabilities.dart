@@ -20,7 +20,6 @@ class LinkCapabilities {
     required this.reveal,
     this.systemCallUi = false,
     this.pushes = false,
-    this.askEdgeToEdge = false,
   });
 
   /// macOS: the menu-bar app (macos/Runner).
@@ -51,7 +50,6 @@ class LinkCapabilities {
     here: '这台设备',
     saveTo: '存到这台设备',
     reveal: '打开',
-    askEdgeToEdge: true,
   );
 
   /// iOS: an iPhone or iPad (ios/Runner). Calls ring and are answered on the system's call screen
@@ -126,10 +124,4 @@ class LinkCapabilities {
   /// Calls and texts reach the app while it is away through the gateway's pushes (iOS, docs/125):
   /// the app registers for them on every connection.
   final bool pushes;
-
-  /// The window draws under the system's bars only when asked (SystemUiMode.edgeToEdge): Android
-  /// before 15 (API 29–34; from 15 on, apps targeting SDK 35 are edge to edge anyway). iOS always
-  /// draws under them; a Mac has none. The layout is the same either way (REdgeFrame, docs/123
-  /// “边到边”).
-  final bool askEdgeToEdge;
 }

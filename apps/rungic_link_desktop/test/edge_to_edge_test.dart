@@ -1,9 +1,10 @@
 // Edge to edge (docs/123 “边到边”): Android 15 and later draw every app under the status bar, the
-// navigation bar and a cut-out (main.dart asks older Android for the same), iOS always has. One
-// rule, REdgeFrame: a bar with its own ground paints it out to the screen's edges, what is read or
-// touched stays in the safe area, nothing is padded twice, the soft keyboard is kept clear. These
-// give the view non-zero padding, view padding and insets, as a phone does, and check where the
-// grounds and the controls land; a Mac (all zero) keeps its layout.
+// navigation bar and a cut-out, iOS always has, and RungicFrame.drawUnderSystemBars asks the same
+// of older Android with one call made on every platform. One rule, REdgeFrame, on every platform: a
+// bar with its own ground paints it out to the screen's edges, what is read or touched stays in the
+// safe area, nothing is padded twice, the soft keyboard is kept clear. These give the view non-zero
+// padding, view padding and insets, as a phone does, and check where the grounds and the controls
+// land; a Mac (all zero) keeps its layout.
 
 import 'dart:async';
 
@@ -242,9 +243,24 @@ void main() {
   });
 
   // covers: desktop.rungic-link-android-client/E7
-  test('only Android is asked to draw edge to edge; iOS always does, a Mac has no system bars', () {
-    expect(LinkCapabilities.android.askEdgeToEdge, isTrue);
-    expect(LinkCapabilities.ios.askEdgeToEdge, isFalse);
-    expect(LinkCapabilities.macos.askEdgeToEdge, isFalse);
+  testWidgets('every platform asks to draw under the system bars, at start and on each return', (tester) async {
+    final asks = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemChrome.setEnabledSystemUIMode') asks.add(call.arguments);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    void become(List<AppLifecycleState> states) => states.forEach(tester.binding.handleAppLifecycleStateChanged);
+    become([AppLifecycleState.detached]);
+    final listener = RungicFrame.drawUnderSystemBars();
+    addTearDown(listener.dispose);
+    expect(asks, ['SystemUiMode.edgeToEdge']);
+    // Android: the engine runs before any activity; the ask must reach the one that shows the app.
+    become([AppLifecycleState.resumed]);
+    expect(asks, ['SystemUiMode.edgeToEdge', 'SystemUiMode.edgeToEdge']);
+    become([AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+    expect(asks, hasLength(2));
+    become([AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+    expect(asks, hasLength(3));
   });
 }

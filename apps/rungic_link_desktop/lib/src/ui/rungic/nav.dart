@@ -241,10 +241,11 @@ class RPageBody extends StatelessWidget {
 
 /// Link: a whole screen, edge to edge, and the one place its rule lives (docs/123 “边到边”).
 /// Android 15 and later draw every app under the status bar, the navigation bar and a cut-out
-/// (main.dart asks the same of older Android); iOS always has. A bar with a ground of its own
-/// paints it out to the screen's edges, under the system's bars; what is read or touched stays in
-/// the safe area (MediaQuery.padding: the bars and cut-outs, less what a keyboard covers);
-/// everything lies above the soft keyboard. All of it is zero on a Mac.
+/// (RungicFrame.drawUnderSystemBars asks the same of older Android); iOS always has. A bar with a
+/// ground of its own paints it out to the screen's edges, under the system's bars; what is read or
+/// touched stays in the safe area (MediaQuery.padding: the bars and cut-outs, less what a keyboard
+/// covers); everything lies above the soft keyboard. The same on every platform; all of it is zero
+/// on a Mac.
 ///
 /// [body] on the page ground (background); [side], a rail or sidebar at the left, and [bottom], the
 /// sections' bar, on the side panel's ground with a hairline towards the body. Each takes the

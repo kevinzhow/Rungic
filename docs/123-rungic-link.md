@@ -490,14 +490,17 @@ Kevin：“edge to edge 兼容没做好”。Android 15 起，targetSdk 35 的�
 - 浅色外观加三键导航时，导航栏的三个键是白色的，画在近白的底色上几乎看不见（`dumpsys window` 只有 `LIGHT_STATUS_BARS`，没有 `LIGHT_NAVIGATION_BARS`）。
 - 选卡的 ChoiceSheet 贴着屏幕底边排，最后一项有一半在三键导航栏下面。
 - 软键盘、远程桌面页、配对页没有问题（键盘没有重复让位，远程桌面的标题、画面和键盘条都在安全区里）。
+- 模拟器 API 34（2026-12-23）：应用没有边到边。导航栏是不透明的黑条（手势导航和三键导航都是），横屏时挖孔那一边是一条黑边，分区按钮一列停在状态栏下沿。
 
 规则只写在一处，`REdgeFrame`（`lib/src/ui/rungic/nav.dart`）：有自己底色的栏（底部分区栏、中档的分区按钮一列、宽档的侧栏）把底色铺到屏幕边上，压在系统栏和挖孔下面；栏里的按钮和页面内容留在安全区里；每一块先去掉别的块已经让过的边，再 `SafeArea`，页面里不会让两次；软键盘弹起时整块在键盘上面。外壳的配对页、菜单栏小窗、主窗口和远程桌面页都放在它里面；ChoiceSheet 的底色到底边，选项在 `SafeArea(top: false)` 里。Mac 上这些边都是 0，排出来和原来一样。iPhone 走同一条规则（灵动岛下的状态栏、底部的横条）。
 
-系统栏的样式也只在一处：`RungicFrame` 的 `AnnotatedRegion<SystemUiOverlayStyle>`（`RungicFrame.systemBarsStyle`）——状态栏和导航栏透明，不加对比度遮罩（三键导航栏下面总是 REdgeFrame 画的记号底色，没有内容滚到它下面），图标浅色外观时深、深色外观时浅；iOS 只看 `statusBarBrightness`。Android 14 及更早（minSdk 29）不会自动边到边，`main.dart` 按 `LinkCapabilities.askEdgeToEdge` 调 `SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)`，各版本排法一样。
+系统栏的样式也只在一处：`RungicFrame` 的 `AnnotatedRegion<SystemUiOverlayStyle>`（`RungicFrame.systemBarsStyle`）——状态栏和导航栏透明，不加对比度遮罩（三键导航栏下面总是 REdgeFrame 画的记号底色，没有内容滚到它下面），图标浅色外观时深、深色外观时浅；iOS 只看 `statusBarBrightness`。
+
+各平台一条规则、一个请求：`main.dart` 调 `RungicFrame.drawUnderSystemBars()`，在每个平台上都发 `SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)`，并在应用每次回到前台（`AppLifecycleListener.onResume`）再发一次。iOS 和 Android 15 起本来就画到系统栏下面，这个请求对它们不改变什么；Mac 没有处理它的原生方法，`flutter/platform` 是 OptionalMethodChannel，调用直接返回。Android 10–14（minSdk 29）只有收到这个请求才边到边，而且请求要由正在显示的 Activity 接住：Link 的 Flutter 引擎在 `LinkApplication` 里随进程启动，`main` 跑的时候还没有 Activity，第一次请求没有人接（模拟器 API 34，2026-12-23：只在 `main` 里请求时，DecorView 的内容区是 0–2337，导航栏一带是黑的；改成回到前台再请求后是 0–2400，退出再打开也一样）。挖孔：Android 10–14 默认不让窗口进入横屏时短边上的挖孔，`styles.xml`（`values/`、`values-night/`）的 `LaunchTheme`、`NormalTheme` 加了 `android:windowLayoutInDisplayCutoutMode=shortEdges`，和 Android 15 起及 iOS 一样画进挖孔（这是原生层唯一的改动，没有动 MainActivity 和 AndroidManifest）。
 
 远程桌面页不做沉浸式（不隐藏系统栏）：页面有自己的标题（返回）和键盘条，画面在安全区里，屏幕边上的滑动先给系统的返回 / 主屏幕手势，画面里的触点不会被系统抢走；底色画到屏幕边上。
 
-测试：`test/edge_to_edge_test.dart` 给视图非零的 padding、viewPadding、viewInsets（竖屏三键导航、手势条、横屏挖孔加右侧导航栏、键盘、iPhone），查底色和按钮落在哪里、页面里看到的 padding 是 0、键盘不重复让位、ChoiceSheet 和远程桌面页、系统栏样式；Mac（全 0）的排法不变。改之前的代码跑这组测试有 5 条失败（分区栏、横屏分区列、ChoiceSheet、iPhone、系统栏样式）。
+测试：`test/edge_to_edge_test.dart` 给视图非零的 padding、viewPadding、viewInsets（竖屏三键导航、手势条、横屏挖孔加右侧导航栏、键盘、iPhone），查底色和按钮落在哪里、页面里看到的 padding 是 0、键盘不重复让位、ChoiceSheet 和远程桌面页、系统栏样式、启动时和回到前台时都请求边到边；Mac（全 0）的排法不变。改之前的代码跑这组测试（去掉最后一条，它调用的方法改前不存在）有 5 条失败（分区栏、横屏分区列、ChoiceSheet、iPhone、系统栏样式），4 条通过。
 
 还没解决（没改）：RemoteSurface 原样复制的 `RdpTexturePlugin.applyEdgeGestureExclusion` 在应用一显示（`MainActivity.onFlutterUiDisplayed`）就把左右两边中间 200dp 从系统手势里排除，所以在任何页面，从屏幕左边中段划都不会返回（模拟器 API 36 手势导航，2026-12-23）。它为横屏远程桌面的双指操作而设，改它要动 RemoteSurface 的副本和 MainActivity，留给下一步。
 

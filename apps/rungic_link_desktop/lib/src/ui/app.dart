@@ -113,6 +113,17 @@ class RungicFrame extends StatelessWidget {
       systemNavigationBarContrastEnforced: false,
     );
   }
+
+  /// Lets the window draw under the system's bars (docs/123 “边到边”), the same ask on every
+  /// platform: iOS and Android 15+ draw there anyway, Android 10–14 only once asked, and a Mac has
+  /// no bars (the platform channel drops the call there). Android takes the ask only from a shown
+  /// activity, which comes after main (the engine starts with the process, LinkApplication), so it
+  /// is asked again each time the app is resumed, for as long as the returned listener lives.
+  static AppLifecycleListener drawUnderSystemBars() {
+    void ask() => SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    ask();
+    return AppLifecycleListener(onResume: ask);
+  }
 }
 
 /// How the computer reached the phone, in plain words.
