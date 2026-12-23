@@ -75,9 +75,76 @@ K8 上，在 8G 内存上限、4 个 worker 的条件下，从零构建约 4 分
 ![图 3 第 1 步：--android-host 与 foot](images/126/step1-android-host-foot.jpg)
 ![图 4 第 1 步：--android-host 与 Plasma](images/126/step1-android-host-plasma.jpg)
 
-## 5. 待办与差距
+## 5. Rungic 自己的 Plasma Mobile 会话（X70，2026-12-23 07:29–07:42Z，软件渲染）
 
-- Rungic 这边：写一个不靠 systemd 的会话启动脚本（`desktop/session` 依赖 `systemctl --user`，Appine 不跑 systemd）；GPU 环境用 CPU 合成；PulseAudio 改接 Appine 的 ALSA（`module-alsa-sink`），不再走 Termux 隧道。
+镜像的做法在 `packages/appine/container/`：Ubuntu 26.04 加 Rungic 2026-10-08 的 overlay，每个包取最新版，并按版本钉死。不钉的话，apt 会装上 Ubuntu 更新的 kwin 6.6.7，而不是 kwin rungic12。
+
+**镜像**
+
+- 在树莓派上原生 arm64 构建：`docker images` 显示 1.83 GB（X70 客体里的 Docker 29 显示 3.86 GB），zstd 压缩后 644 MB。在 .rungic 的客体里 `docker load` 用了 29 秒。
+- 主要版本：kwin-wayland 4:6.6.6-0ubuntu0.1+rungic12、plasma-mobile 6.6.5+rungic9、rungic-plasma-session 0.841。
+- plasma-workspace 不在 Rungic 的 overlay 里，用的是 Ubuntu 的 4:6.6.7-0ubuntu0.1。
+- 应用是装了补丁 01–07 的构建（eee72f71）。
+
+**渲染**
+
+KWin 报告 `Compositing Type: QPainter`，plasmashell 带 `QT_QUICK_BACKEND=software`。llvmpipe 和 Venus 都没有用到：Rungic 的 Mesa 只编了 freedreno 和 zink。
+
+**systemd 当容器的 1 号进程**（`--privileged --cgroupns=private`）
+
+- Rungic 的单元不用改，会话就能起来：KWin `--android-host`、移动壳 `org.kde.plasma.mobileshell`、用户 systemd 状态 running（图 5）。
+- 失败的只有 journald 这一组：journald、journal-flush 和两个 journal socket。
+  - 原因（读代码得出；X70 这次只看到单元失败，错误码 92 是 03:08Z 那次看到的）：Appine 的 AF_UNIX 不支持 `SO_TIMESTAMP`，`core/kernel/src/net.rs` 的 `SockOpts::set` 对它返回 ENOPROTOOPT。systemd 259 的 journald 把这个当成致命错误（`journald-native.c:498-500`、`journald-syslog.c:520-522`）。
+  - 后果：日志进不了 journal，会话的输出要另外重定向才看得到。
+- 第一次启动会话失败了，原因在共享目录：
+  - bindfs 以 shell 的 uid 2000 运行（`system/shared-storage`），所以充当安卓共享存储的那个目录要让 uid 2000 可写。安卓上的 /sdcard 本来就是这样。
+  - 否则 `rungic-user-dirs` 的 mkdir 会失败，会话在 4 次重启后停下。
+  - Appine 里 FUSE 和 bindfs 都能用。
+
+**不用 systemd**
+
+`appine/rap-session-nosystemd` 以 root 在容器里运行，依次准备：
+
+- 系统总线
+- 运行目录 `/run/user/1000`
+- `/tmp/.X11-unix`
+- 共享目录
+- 会话总线
+- PulseAudio
+
+然后运行 Rungic 自己的 `desktop/session`。
+
+- 没有用户 systemd 时，startplasma 走 Plasma 的经典启动：plasma_session 按名字启动 `kwin_wayland_wrapper --xwayland`。PATH 前面放了一个同名包装，把它换成 Rungic 的 KWin（`desktop/kwin`）。
+- X70 上 Xwayland、ksmserver、kded6 和移动壳都起来了（图 6）。
+- 没有 `/tmp/.X11-unix` 时 Xwayland 起不来，ksmserver 也跟着起不来，plasmashell 就一直等不到启动。这一点是在树莓派上试出来的。
+
+**声音**
+
+- 补丁 07 在 X70 上能录音：客体里 `arecord -D hw:0,0` 录 5 秒，同时放一段 1 kHz 的音，录音里的 1 kHz 分量从不到 1 升到约 325。
+- 容器里的 PulseAudio 接 Appine 的 ALSA 卡，放音和录音都通：放 1 kHz 时同时录，1 kHz 分量约 330。
+- 带 `tsched=0` 时，Appine 拒绝软件参数（ENODEV），所以 `pulse.pa` 用默认参数。
+
+**帧时间与 CPU**
+
+测法：在主屏上做 4 次上下滑动，共 5.9 秒，读 SurfaceFlinger 对 Appine 那个 SurfaceView 层的 timestats。每种只测了一次。
+
+| 运行 | KWin 后端 | 缩放 | 帧数 | 动画中帧间隔，均值 / 中位 / p90 | Appine 进程 CPU | 客体 plasmashell / kwin |
+|---|---|---|---|---|---|---|
+| systemd | `--android-host` | 3.5 | 68 | 52 / 50 / 58 ms（约 19 fps） | 164% | 178% / 45% |
+| 不用 systemd | `--android-host` | 3.5 | 74 | 41 / 42 / 50 ms（约 25 fps） | 151% | 124% / 22% |
+| 不用 systemd | 嵌套 | 1 | 85 | 26 / 24 / 42 ms（约 39 fps） | 104% | 93% / 9% |
+
+- 嵌套那次 KWin 没有安卓输出策略，缩放是 1，界面小得多（图 7），所以它不能和前两次直接比。
+- 计时结束后又单独上滑一次，3 秒后截图，仍是主屏，应用抽屉没有停在打开状态。滑动时动的究竟是什么，没核。
+- `dumpsys SurfaceFlinger --latency` 对这个层在 Android 17 上不出数据，所以改用 timestats。
+
+![图 5 systemd 下的 Rungic 移动壳（--android-host）](images/126/step2-systemd-mobile-shell.jpg)
+![图 6 不用 systemd 的 Rungic 移动壳（--android-host）](images/126/step2-nosystemd-mobile-shell.jpg)
+![图 7 嵌套 KWin，缩放 1](images/126/step2-nested-mobile-shell-scale1.jpg)
+
+## 6. 待办与差距
+
+- Rungic 这边：§5 的容器做法里，不用 systemd 的启动脚本、CPU 合成的 GPU 环境、接 Appine ALSA 的 `pulse.pa` 都已经有了。还缺：journald（要么给 Appine 补 AF_UNIX 的 `SO_TIMESTAMP`，要么让会话的日志写文件）；共享目录接到真正的安卓存储；应用抽屉打开时的帧时间要重测。
 - Appine 这边，以后再做：dmabuf/PRIME 与客体 GL（L）；录音已有补丁 07，还没上真机；通用的宿主 socket 注册，让 `platform.sock` 和 `\0com.rungic.device.v1` 不改代码就能用（M）。
 - 需要 root 的功能（锁屏、投屏、通话音频、DeviceDaemon）在 Appine 版里关闭。
 - 许可证：凡是和 Appine 一起编进 APK 的 Rungic 代码，都要用与 AGPL 兼容的许可证（Kevin 定）。

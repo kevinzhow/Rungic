@@ -1,0 +1,5 @@
+# Appine (no KGSL device): software compositing in KWin (QPainter) and the Qt Quick software
+# renderer, the session's defaults (desktop/session). Replaces Rungic's KGSL settings.
+export KWIN_COMPOSE=Q
+export QT_QUICK_BACKEND=software
+unset MESA_LOADER_DRIVER_OVERRIDE FD_KGSL_ENABLE_DMABUF VK_DRIVER_FILES QSG_RHI_BACKEND GSK_RENDERER LIBGL_ALWAYS_SOFTWARE LD_LIBRARY_PATH
