@@ -916,7 +916,7 @@ index f3bd287..aabf942 100644
 +    }
 +}
 diff --git a/core/wayland/tests/compositor.rs b/core/wayland/tests/compositor.rs
-index fd77252..61352d3 100644
+index 60322e4..74dc626 100644
 --- a/core/wayland/tests/compositor.rs
 +++ b/core/wayland/tests/compositor.rs
 @@ -11,10 +11,12 @@ use appine_wayland::keymap::{KEY_BACKSPACE, KEY_ENTER, MOD_CTRL, MOD_SHIFT};
