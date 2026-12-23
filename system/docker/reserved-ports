@@ -1,0 +1,306 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Rootless Docker's reserved ports (docs/85): keep the ports Android refuses to bind out of the
+kernel's automatic port choice in every network namespace of the users' rootless Docker.
+
+Android's netd attaches a bind4 program at the root of the cgroup tree, exclusively (nothing below
+can replace it), that refuses bind() to a port in its blocked_ports_map with EPERM, for every process
+on the phone and in every network namespace. On Qualcomm phones the modem's port proxy (nicmd) puts
+the ports of the modem's own sockets there and lists them in net.ipv4.ip_local_reserved_ports, so
+that the kernel never picks them for bind() to port 0 or connect(), but only in Android's network
+namespace: the setting is per namespace and empty in a new one. In a container the kernel can hand
+out a blocked port, and a program that binds port 0, notes the port and binds it again (a common way
+to find a free port in tests) gets EPERM. The modem changes the list as it works.
+
+Every second this reads the map (by id: its pinned path is outside the container) and writes it into
+ip_local_reserved_ports of each network namespace of a rootless dockerd's user namespace: dockerd's
+own, its containers', BuildKit's RUN steps, also inside a docker-container builder. The write goes
+through the nesting proc rungic-docker needs anyway (/dev/.lxc/proc), from a child that has joined
+the namespace's user and network namespaces: a sysctl write applies to the writer's network
+namespace. Ports a namespace reserved itself stay reserved.
+"""
+import ctypes
+import errno
+import os
+import struct
+import sys
+import time
+
+BPF_MAP_LOOKUP_ELEM = 1
+BPF_MAP_GET_NEXT_ID = 12
+BPF_MAP_GET_FD_BY_ID = 14
+BPF_OBJ_GET_INFO_BY_FD = 15
+BPF_MAP_LOOKUP_BATCH = 24
+BPF_F_RDONLY = 1 << 3
+BPF_MAP_TYPE_ARRAY = 2
+# netd's blocked_ports_map, cut to BPF_OBJ_NAME_LEN - 1: one bit per port, 64 to a value, indexed by
+# the port in network byte order as the bind4 program reads it from struct bpf_sock_addr.
+MAP_NAME = b'blocked_ports_m'
+SYSCTL = '/dev/.lxc/proc/sys/net/ipv4/ip_local_reserved_ports'
+NR_BPF = {'aarch64': 280, 'x86_64': 321}.get(os.uname().machine)
+BUSY = 1.0      # seconds between passes while a rootless dockerd runs
+IDLE = 5.0      # while none does
+NO_MAP = 60.0   # while the phone has no such map
+
+_libc = ctypes.CDLL(None, use_errno=True)
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def bpf(cmd, attr):
+    """bpf(2) on attr, a zeroed ctypes buffer at least as long as the kernel reads."""
+    result = _libc.syscall(ctypes.c_long(NR_BPF), ctypes.c_long(cmd), attr, ctypes.c_long(len(attr)))
+    if result < 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    return result
+
+
+def port_of(index):
+    """The port a bit of the map stands for: its index is the port in network byte order."""
+    return ((index & 0xff) << 8) | (index >> 8)
+
+
+def ports_in(words):
+    """{port} for the bits set in {key: 64-bit value}."""
+    ports = set()
+    for key, value in words.items():
+        while value:
+            low = value & -value
+            ports.add(port_of(key * 64 + low.bit_length() - 1))
+            value ^= low
+    return ports
+
+
+def ranges(ports):
+    """The kernel's list format for a set of ports: '5060,7275,50012-50019'."""
+    items, run = [], None
+    for port in sorted(ports):
+        if run and port == run[1] + 1:
+            run[1] = port
+            continue
+        if run:
+            items.append(str(run[0]) if run[0] == run[1] else f'{run[0]}-{run[1]}')
+        run = [port, port]
+    if run:
+        items.append(str(run[0]) if run[0] == run[1] else f'{run[0]}-{run[1]}')
+    return ','.join(items)
+
+
+def parse(text):
+    """The set of ports in the kernel's list format."""
+    ports = set()
+    for item in text.strip().split(','):
+        if item:
+            low, _, high = item.partition('-')
+            ports.update(range(int(low), int(high or low) + 1))
+    return ports
+
+
+class BlockedPorts:
+    """netd's blocked_ports_map, read-only; None from read() when the phone has none."""
+
+    def __init__(self):
+        self.fd = None
+        self.entries = 0
+
+    def find(self):
+        start = 0
+        while True:
+            attr = ctypes.create_string_buffer(128)
+            struct.pack_into('<I', attr, 0, start)
+            try:
+                bpf(BPF_MAP_GET_NEXT_ID, attr)
+            except OSError as error:
+                if error.errno == errno.ENOENT:
+                    return False
+                raise
+            start = struct.unpack_from('<I', attr, 4)[0]
+            attr = ctypes.create_string_buffer(128)
+            struct.pack_into('<III', attr, 0, start, 0, BPF_F_RDONLY)
+            try:
+                fd = bpf(BPF_MAP_GET_FD_BY_ID, attr)
+            except OSError:
+                continue   # gone meanwhile
+            info = ctypes.create_string_buffer(128)
+            attr = ctypes.create_string_buffer(128)
+            struct.pack_into('<IIQ', attr, 0, fd, len(info), ctypes.addressof(info))
+            try:
+                bpf(BPF_OBJ_GET_INFO_BY_FD, attr)
+            except OSError:
+                os.close(fd)
+                continue
+            kind, _, key_size, value_size, entries = struct.unpack_from('<5I', info, 0)
+            name = info.raw[24:40].split(b'\0', 1)[0]
+            if (name, kind, key_size, value_size) == (MAP_NAME, BPF_MAP_TYPE_ARRAY, 4, 8):
+                self.fd, self.entries = fd, entries
+                return True
+            os.close(fd)
+
+    def read(self):
+        if self.fd is None and not self.find():
+            return None
+        try:
+            return frozenset(ports_in(self.words()))
+        except OSError:
+            os.close(self.fd)   # replaced (netd restarted): look it up again next time
+            self.fd = None
+            raise
+
+    def words(self):
+        keys = (ctypes.c_uint32 * self.entries)()
+        values = (ctypes.c_uint64 * self.entries)()
+        out = ctypes.c_uint32()
+        attr = ctypes.create_string_buffer(128)
+        struct.pack_into('<QQQQII', attr, 0, 0, ctypes.addressof(out), ctypes.addressof(keys),
+                         ctypes.addressof(values), self.entries, self.fd)
+        try:
+            bpf(BPF_MAP_LOOKUP_BATCH, attr)
+        except OSError as error:
+            if error.errno == errno.ENOENT:     # the end of the map before count: count says how many
+                pass
+            elif error.errno in (errno.EINVAL, 524):   # no batch lookup (524: the kernel's ENOTSUPP)
+                return self.words_one_by_one()
+            else:
+                raise
+        count = struct.unpack_from('<I', attr, 32)[0]
+        return {keys[i]: values[i] for i in range(count) if values[i]}
+
+    def words_one_by_one(self):
+        words = {}
+        key, value = ctypes.c_uint32(), ctypes.c_uint64()
+        attr = ctypes.create_string_buffer(128)
+        for index in range(self.entries):
+            key.value = index
+            struct.pack_into('<IIQQ', attr, 0, self.fd, 0, ctypes.addressof(key), ctypes.addressof(value))
+            bpf(BPF_MAP_LOOKUP_ELEM, attr)
+            if value.value:
+                words[index] = value.value
+        return words
+
+
+def docker_namespaces():
+    """{network namespace inode: a pid in it} for every process in the user namespace of a dockerd
+    that runs in a user namespace other than ours (rootless Docker), and whether there was one."""
+    own = os.stat('/proc/self/ns/user').st_ino
+    users = {}
+    for name in os.listdir('/proc'):
+        if name.isdigit():
+            try:
+                users[name] = os.stat(f'/proc/{name}/ns/user').st_ino
+            except OSError:
+                pass
+    docker = set()
+    for pid, user in users.items():
+        if user != own and user not in docker:
+            try:
+                with open(f'/proc/{pid}/comm', 'rb') as comm:
+                    if comm.read().strip() == b'dockerd':
+                        docker.add(user)
+            except OSError:
+                pass
+    found = {}
+    for pid, user in users.items():
+        if user in docker:
+            try:
+                found.setdefault(os.stat(f'/proc/{pid}/ns/net').st_ino, pid)
+            except OSError:
+                pass
+    return found, bool(docker)
+
+
+def write_ports(path, ports):
+    """Replace the list (the kernel takes a page per write; later writes add to it)."""
+    data = (ranges(ports) + '\n').encode()
+    fd = os.open(path, os.O_WRONLY)
+    try:
+        while data:
+            data = data[os.write(fd, data):]
+    finally:
+        os.close(fd)
+
+
+DONE, GONE, FAILED = 0, 2, 1
+
+
+def mirror(pid, before, ports):
+    """In a child that joins pid's user and network namespaces: the namespace's own reserved ports,
+    without the blocked ones written before, plus the blocked ones now. DONE, GONE (the process
+    went away) or FAILED."""
+    child = os.fork()
+    if child == 0:
+        code = FAILED
+        try:
+            user = os.open(f'/proc/{pid}/ns/user', os.O_RDONLY)
+            net = os.open(f'/proc/{pid}/ns/net', os.O_RDONLY)
+            os.setns(user, os.CLONE_NEWUSER)
+            os.setns(net, os.CLONE_NEWNET)
+            with open(SYSCTL) as current_file:
+                current = parse(current_file.read())
+            wanted = (current - before) | ports
+            if wanted != current:
+                write_ports(SYSCTL, wanted)
+            code = DONE
+        except OSError as error:
+            if error.errno in (errno.ENOENT, errno.ESRCH):
+                code = GONE
+            else:
+                log(f'network namespace of pid {pid}: {error}')
+        except BaseException as error:   # the child must never return into the parent's loop
+            log(f'network namespace of pid {pid}: {error!r}')
+        os._exit(code)
+    _, status = os.waitpid(child, 0)
+    return os.waitstatus_to_exitcode(status)
+
+
+def main():
+    if NR_BPF is None:
+        log(f'rungic-docker reserved ports: no bpf(2) number for {os.uname().machine}; nothing to do')
+        return 0
+    blocked = BlockedPorts()
+    ports = frozenset()
+    written = {}   # network namespace inode -> the blocked ports last written there
+    failed = {}    # network namespace inode -> the blocked ports a write failed with
+    problem = None
+    while True:
+        try:
+            now = blocked.read()
+            if now is not None and not os.path.exists(SYSCTL):
+                raise OSError(errno.ENOENT, f'no {SYSCTL} (the container config has no nesting mounts)')
+        except OSError as error:
+            if str(error) != problem:
+                log(f'rungic-docker reserved ports: {error}')
+                problem = str(error)
+            time.sleep(NO_MAP)
+            continue
+        problem = None
+        if now is None:
+            time.sleep(NO_MAP)
+            continue
+        if now != ports:
+            log(f'blocked ports: {len(now)}; added {ranges(now - ports) or "none"}; '
+                f'removed {ranges(ports - now) or "none"}')
+            ports = now
+        found, running = docker_namespaces()
+        for record in (written, failed):
+            for gone in record.keys() - found.keys():
+                del record[gone]
+        for namespace, pid in found.items():
+            before = written.get(namespace)
+            if before == ports or failed.get(namespace) == ports:
+                continue
+            if before is None and not ports:
+                written[namespace] = ports   # nothing to add, nothing of ours to take away
+                continue
+            result = mirror(pid, before or frozenset(), ports)
+            if result == DONE:
+                written[namespace] = ports
+            elif result == FAILED:
+                failed[namespace] = ports   # logged; tried again when the ports change
+        time.sleep(BUSY if running else IDLE)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

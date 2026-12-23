@@ -97,7 +97,7 @@ G100 实测（Kevin 同意丢掉 10-08 升级前的快照）：stop → commit �
 
 ## 通用 arm64 CI 机：特权容器与透明代理（2026-12-21，G100）
 
-G100 上的 GitHub Actions runner `g100-cn-arm64`（Myoland，标签 self-hosted/Linux/ARM64）要能接任何要 `[self-hosted, linux, ARM64]` 的作业。SwiftWire 的 Linux arm64 Agent（run 50771588428，09:37Z）在 `docker buildx create --driver docker-container` 处失败。查下来：特权容器起不来（第 1 节，已解决）；BuildKit 构建器与 RUN 步骤没有出网、DNS 被污染（第 2 节，已解决，另去掉了 G100 上注入的客户端代理）；docker-container 构建器里普通用户写不了镜像目录（第 4 节，已由自编内核解决，2026-12-22 刷入 G100）。
+G100 上的 GitHub Actions runner `g100-cn-arm64`（Myoland，标签 self-hosted/Linux/ARM64）要能接任何要 `[self-hosted, linux, ARM64]` 的作业。SwiftWire 的 Linux arm64 Agent（run 50771588428，09:37Z）在 `docker buildx create --driver docker-container` 处失败。查下来：特权容器起不来（第 1 节，已解决）；BuildKit 构建器与 RUN 步骤没有出网、DNS 被污染（第 2 节，已解决，另去掉了 G100 上注入的客户端代理）；docker-container 构建器里普通用户写不了镜像目录（第 4 节，已由自编内核解决，2026-12-22 刷入 G100）。2026-12-23 SwiftWire v0.2.125 的作业又碰到两处环境问题：测试里 bind() 得到 EPERM（第 6 节，已解决），容器里读不到 `net.core.rmem_max`/`wmem_max`（第 7 节，要改内核或测试，未解决）。
 
 ### 1. 特权容器：嵌套 sysfs 要可写（已解决）
 
@@ -173,3 +173,36 @@ G100 上另外做的：`~/.docker/config.json` 删掉 `proxies`（备份 `config
 - 失败的两个用例：`RouterDeviceExitUseCaseTests.swift:688`（`connect` 得到 ECONNRESET，路由器重置非公网目的地的连接）与 `SignalSuspectUseCaseTests.swift:135`（`abortTime` 时限）；pi-office 失败的是同文件的连接上限用例（:757）。测试一步 `--network=none`，不经过透明代理。用例 runner 失败后 `&&` 链停止，组件测试（SwiftWireTests）没有执行。
 - 资源（整机，5 秒一次）：可用内存最低 1122 MB（开始时约 5.5 GB），交换用量由 2.0 GB 升到 4.3 GB；单个 swift-frontend 最高 4.2 GB RSS；CPU 温度最高 79.1 °C；1 分钟负载最高 18.5。
 - runner 主机缺 `file`、`gh`、`jq`（作业的检查与发布步骤要用；`readelf`、`nm` 已有），已用 apt 装上。
+
+### 6. 作业里 bind() 得到 EPERM：安卓的端口封锁（2026-12-23，已解决：`rungic-docker-reserved-ports`）
+
+现象：SwiftWire v0.2.125 的 Linux arm64 Agent（run 51246290799）第 1 次 `RouterLANProxyUseCaseTests.swift:584` 报 `cannot listen on 127.0.0.9:41093: Operation not permitted`，第 2 次 `LinuxProxyDefaultExitTests.swift:100` 对 `127.0.0.9:42699` 报同样的错，第 3 次两处都通过；同一作业里别的 127.0.0.9 监听都正常。这两处测试先在 127.0.0.1 上绑端口 0 拿一个空闲端口、关掉，再按这个端口号绑定（`freePorts`），只设了 `SO_REUSEADDR`（可选 `IP_FREEBIND`），不需要额外的能力。
+
+根因（已核实）：
+- 安卓 root shell（安卓的网络命名空间）里绑 41093、42699 同样 EPERM，换成 127.0.0.1 也一样；40000、43017 等端口能绑。问题在端口，不在地址。
+- netd 在 cgroup v2 的根上挂了 `bind4/inet4_bind`（程序 id 23，`attach_flags=0`，独占：子 cgroup 不能再挂，也不能替换），它查 `blocked_ports_map`（`/sys/fs/bpf/netd_shared/map_netd_blocked_ports_map`，1024 个 64 位字，每个端口一位，按网络字节序的端口编号），命中就拒绝。cgroup 程序与网络命名空间无关：Plasma 容器、rootless Docker、BuildKit 的 RUN 步骤都在它下面。
+- 表里有 75 个端口：5060、7275，40002–44910 之间零散的约 40 个，以及 50012–50059 中成对的一段；41093、42699 都在其中。持有这张表的是 system_server（ConnectivityService，`AConnectivityNative_blockPortForBind`），写入者是高通基带的端口代理 `nicmd`（`/vendor/lib64/libnicm_modemproxy.so` 里有 `SocketStore::blockPortForBind`、`writeIpLocalReservedPorts`、`reserveWellKnownPorts`，固定保留 5060、7275）。基带与安卓共用地址，基带自己的套接字占用的端口，安卓这边就不许再绑。表会变：06:53 与 07:00（UTC）两次读取之间，43398 换成了 44139。
+- nicmd 也把同一份列表写进安卓网络命名空间的 `net.ipv4.ip_local_reserved_ports`，所以在安卓里，内核分配端口（绑端口 0、`connect`）时会跳过它们，“绑 0 再重绑”不会出问题。但这个设置每个网络命名空间各有一份，新命名空间里是空的：Plasma 容器自己的网络命名空间（容器现在有自己的网络，`eth0` 10.0.2.15）、RootlessKit 的命名空间、`unshare -n` 新建的都是空的。于是在容器里，内核可能把被封锁的端口分出去，再按端口号绑定时被 bind4 程序拒绝。
+- 复现（G100，tester 用 `unshare -rn` 新建的命名空间，先绑 127.0.0.1:0，再绑 127.0.0.9 的同一端口，共 3 万次）：68 次 EPERM（约 0.23%，与 75 个端口占临时端口范围 28232 个的比例相符），其中有 41093；把表写进这个命名空间的 `ip_local_reserved_ports` 之后，同样 3 万次为 0。
+
+为什么不在别处修：
+- runner 的 cgroup 绕不开 bind4 程序（独占挂载）。清 netd 的表也不行：那是基带在用的端口，等于放松整个系统。
+- 作业的测试步骤是 SwiftWire Dockerfile 里的 `RUN --network=none`，在共用的 docker-container 构建器 `swiftwire-ci-shared-arm64` 里执行（`scripts/ci-docker-builder.sh` 建立这个构建器并跨作业保留；第 5 节复现时用的是默认构建器）。新的网络命名空间由构建器镜像里 BuildKit 自带的 runc 建立：BuildKit 没有给 RUN 步骤加 sysctl 的配置，runc 在镜像里，运行侧插不进去；新命名空间也不继承安卓的设置。
+
+修复：`rungic-docker` 新增系统服务 `rungic-docker-reserved-ports`（`/usr/libexec/rungic-docker/reserved-ports`，Python）。它每秒读一次 netd 的表：表的固定路径在容器外，所以按 id 找名为 `blocked_ports_m` 的表，只读打开，需要 CAP_SYS_ADMIN，容器 root 有。然后找出每个 rootless dockerd 所在 user namespace 里所有进程的网络命名空间，包括 dockerd 自己的、各容器的、BuildKit RUN 步骤的（含 docker-container 构建器里的）。对还没同步的命名空间，fork 一个子进程进入它的 user 与 network namespace，经嵌套用的 `/dev/.lxc/proc/sys/net/ipv4/ip_local_reserved_ports` 写入（sysctl 写入的是写入者所在的网络命名空间）。命名空间自己保留的端口不动；表变了，就把上次写入的那部分换成新的。没有 rootless dockerd 时每 5 秒看一次，手机上没有这张表时每分钟一次。
+
+- 范围：只写 rootless Docker 的网络命名空间。不碰安卓的网络，不碰 Plasma 容器自己的网络命名空间（容器没有 net_admin，本来也写不了），也不碰 Docker 以外的 user namespace（浏览器沙箱等）。`ip_local_reserved_ports` 只影响内核自动分配端口，显式绑定不受影响。
+- 不用重启 Docker 或 runner：服务从外面写，已经在跑的容器也会跟上。
+- 剩下的窗口：新命名空间建好到服务写入之间，最多约 1 秒；基带在测试中途新占的端口，最多约 1 秒后跟上。
+- 开销（G100 实测）：读表 6.6 ms（批量读取），扫描进程 2.3 ms。
+- 内核里的另一种修法（未做）：让 `inet_is_local_reserved_port()` 同时查 `init_net` 的保留端口，所有命名空间就会实时跟随安卓的列表，没有上面的窗口，但要重编内核、刷机。
+
+### 7. 容器里读不到 net.core.rmem_max / wmem_max（2026-12-23，未解决：要改内核或测试）
+
+现象：同一 run 第 2 次的 `RelaySocketBufferBudgetTests.swift:56-57`（`theKernelLimitsAreReadWhereTheKernelHasThem`）：`(kernelMaximum("rmem_max") ?? 0) > 0` 失败，wmem_max 相同；x86_64 runner（kevinzhow-MINI-S）上通过。`kernelMaximum` 读的是 `/proc/sys/net/core/<名字>`，读不到就返回 nil，所以这里是文件不存在，不是值为 0。
+
+根因（已核实）：G100 的内核（ACK android15-6.6，`86c6642d`）在 `net/core/sysctl_net_core.c` 里把 `wmem_max`、`rmem_max`、`wmem_default`、`rmem_default` 放在 `net_core_table` 里，这张表只注册给 `init_net`。`/proc/sys/net` 按读取者所在的网络命名空间显示，所以只有安卓的网络命名空间看得到这几项：安卓 root shell 里有（16777216 与 8388608）；Plasma 容器（自己的网络命名空间）、`unshare -n`、tester 的 `unshare -rn`、RootlessKit 的命名空间里，`/proc/sys/net/core` 下只有 `rps_default_mask somaxconn txrehash xfrm_*`。上游 `19249c0724f2`（“net: make net.core.{r,w}mem_{default,max} namespaced”，Matteo Croce，2024-05，v6.11）之后，它们才在每个命名空间里只读可见。K17（内核 7.0）的新命名空间里能看到；x86_64 runner 能通过，推测也是这个原因（该机的内核版本没有核对）。
+
+运行侧没有办法：在非 init 的命名空间里，这几个文件根本不存在，绑定挂载也无处可挂。唯一的变通是用假文件盖住整个 `/proc/sys/net/core`，连 somaxconn 等真实的值也一起盖住，不做。可选的做法：
+- 内核：把 `19249c0724f2` 回移到 6.6。上游补丁因后来的 net_hotdata 改动不能直接打上；手工回移只改这一个文件里的表和 `sysctl_core_net_init`，不改导出符号与结构。之后重编、试启动、刷 `boot_a`，需要重启手机。回移稿在 K17 的 `/var/tmp/Alice/g100-net/ksrc/`，未编译。
+- 测试：在这样的内核上读不到时不算失败；或者 `kernelMaximum` 读不到 sysctl 时，用 `SO_RCVBUF`/`SO_SNDBUF` 设一个很大的值再读回（内核会截到 `rmem_max`/`wmem_max` 的两倍）。这一项归 SwiftWire。

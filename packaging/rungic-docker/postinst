@@ -5,4 +5,7 @@ if [ "$1" = configure ]; then
         if [ -x "/usr/sbin/$tool-legacy" ]; then update-alternatives --set "$tool" "/usr/sbin/$tool-legacy" >/dev/null || true; fi
     done
     if [ -d /run/systemd/system ]; then systemctl restart rungic-docker-prepare.service || true; fi
+    # Started now, and restarted on upgrades so that the new program runs (docs/85); deb-systemd-invoke
+    # leaves it alone when an administrator disabled it.
+    if [ -d /run/systemd/system ]; then deb-systemd-invoke restart rungic-docker-reserved-ports.service >/dev/null || true; fi
 fi

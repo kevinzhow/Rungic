@@ -1,0 +1,14 @@
+# Android refuses bind() to the ports its port block list holds (netd, for every namespace); the
+# kernel's automatic port choice in rootless Docker's network namespaces must not hand them out
+# (docs/85). Reads the list and writes it into each of those namespaces' ip_local_reserved_ports.
+[Unit]
+Description=Rungic: keep Android's blocked ports reserved in rootless Docker's network namespaces
+After=rungic-docker-prepare.service
+
+[Service]
+ExecStart=/usr/libexec/rungic-docker/reserved-ports
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

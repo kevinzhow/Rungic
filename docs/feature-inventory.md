@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 170 条功能、785 条体验，其中 736 条有检查。
+共 170 条功能、786 条体验，其中 737 条有检查。
 
 ## Agent 能力
 
@@ -1099,8 +1099,11 @@ Linux 应用用手机的相机拍照录像，用手机的扬声器和麦克风�
 - **E7** 容器里的普通用户也能写镜像原有的目录（apt 以 _apt 身份写 /tmp），Dockerfile 里的 apt-get update 和 docker build 能完成；存储用内核 overlayfs，不用 fuse-overlayfs。（人工；只能在手机上看：问题出在手机的安卓 6.6 内核（overlayfs 不读 override_creds 默认值），只有手机能复现）
 - **E8** docker run --privileged 和 buildx 的 docker-container 构建器能启动：开机时在用户的 Docker 启动前把嵌套用的 sysfs 改成可写，sysfs 文件的权限不变。（人工；只能在手机上看：嵌套 sysfs 只读来自手机上 LXC 的启动，测试容器里复现不了）
 - **E9** 开启透明代理（RUNGIC_DOCKER_TRANSPARENT_PROXY=1）后，容器、BuildKit 构建器和它执行的 RUN 步骤不用任何代理设置就能拉镜像、apt、git、curl；域名经代理用 DoH 解析，不受本地 DNS 污染；到私有网段的连接直连。（人工；只能在手机上看：要手机上的代理和被污染的网络才能验证）
+- **E10** 容器、BuildKit 的 RUN 步骤（含 docker-container 构建器里的）中，内核自动分配的端口不落在安卓拒绝绑定的端口上：先绑端口 0、记下端口再按端口号绑定，不会得到 EPERM；安卓的封锁表变化后一秒内跟上。（单元测试、人工；只能在手机上看：封锁表来自安卓 netd 的 bind4 程序和高通基带的端口代理，只有手机上有）
 
 注意：
+- 安卓 netd 在 cgroup 根上独占挂了 bind4 程序，对它的 blocked_ports_map 里的端口一律回 EPERM，所有命名空间都算；高通基带的端口代理（nicmd）把基带在用的端口写进这张表，并只在安卓的网络命名空间里写 ip_local_reserved_ports。新的网络命名空间里这一项是空的，内核会把被封锁的端口当空闲端口分出去（绑端口 0），再按端口号绑定就 EPERM。rungic-docker-reserved-ports 把表同步进 rootless Docker 的各个网络命名空间；子 cgroup 无法替换或绕过这个 bind4 程序。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
+- 安卓 6.6 内核里 net.core.rmem_max、wmem_max（与 rmem_default、wmem_default）只在安卓的网络命名空间里有，容器（含 BuildKit 的 RUN 步骤）里 /proc/sys/net/core 下没有这几个文件。上游 6.11 的 19249c0724f2 才让它们在每个命名空间里只读可见；运行侧没有办法补。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 嵌套用的 /dev/.lxc/sys 在 G100 上是只读的，user namespace 里挂不了可写的新 sysfs，特权容器（含 docker-container 构建器）起不来。只读有两层：挂载标志和与 /sys 共用的超级块（手机重启后是只读）；prepare 在用户的 Docker 启动前两层都改成可写，/sys 自己仍只读。RootlessKit 启动时复制挂载，之后再改要重启 Docker。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - buildx 的 docker-container 构建器里 BuildKit 自己挂 overlayfs，不带 override_creds；原厂内核上 Dockerfile 里的 apt-get update 失败。buildkitd 没有挂载参数可配，buildx 每次建构建器都重新拉 moby/buildkit 镜像，运行侧改不了，所以修在内核（gki 补丁 0002，G100 已刷）。换回原厂内核会重现。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)
 - 透明代理里，本命名空间自己发出的 UDP DNS 不能 REDIRECT 到 127.0.0.1：dnscrypt-proxy 的回包源地址对不上连接跟踪，客户端收不到。用 DNAT 到 tap0 的地址。 [docs/85-lxc-rootless-docker.md](../docs/85-lxc-rootless-docker.md)

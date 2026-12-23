@@ -3,7 +3,7 @@
   "architecture": "all",
   "build": "host",
   "paths": ["system/docker"],
-  "depends": "docker.io, docker-buildx, docker-compose-v2, rootlesskit, slirp4netns, uidmap, iptables, iproute2, util-linux, procps, redsocks, dnscrypt-proxy, rungic-plasma-config",
-  "units": {"system": ["rungic-docker-prepare.service"]},
-  "description": "Plasma Mobile on Android: rootless Docker\nDocker runs per user in rootless mode inside the container, which shares Android's network\nwithout net_admin; Settings -> Services turns it on; an optional transparent proxy (redsocks, dnscrypt-proxy) sends\ncontainers and BuildKit builders through the phone's proxy. Needs the container config's TUN device\nand nesting mounts (plasma.config). See docs/85-lxc-rootless-docker.md."
+  "depends": "docker.io, docker-buildx, docker-compose-v2, rootlesskit, slirp4netns, uidmap, iptables, iproute2, util-linux, procps, python3, redsocks, dnscrypt-proxy, rungic-plasma-config",
+  "units": {"system": ["rungic-docker-prepare.service", "rungic-docker-reserved-ports.service"]},
+  "description": "Plasma Mobile on Android: rootless Docker\nDocker runs per user in rootless mode inside the container, which shares Android's network\nwithout net_admin; Settings -> Services turns it on; an optional transparent proxy (redsocks, dnscrypt-proxy) sends\ncontainers and BuildKit builders through the phone's proxy; a service keeps the ports Android refuses to\nbind out of the kernel's automatic port choice in rootless Docker's network namespaces. Needs the container config's TUN device\nand nesting mounts (plasma.config). See docs/85-lxc-rootless-docker.md."
 }
