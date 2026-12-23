@@ -684,7 +684,7 @@ Kevin（12-22）：手机上要有配对页面，不能再靠人在终端里跑 
 - Rungic Link 没开时，打开这一页先 `systemctl --user enable --now rungic-link.service`（打开并设为开机启动：配好的电脑以后要连得上），最多等 15 秒控制 socket 出现；页面说一句“原来是关着的，现在已经打开”。起不来时说原因（systemctl 的输出）和“重试”。只看台数（设置页那一行、`LinkPeers`）不会启动服务，服务没开时从 `peers.json` 读。
 - 等待时：怎么从电脑上发起（“在电脑上打开 Rungic Link，在「连接手机」里选「名字」”）、这台手机的名字（与电脑端 `phoneName()` 同一规则：容器的十六进制主机名显示为“我的手机”）、手机地址（安卓当前网络的 IPv4，来自平台桥 `status`；只在网关不止听回环时给，即独立网络；共享网络时局域网连不上，不给）、已连接的电脑。
 - 电脑发起后：电脑名、6 位数字、可勾选的能力（短信、电话、远程桌面默认勾；Android 画面不勾，124 D4），“一致”/“不一致”。手机先点“一致”时显示“等电脑确认”。结束时分别说明：配上了（能用什么）、数字不一致、2 分钟没人确认、电脑那边取消或断开。同一台电脑重新发起时旧的数字撤下、等新的那组。
-- 已连接的电脑：在线（有控制连接且不是后台的 iPhone）或上次连接的时间、允许什么；点进去（`LinkComputerPage.qml`）开关单项能力（网关的 `grant`，关掉一项立刻断开这台电脑的连接）或“移除这台电脑”（`forget`）。网关拒绝时开关回到实际状态并显示原因。
+- 已连接的电脑：在线（有控制连接且不是后台的 iPhone）或上次连接的时间、允许什么；点进去（`LinkComputerPage.qml`）开关单项能力（网关的 `grant`，关掉一项立刻断开这台电脑的连接）或“移除这台电脑”（先在页内问“移除这台电脑？”并说明后果，按“移除”才发 `forget`，“取消”回到原页；Kevin 2026-12-23）。网关拒绝时开关回到实际状态并显示原因。
 - 终端里已有 `rungic-link pair` 在等时，页面不抢（网关回 `busy`），说“另一个配对正在进行”；反过来页面开着时命令行也得到 `busy`。
 
 ### 链路（复用，不另起协议）
@@ -701,7 +701,7 @@ QML → `AgentClient.request("Link…")`（应用已有的 D-Bus 客户端）→
 
 ### 离线测试
 
-- `tools/tests/test_link_pair_page.py`（应用真实 QML，替身只有 AgentClient）：设置页那一行和台数、等待页内容、请求页的数字与默认勾选、“一致”只发勾着的能力、配上后的说明、“不一致”/超时/电脑离开/被顶替/`gone`、别人占着配对与网关停了、离开页面和点进电脑页时收起配对、电脑页开关能力（被拒时回到实际状态）与移除。`python3 tools/tests/test_link_pair_page.py shots`（设 `RL_SHOTS`、`RL_FONTS`）按 360×800×3 渲染 10 个状态的浅色、深色。
+- `tools/tests/test_link_pair_page.py`（应用真实 QML，替身只有 AgentClient）：设置页那一行和台数、等待页内容、请求页的数字与默认勾选、“一致”只发勾着的能力、配上后的说明、“不一致”/超时/电脑离开/被顶替/`gone`、别人占着配对与网关停了、离开页面和点进电脑页时收起配对、电脑页开关能力（被拒时回到实际状态）与移除（先确认，取消不发）。`python3 tools/tests/test_link_pair_page.py shots`（设 `RL_SHOTS`、`RL_FONTS`）按 360×800×3 渲染 11 个状态的浅色、深色。
 - `tools/tests/test_rungic_link.py`：页面经真实网关（TLS、控制 socket）打开服务（替身 systemctl 启动网关）并配对、能力取舍、`online`、离开后 `pairing:false`；`failed` 的三种 `reason`；命令行占着时页面得到 `busy`、网关停了页面收到 `closed`；服务起不来时说原因且不会一直等；列表、`grant`、`forget`；名字规则与 Dart 的一致；只在独立网络时给 IPv4 地址。
 - `tools/tests/test_voice_agent_service.py`：`Link*` 的分派、没装/旧包、失败以 `{"error": …}` 回到页面。
 - `apps/rungic_link_desktop/test/pair_page_test.dart`：`not_pairing` 的说法不含“连接电脑”，配对页提示。

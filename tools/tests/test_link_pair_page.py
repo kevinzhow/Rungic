@@ -243,7 +243,18 @@ class LinkPairPageTest(unittest.TestCase):
         app.reply('LinkGrant', {'error': {'code': 'not_found', 'message': 'no paired computer with that id'}})
         self.assertIn('no paired computer with that id', app.texts())
         self.assertTrue(app.toggles()['Calls'].property('checked'), 'a refused change shows what is allowed')
+        # 移除 asks first; 取消 goes back to the page and nothing is forgotten.
         q.click(app.button('Remove this computer'))
+        self.assertEqual(app.requests('LinkForget'), [], 'removing asks first')
+        self.assertIn('Remove this computer?', app.texts())
+        self.assertTrue([t for t in app.texts() if t.startswith('OPPO Find X8 can no longer reach this phone')])
+        self.assertEqual(app.toggles(), {}, 'the question alone, without the switches')
+        q.click(app.button('Cancel'))
+        self.assertEqual(app.requests('LinkForget'), [])
+        self.assertNotIn('Remove this computer?', app.texts())
+        self.assertIn('Remote desktop', app.toggles())
+        q.click(app.button('Remove this computer'))
+        q.click(app.button('Remove'))
         self.assertEqual(app.requests('LinkForget'), [['LinkForget', ['cd' * 32]]])
         app.reply('LinkForget', {'forgot': {'id': 'cd' * 32, 'name': 'OPPO Find X8'}})
         q.spin(0.8)
@@ -251,7 +262,7 @@ class LinkPairPageTest(unittest.TestCase):
 
 
 # ---- pictures --------------------------------------------------------------------------------------
-SHOTS = ['settings', 'waiting', 'request', 'confirmed', 'paired', 'mismatch', 'timeout', 'left', 'busy', 'computer']
+SHOTS = ['settings', 'waiting', 'request', 'confirmed', 'paired', 'mismatch', 'timeout', 'left', 'busy', 'computer', 'remove']
 
 
 def shot(out, screen, look, fonts):
@@ -306,7 +317,7 @@ def shot(out, screen, look, fonts):
         app.reply('LinkOpen', {'error': {'code': 'busy', 'message': 'another pairing prompt is open'}})
     else:
         app.reply('LinkOpen', OPENED)
-        if screen != 'waiting' and screen != 'computer':
+        if screen not in ('waiting', 'computer', 'remove'):
             app.event(ASK)
         if screen == 'confirmed':
             q.click(app.button('一致'))
@@ -319,8 +330,11 @@ def shot(out, screen, look, fonts):
             q.click(app.button('不一致'))
         elif screen in ('timeout', 'left'):
             app.event(ended('failed', reason=screen))
-        elif screen == 'computer':
+        elif screen in ('computer', 'remove'):
             q.click(app.button('Kevin 的 Mac mini'))
+            if screen == 'remove':
+                q.spin(0.8)
+                q.click(app.button('移除这台电脑'))
     q.spin(1.0)
     image = app.root.grabWindow()
     image.save(str(out))
