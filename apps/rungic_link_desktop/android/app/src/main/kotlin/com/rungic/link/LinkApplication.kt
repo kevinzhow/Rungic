@@ -33,6 +33,10 @@ class LinkApplication : Application() {
         private set
     lateinit var permissions: Permissions
         private set
+    lateinit var telecom: TelecomCalls
+        private set
+    lateinit var background: BackgroundCare
+        private set
     var rdp: RdpTexturePlugin? = null
         private set
 
@@ -56,6 +60,8 @@ class LinkApplication : Application() {
         }
         notifications = LinkNotifications(this)
         permissions = Permissions(this)
+        telecom = TelecomCalls(this)
+        background = BackgroundCare(this)
         val engine = FlutterEngine(this)
         val messenger = engine.dartExecutor.binaryMessenger
         native = LinkNative(this, messenger)

@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 173 条功能、801 条体验，其中 750 条有检查。
+共 173 条功能、803 条体验，其中 752 条有检查。
 
 ## Agent 能力
 
@@ -2615,6 +2615,8 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - **E4** 远程桌面在 Android 上沿用 RemoteSurface 的做法：librdpbridge.so 用 RemoteSurface 固定提交的 native/build-android.sh 按 ABI 编，tool/build-android.sh 放进 APK 并检查不为空；画面是 Flutter 下面的 SurfaceView，远程桌面页清出画面的洞并自己画底色，窗口底色在页面打开期间不画。页面避开状态栏和导航栏，软键盘弹起时让出位置。（单元测试；只能在手机上看：2026-12-22 模拟器对真实 G100（RemoteSurface Host）有画面（GFX H.264，MediaCodec 解码）；Weston 14 的 RDP 后端不发 GFX，看不到画面。）
 - **E5** 配对进行中（从连接到结束）应用算“已配对”，前台服务和常驻通知（“正在配对…”）一直开着，配对结束（成功、失败、取消、离开配对页）就收起。Android 15 起，没有前台服务的后台应用会被断网并销毁 socket；不这样做，看完数字切去别的应用时配对连接在几秒内就断了。（单元测试；只能在手机上看：模拟器（Android 16）对演示网关看过：没有这条时按 Home 后 7 秒网关记配对结束，netpolicy 显示 blocked=APP_BACKGROUND。）
 - **E6** 手机的 Linux 桌面在触屏设备上手指就是光标（点哪里就点哪里），画面下面一条“键盘”按钮打开系统键盘；输入法提交的文字按 RDP Unicode 发，换行发回车键，退格、回车、方向键等按键发扫描码（输入法发来的按键没有扫描码，按键的含义换成 USB 键）。（单元测试）
+- **E7** Link 的通话登记给系统电话（Jetpack core-telecom，自管理通话），和 iPhone 上报给 CallKit 是同一份清单（`calls`）：响铃的来电、在这台设备上拨出或接管声音的通话进 Telecom，来电仍是 CallStyle 通知加全屏；系统、通知、耳机键上的接听和挂断经 notificationAction 到手机；声音的路由（听筒、扬声器、蓝牙、有线耳机）交给 Telecom。通话期间来了 SIM 卡电话并接起时，Link 通话被系统保持，声音回到 Rungic 手机上（通话不挂断），在电话页点“在这台设备上”再拿回来；SIM 通话中来了 Link 电话，接起后 SIM 通话被保持。在手机上接起或挂掉的通话从 Telecom 消失。通话状态仍只在 Dart（CallCenter）里，Kotlin 只照清单登记。（单元测试、人工；只能在手机上看：真实蓝牙耳机、听筒和扬声器之间切换（模拟器只有扬声器一条路由）、锁屏全屏来电界面、真实网关要在真手机上看。）
+- **E8** 配对后链接常驻：Link 的前台服务被系统杀掉后由系统重新拉起（START_STICKY），开机和应用更新后（BOOT_COMPLETED、MY_PACKAGE_REPLACED）在已配对时自己启动，进程起来后 Dart 照常连手机。第一次连上手机时用一句白话问一次能否不受电池优化限制（系统对话框，“以后再说”后不再弹），设置里“后台运行”随时可开；ColorOS / OPPO、MIUI / HyperOS、EMUI / 鸿蒙的手机多一行自启动在哪里开的说明。只用系统接口，不做保活技巧。（单元测试、人工；只能在手机上看：各厂商自启动设置的实际位置和效果、真机上长时间 Doze 后的来电延迟，要在那些手机上看。）
 
 注意：
 - Android 16 会把一个应用未分组的通知自动归成一组并把组员标成静音：普通通知形式的来电在通知栏里已有短信时不响铃。来电用 CallStyle（需要全屏 Intent）后不被这样分组。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
@@ -2622,6 +2624,9 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - remote_surface_kit 在 Android 上用 BlendMode.clear 清洞，只清它所在的图层；页面下面任何不透明的底色（包括应用根部的底色）都会把洞填成白色。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - Android 15 起，没有前台服务的后台应用被断网（netpolicy blocked=APP_BACKGROUND），已有的 socket 被系统销毁；只在已配对后才开前台服务的应用，配对途中切到后台就断。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - 输入法发来的按键（退格、回车）和 adb input keyevent 没有扫描码，Flutter 在 Android 上把它们的 physicalKey 放在 Android 平面（0x11 << 32 | keyCode），不是 USB HID 键；按 physicalKey 查扫描码会查不到，要按 logicalKey 换回 USB 键。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- Android 15 起 BOOT_COMPLETED 接收器不能启动 phoneCall、microphone 等类型的前台服务（connectedDevice 可以）；常驻服务只在有通话时才带 phoneCall、microphone（开机时没有通话，只以 connectedDevice 进前台），某个类型被拒绝时退到更少的类型。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- core-telecom 的 addCall 在整通电话期间挂起，且同一时刻只能有一通在建立；回调要在 5 秒内返回，抛异常就是拒绝。Telecom 管着通话时不要再用 AudioManager 的 MODE_IN_COMMUNICATION 和 setCommunicationDevice，换路由用 requestEndpointChange。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- 自管理通话被 SIM 来电接起时 Telecom 只调 onSetInactive（保持）；网关没有保持，Link 把声音交回手机并让这通电话退出 Telecom，否则系统里留着一通永远保持、没有声音的电话。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 
 文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)
 

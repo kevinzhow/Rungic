@@ -51,7 +51,8 @@ void main() {
     expect([ios.menuBar, ios.fileDrop, ios.keyCapture, ios.revealFiles], everyElement(isFalse));
     expect([ios.touchFirst, ios.systemCallUi], everyElement(isTrue));
     expect(ios.here, '这台设备');
-    expect([LinkCapabilities.macos.systemCallUi, LinkCapabilities.android.systemCallUi], everyElement(isFalse));
+    // Android shows calls through its own call system too (Telecom, test/android_calls_test.dart).
+    expect([LinkCapabilities.macos.systemCallUi, LinkCapabilities.android.systemCallUi], [false, true]);
     expect([ios.pushes, LinkCapabilities.macos.pushes, LinkCapabilities.android.pushes], [true, false, false]);
   });
 

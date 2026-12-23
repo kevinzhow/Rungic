@@ -84,7 +84,9 @@ class MainActivity : FlutterActivity() {
             LinkNotifications.ANSWER -> {
                 app.answered = press.id
                 app.notifications.cancel(press.id)
-                app.native.notificationAction(press.id, press.action, null, press.info)
+                // Telecom answers first (holding a SIM call in progress), then Dart on the phone.
+                val forward = { app.native.notificationAction(press.id, press.action, null, press.info) }
+                press.info["call"]?.let { app.telecom.pressAnswer(it, forward) } ?: forward()
             }
             LinkNotifications.OPEN -> app.native.notificationAction(press.id, press.action, null, press.info)
         }

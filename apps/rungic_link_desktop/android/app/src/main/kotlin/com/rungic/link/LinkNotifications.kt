@@ -127,6 +127,9 @@ class LinkNotifications(private val context: Context) {
         notify(id, known.kind, known.title, known.body, known.info, replied = text)
     }
 
+    /** 挂断 for [id]'s call, also on the call in progress (LinkService's notification). */
+    fun hangUpIntent(id: String, info: Map<String, String>): PendingIntent = broadcast(id, "call", HANGUP, info, mutable = false)
+
     fun canUseFullScreen(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || manager.canUseFullScreenIntent()
 
@@ -198,8 +201,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 app.notifications.replied(press.id, text.orEmpty())
             }
             LinkNotifications.HANGUP -> {
-                // The ringing stops at once; Dart withdraws the notification again when the call ends.
+                // The ringing stops at once, and the call leaves Telecom; Dart hangs up on the phone.
                 app.notifications.cancel(press.id)
+                press.info["call"]?.let(app.telecom::pressHangUp)
                 app.native.notificationAction(press.id, press.action, null, press.info)
             }
         }

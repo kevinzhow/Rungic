@@ -1,6 +1,7 @@
 import 'package:charcoal_ui/charcoal_ui.dart';
 import 'package:flutter/material.dart';
 
+import '../app/background_care.dart';
 import '../app/call_center.dart';
 import '../app/sms_center.dart';
 import '../platform/capabilities.dart';
@@ -22,6 +23,7 @@ class Services {
     required this.sms,
     required this.calls,
     this.capabilities = LinkCapabilities.macos,
+    this.background,
   });
 
   final LinkIdentity identity;
@@ -33,6 +35,9 @@ class Services {
 
   /// What the native half offers (menu bar, file drop, …); never the layout.
   final LinkCapabilities capabilities;
+
+  /// Staying connected in the background (LinkCapabilities.backgroundCare); null elsewhere.
+  final BackgroundCare? background;
 }
 
 /// Rungic Link in Rungic's design system (desktop/design/qml/Theme.qml, docs/87): the system's

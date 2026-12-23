@@ -17,6 +17,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <!-- The phone's calls in Android's call system (TelecomCalls, Jetpack core-telecom: self-managed
+         calls), and LinkService's phoneCall type while one is in progress here. -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL"/>
+    <!-- LinkService back after a reboot while a phone is paired (LinkBoot). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <!-- The system's one-tap dialog that exempts Link from battery optimisation, asked once in
+         plain words (BackgroundCare). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <!-- The incoming-call notification's full-screen call screen (granted at install before
          Android 14; on 14+ the user decides, and without it the call is a heads-up). -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
@@ -56,12 +65,23 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- The presence notification and the process's life while a phone is paired; microphone
-             is added only while a call's audio runs (LinkService). -->
+        <!-- The presence notification and the process's life while a phone is paired; phoneCall is
+             added only while a call is in progress here, microphone only while a call's audio runs
+             (LinkService). -->
         <service
             android:name=".LinkService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|microphone"/>
+            android:foregroundServiceType="connectedDevice|phoneCall|microphone"/>
+        <!-- After a reboot or an update: LinkService again while a phone is paired. Both are
+             protected broadcasts only the system sends. -->
+        <receiver
+            android:name=".LinkBoot"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
         <!-- 回复 and 挂断 pressed on a notification. -->
         <receiver
             android:name=".NotificationActionReceiver"

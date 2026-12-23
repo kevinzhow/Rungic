@@ -40,7 +40,7 @@ import java.util.concurrent.TimeUnit
  * phone's CallDaemon gives up on a call whose uplink stops. Chunks reach [start]'s sink on the
  * main thread.
  */
-class CallAudio(context: Context) {
+class CallAudio(context: Context, private val telecomRoutes: () -> Boolean = { false }) {
     private val main = Handler(Looper.getMainLooper())
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private var record: AudioRecord? = null
@@ -84,8 +84,12 @@ class CallAudio(context: Context) {
         val gen = ++generation
         this.sink = sink
         wanted = voiceProcessing
-        savedMode = audioManager.mode
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        // While Telecom has the call (TelecomCalls) it sets the audio mode itself, and putting back
+        // an old mode at the end could break a SIM call that took over.
+        if (!telecomRoutes()) {
+            savedMode = audioManager.mode
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        }
         track = openTrack()?.also { it.play() }
         val opened = microphone && openRecord(gen)
         if (!opened) startSilence(gen)

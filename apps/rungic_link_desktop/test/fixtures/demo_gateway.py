@@ -13,6 +13,7 @@ line per connection:
 
     sms <from> <text…>    a text arrives (sms.received within a second)
     ring <number>         an incoming call rings (call.state)
+    answer                the ringing call is answered on the phone itself (its sound stays there)
     end                   every call ends
     status                the calls and the call audio's byte counts
 
@@ -131,6 +132,12 @@ class Phone:
         with lock:
             self.calls = [{'id': f'in-{now_ms()}', 'state': 2, 'number': number, 'emergency': False}]
 
+    def answer_here(self):
+        with lock:
+            for call in self.calls:
+                if call['state'] == 2:
+                    call['state'] = 4
+
     def end(self):
         with lock:
             self.calls = []
@@ -240,6 +247,8 @@ def control(phone, port):
                 phone.receive(address, text)
             elif word == 'ring':
                 phone.ring(rest or '021 6888 1234')
+            elif word == 'answer':
+                phone.answer_here()
             elif word == 'end':
                 phone.end()
             answer = json.dumps({'calls': phone.calls, 'audio': phone.audio}, ensure_ascii=False)

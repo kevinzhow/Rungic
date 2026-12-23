@@ -29,6 +29,9 @@ import java.util.concurrent.Executors
  * - `notify`, `unnotify`: LinkNotifications; presses come back as `notificationAction`.
  * - `audio*`, `mic*`: CallAudio, with the microphone on the event channel `rungic_link/microphone`.
  * - `deviceName`: what the device is called, for pairing (macOS uses the host name).
+ * - `calls`: the live calls for Android's call system (TelecomCalls, as CallKit on iOS).
+ * - `backgroundInfo`, `backgroundAsk`, `backgroundPrompted`, `openAppSettings`: staying connected
+ *   in the background (BackgroundCare: battery optimisation, the maker's autostart setting).
  *
  * Registered once on the application's engine (LinkApplication), not per activity.
  */
@@ -40,7 +43,7 @@ class LinkNative(private val app: LinkApplication, messenger: BinaryMessenger) :
     /** Keystore work off the main thread, one at a time, in order. */
     private val secrets = Executors.newSingleThreadExecutor { Thread(it, "rl-secrets") }
     private val store = SecretStore(app)
-    private val audio = CallAudio(app)
+    private val audio = CallAudio(app) { app.telecom.ownsAudio }
     private var microphoneSink: EventChannel.EventSink? = null
 
     init {
@@ -107,8 +110,27 @@ class LinkNative(private val app: LinkApplication, messenger: BinaryMessenger) :
                 app.callEnded()
                 result.success(null)
             }
-            // Not on macOS: the call's sound on the loudspeaker instead of the earpiece.
-            "audioSpeaker" -> result.success(audio.setSpeaker(call.argument<Boolean>("on") ?: false))
+            // Not on macOS: the call's sound on the loudspeaker instead of the earpiece; through
+            // Telecom's endpoints while Telecom has the call.
+            "audioSpeaker" -> {
+                val on = call.argument<Boolean>("on") ?: false
+                result.success(app.telecom.setSpeaker(on) ?: audio.setSpeaker(on))
+            }
+            // The live calls for the system (LinkCapabilities.systemCallUi): TelecomCalls.
+            "calls" -> {
+                app.telecom.report(CallPlan.parse(call.argument<List<*>>("calls")))
+                result.success(null)
+            }
+            "backgroundInfo" -> result.success(app.background.info())
+            "backgroundAsk" -> result.success(app.background.askBatteryExemption())
+            "backgroundPrompted" -> {
+                app.background.markPrompted()
+                result.success(null)
+            }
+            "openAppSettings" -> {
+                app.background.openAppDetails()
+                result.success(null)
+            }
             "micInfo" -> result.success(microphoneInfo())
             "micRequestAccess" -> app.permissions.request(Manifest.permission.RECORD_AUDIO) { result.success(it) }
             "micOpenSettings" -> {
@@ -190,6 +212,12 @@ class LinkNative(private val app: LinkApplication, messenger: BinaryMessenger) :
         "channels" to (device.channelCounts.maxOrNull() ?: 0),
         "transport" to AudioTransport.of(device.type),
     )
+
+    /** Telecom held the call (a SIM call took over): the microphone and the speaker stop at once. */
+    fun stopCallAudio() {
+        audio.stop()
+        LinkService.setMicrophone(false)
+    }
 
     /** A press on a notification, for NativeBridge.notificationActions. */
     fun notificationAction(id: String, action: String, text: String?, info: Map<String, String>) {

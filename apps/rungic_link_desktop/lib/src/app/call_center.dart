@@ -233,6 +233,12 @@ class CallCenter extends ChangeNotifier {
         await hangUp(call);
       case 'dtmf' when action.text != null:
         await key(call, action.text!);
+      // Android's Telecom held the call for a SIM call: the sound goes back to the phone.
+      case 'release' when audio?.callId == id || _wanted.contains(id) || _moving == id:
+        await release();
+      // Telecom resumed it (a headset, the system): the sound comes here again.
+      case 'takeOver':
+        await takeOver(id);
     }
   }
 

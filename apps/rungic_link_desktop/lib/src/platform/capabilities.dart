@@ -20,6 +20,7 @@ class LinkCapabilities {
     required this.reveal,
     this.systemCallUi = false,
     this.pushes = false,
+    this.backgroundCare = false,
   });
 
   /// macOS: the menu-bar app (macos/Runner).
@@ -37,7 +38,10 @@ class LinkCapabilities {
     reveal: '在 Finder 中显示',
   );
 
-  /// Android: an ordinary phone or tablet paired with the Rungic phone (android/).
+  /// Android: an ordinary phone or tablet paired with the Rungic phone (android/). Calls go to
+  /// Android's call system (Telecom, android/…/TelecomCalls.kt), which shows them with Link's own
+  /// call notification; the link stays up in the background (LinkService) and the app asks once to
+  /// be left out of battery optimisation.
   static const android = LinkCapabilities(
     platform: 'android',
     menuBar: false,
@@ -50,6 +54,8 @@ class LinkCapabilities {
     here: '这台设备',
     saveTo: '存到这台设备',
     reveal: '打开',
+    systemCallUi: true,
+    backgroundCare: true,
   );
 
   /// iOS: an iPhone or iPad (ios/Runner). Calls ring and are answered on the system's call screen
@@ -117,11 +123,18 @@ class LinkCapabilities {
   /// The action that shows a file brought from the phone.
   final String reveal;
 
-  /// The system shows calls itself (iOS: CallKit): a ringing call is reported there instead of
-  /// notified, and its buttons (answer, hang up, keys) come back like a notification's.
+  /// The system shows calls itself (iOS: CallKit; Android: Telecom, whose ringing call is Link's
+  /// CallStyle notification posted by the native half): a ringing call is reported there instead
+  /// of notified, and its buttons (answer, hang up, keys; on Android also `release` when a SIM call
+  /// holds it, `takeOver` when it is resumed) come back like a notification's.
   final bool systemCallUi;
 
   /// Calls and texts reach the app while it is away through the gateway's pushes (iOS, docs/125):
   /// the app registers for them on every connection.
   final bool pushes;
+
+  /// The link stays up in the background as long as the system lets it (Android): the app asks
+  /// once to be left out of battery optimisation, says where a maker's autostart switch is, and
+  /// keeps both under 设置 › 后台运行 (BackgroundCare).
+  final bool backgroundCare;
 }

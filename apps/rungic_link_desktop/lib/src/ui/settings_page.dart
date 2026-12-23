@@ -10,7 +10,8 @@ import 'mic_test_page.dart';
 import 'rungic/rungic.dart';
 import 'shell.dart';
 
-/// 设置: the paired phone, how it is reached (连接方式) and what it allows, removing it; 高级
+/// 设置: the paired phone, how it is reached (连接方式) and what it allows, removing it; 后台运行
+/// (Android: battery optimisation and the maker's autostart switch, BackgroundCare); 高级
 /// (folded: the port, changing the address, this computer's id); 调试 (folded: 麦克风测试 and the test
 /// phrase).
 class SettingsPage extends StatefulWidget {
@@ -72,7 +73,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (_micTest) return MicTestPage(services: widget.services, onBack: () => setState(() => _micTest = false));
     final s = widget.services;
     return ListenableBuilder(
-      listenable: Listenable.merge([s.link, s.native.callAudio.debug]),
+      listenable: Listenable.merge([s.link, s.native.callAudio.debug, ?s.background]),
       builder: (context, _) {
         final link = s.link;
         final phone = link.phone;
@@ -118,6 +119,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         child: RSecondaryButton(label: '移除这台手机…', negative: true, onPressed: () => setState(() => _confirmRemove = true)),
                       ),
                   ],
+                  ..._backgroundSection(),
                   const SizedBox(height: RungicTokens.spaceS),
                   _fold('高级', '连接方式和${s.capabilities.here}的编号', _advanced, () => setState(() => _advanced = !_advanced)),
                   if (_advanced) ..._advancedSection(),
@@ -153,6 +155,39 @@ class _SettingsPageState extends State<SettingsPage> {
         );
       },
     );
+  }
+
+  /// 后台运行 (Android): whether Link may keep the link up with the screen off, and where the maker's
+  /// own autostart switch is.
+  List<Widget> _backgroundSection() {
+    final care = widget.services.background;
+    final info = care?.info;
+    if (care == null || info == null) return const [];
+    return [
+      const SizedBox(height: RungicTokens.spaceS),
+      const RSectionLabel('后台运行', inset: RungicTokens.spaceXs),
+      RListGroup(children: [
+        RListRow(
+          title: '不受电池优化限制',
+          subtitle: info.batteryExempt
+              ? 'Rungic Link 不在屏幕上时也连着手机，来电和短信马上到'
+              : '没有允许时，屏幕关上一阵后系统会断开连接，来电和短信要等打开 Rungic Link 才到',
+          value: info.batteryExempt ? '已允许' : '去允许',
+          dot: info.batteryExempt ? RDot.positive : RDot.none,
+          accessory: info.batteryExempt ? RAccessory.none : RAccessory.external,
+          subtitleMaxLines: 3,
+          onTap: info.batteryExempt ? null : () => unawaited(care.allow()),
+        ),
+        if (info.autostart case final autostart?)
+          RListRow(
+            title: '自启动',
+            subtitle: autostart,
+            subtitleMaxLines: 4,
+            accessory: RAccessory.external,
+            onTap: () => unawaited(care.openAppSettings()),
+          ),
+      ]),
+    ];
   }
 
   /// A folded section: its name and what is in it, a chevron that turns down when open.

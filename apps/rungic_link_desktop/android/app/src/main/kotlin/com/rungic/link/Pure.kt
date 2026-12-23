@@ -125,3 +125,26 @@ object AudioTransport {
         AudioDeviceInfo.TYPE_BUS,
     )
 }
+
+/**
+ * Some makers stop an app's background start and keep-alive with a setting of their own that stock
+ * Android does not have: where it is, in plain words, for the person to switch on by hand
+ * (BackgroundCare shows it beside a button to the app's settings page). Only system pages are
+ * opened, never a maker's private activity. Null for makers not known to need it. The menu names
+ * differ between versions; they are the ones the makers' help pages use.
+ */
+object Autostart {
+    fun pointer(manufacturer: String, brand: String): String? {
+        val maker = "$manufacturer $brand".lowercase()
+        fun any(vararg names: String) = names.any { it in maker }
+        return when {
+            any("oppo", "oneplus", "realme") ->
+                "ColorOS 还要在应用信息里打开“耗电管理”（有的版本叫“电池”），允许“自动启动”和“后台运行”；有“关联启动”也一并允许。"
+            any("xiaomi", "redmi", "poco") ->
+                "MIUI / HyperOS 还要在应用信息里打开“自启动”，并把“省电策略”设为“无限制”。"
+            any("huawei", "honor") ->
+                "EMUI / 鸿蒙 / MagicOS 还要在应用信息里打开“耗电详情”下的“启动管理”（或在“应用启动管理”里找到 Rungic Link），关掉“自动管理”，允许“自启动”“关联启动”和“后台活动”。"
+            else -> null
+        }
+    }
+}

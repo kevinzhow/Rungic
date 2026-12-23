@@ -49,6 +49,11 @@ kotlin {
 dependencies {
     // FileProvider for revealFile (androidx.core is already in the app through Flutter's embedding).
     implementation("androidx.core:core:1.13.1")
+    // The phone's calls in Android's call system (TelecomCalls): self-managed calls through
+    // CallsManager (https://developer.android.com/develop/connectivity/telecom/voip-app/telecom).
+    implementation("androidx.core:core-telecom:1.1.0")
+    // Dispatchers.Main for TelecomCalls' coroutines (core-telecom brings coroutines-core only).
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
 }
 

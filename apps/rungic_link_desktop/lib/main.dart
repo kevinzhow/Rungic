@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'src/app/background_care.dart';
 import 'src/app/call_center.dart';
 import 'src/app/push_registration.dart';
 import 'src/app/recent_calls.dart';
@@ -32,6 +33,7 @@ Future<void> main() async {
     calls: CallCenter(link, native, statsLog: File('${support.path}/call-audio.log'),
                       recents: RecentCalls(File('${support.path}/recent-calls.json')), systemCallUi: can.systemCallUi),
     capabilities: can,
+    background: can.backgroundCare ? BackgroundCare(link, native) : null,
   );
   if (can.pushes) PushRegistration(link, native, services.calls);
   await discovery.start();
