@@ -19,8 +19,8 @@ public enum LogRoute: String, Codable, Sendable {
     case health, put, delete, call, sms
 }
 
-/// One line per request. Holds only prefixes of ids and APNs metadata: never tokens, `sealed`,
-/// call ids, certificates or the key.
+/// One line per request. Holds only prefixes of ids and APNs / FCM metadata: never tokens, `sealed`,
+/// call ids, certificates or the keys.
 public struct RequestLogLine: Codable, Sendable {
     public var t: String
     public var gw: String?
@@ -30,6 +30,8 @@ public struct RequestLogLine: Codable, Sendable {
     public var apns: Int?
     public var reason: String?
     public var apnsId: String?
+    /// FCM's HTTP status, on an Android device's push only (`reason` is then FCM's error code).
+    public var fcm: Int?
     public var ms: Int
     public var limited: Bool
     /// Truncated source address (/24 or /48); present only on new-gateway creation and on 429.
@@ -38,7 +40,7 @@ public struct RequestLogLine: Codable, Sendable {
     public var newGateway: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case t, gw, dev, route, status, apns, reason, apnsId, ms, limited, ip, newGateway
+        case t, gw, dev, route, status, apns, reason, apnsId, fcm, ms, limited, ip, newGateway
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -51,6 +53,7 @@ public struct RequestLogLine: Codable, Sendable {
         try c.encode(apns, forKey: .apns)
         try c.encode(reason, forKey: .reason)
         try c.encode(apnsId, forKey: .apnsId)
+        try c.encodeIfPresent(fcm, forKey: .fcm)
         try c.encode(ms, forKey: .ms)
         try c.encode(limited, forKey: .limited)
         try c.encodeIfPresent(ip, forKey: .ip)
@@ -67,6 +70,7 @@ final class RequestLogInfo: Sendable {
         var apnsStatus: Int?
         var apnsReason: String?
         var apnsID: String?
+        var fcmStatus: Int?
         var limited = false
         var sourceIP: String?
         var newGateway = false
@@ -131,6 +135,7 @@ struct RequestLogMiddleware: AsyncMiddleware {
             apns: fields.apnsStatus,
             reason: fields.apnsReason,
             apnsId: fields.apnsID,
+            fcm: fields.fcmStatus,
             ms: ms,
             limited: fields.limited,
             ip: showIP ? fields.sourceIP.map(truncatedIP) : nil,

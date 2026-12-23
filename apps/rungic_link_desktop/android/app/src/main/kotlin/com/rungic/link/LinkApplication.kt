@@ -37,6 +37,8 @@ class LinkApplication : Application() {
         private set
     lateinit var background: BackgroundCare
         private set
+    lateinit var push: LinkPush
+        private set
     var rdp: RdpTexturePlugin? = null
         private set
 
@@ -62,6 +64,7 @@ class LinkApplication : Application() {
         permissions = Permissions(this)
         telecom = TelecomCalls(this)
         background = BackgroundCare(this)
+        push = LinkPush(this)
         val engine = FlutterEngine(this)
         val messenger = engine.dartExecutor.binaryMessenger
         native = LinkNative(this, messenger)
@@ -74,6 +77,7 @@ class LinkApplication : Application() {
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         FlutterEngineCache.getInstance().put(ENGINE_ID, engine)
         this.engine = engine
+        push.start()
     }
 
     /** RdpTexturePlugin's video view goes into whichever MainActivity is current. */

@@ -1,5 +1,6 @@
 import APNS
 import APNSCore
+import AsyncHTTPClient
 import Crypto
 import Foundation
 import NIOSSL
@@ -71,13 +72,30 @@ public func configureMutualTLS(_ app: Application, certPath: String, keyPath: St
     app.http.server.configuration = server
 }
 
-/// Production setup for `serve`: store, APNs, mutual TLS, routes, and the `apns-check` command.
+/// The FCM sender for the configured service account, or nil when there is none. Fails (the relay
+/// does not start) when a configured file cannot be read.
+public func configureFCM(_ app: Application, config: RelayConfig) async throws -> (any FCMSending)? {
+    guard let path = config.fcmServiceAccountPath else {
+        app.logger.notice("no FCM service account: Android devices can register, their pushes answer 503")
+        return nil
+    }
+    let account = try loadServiceAccount(path: path)
+    let http = app.http.client.shared
+    let tokens = try await GoogleAccessTokens(account: account, http: http)
+    app.logger.notice("FCM: project \(account.projectID), Android package \(config.androidPackage)")
+    return FCMClient(projectID: account.projectID, tokens: tokens, http: http)
+}
+
+/// Production setup for `serve`: store, APNs, FCM, mutual TLS, routes, and the `apns-check` command.
 public func configureProduction(_ app: Application, config: RelayConfig, needServer: Bool) async throws {
     let clients = try await configureAPNS(app, config: config)
     app.asyncCommands.use(APNSCheckCommand(topic: config.topic, clients: clients), as: "apns-check")
+    let fcm = try await configureFCM(app, config: config)
+    if let fcm { app.asyncCommands.use(FCMCheckCommand(fcm: fcm), as: "fcm-check") }
     guard needServer else { return }
     try configureMutualTLS(app, certPath: config.tlsCertPath, keyPath: config.tlsKeyPath, hostname: "0.0.0.0", port: config.port)
     let store = try RelayStore(directory: config.dataDirectory)
-    let service = RelayService(topic: config.topic, store: store, clients: clients, identity: CertificateIdentity())
+    let service = RelayService(topic: config.topic, store: store, clients: clients, fcm: fcm,
+                               androidPackage: config.androidPackage, identity: CertificateIdentity())
     installRelay(on: app, service: service)
 }

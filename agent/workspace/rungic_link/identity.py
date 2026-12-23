@@ -182,8 +182,8 @@ class PeerStore:
         return peer
 
     def set_push(self, peer_id, push):
-        """An iPhone's push registration (docs/125 §5): its tokens, topic, environment and sealing key;
-        None removes it."""
+        """An iPhone's or Android device's push registration (docs/125 §5): its tokens, topic,
+        environment (iPhone) and sealing key; None removes it."""
         peer = self.peers.get(peer_id)
         if peer:
             if push:
@@ -202,12 +202,12 @@ class PeerStore:
         return peer
 
     def drop_push_token(self, peer_id, kind):
-        """A token Apple no longer accepts (`voipToken` or `alertToken`); the registration goes with
-        its last token."""
+        """A token Apple or Google no longer accepts (`voipToken`, `alertToken` or `fcmToken`); the
+        registration goes with its last token."""
         peer = self.peers.get(peer_id)
         if peer and peer.get('push'):
             peer['push'][kind] = None
-            if not peer['push'].get('voipToken') and not peer['push'].get('alertToken'):
+            if not any(peer['push'].get(k) for k in ('voipToken', 'alertToken', 'fcmToken')):
                 peer.pop('push')
             self.save()
         return peer

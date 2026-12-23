@@ -517,7 +517,7 @@ Kevin：“edge to edge 兼容没做好”。Android 15 起，targetSdk 35 的�
 - **钥匙**：`keychain` 的值用 Android Keystore 里的 AES-256-GCM 密钥加密（值的名字作附加数据），密文存在应用私有的 SharedPreferences；`allowBackup=false`，不备份、不迁移。
 - **通知**：渠道“短信”（高，带“回复”输入框，在通知里回复走 `notificationAction reply`）、“来电”（高，系统铃声，重复到接听、拒接或撤回）、“连接状态”（低，常驻）、“其他”。来电在允许全屏通知时用 `Notification.CallStyle`（系统的接听 / 拒接按钮）加全屏 Intent，锁屏时亮屏并显示电话页，通话结束后不再显示在锁屏上；不允许全屏时是带“接听 / 挂断”的普通高优先级通知。为什么用 CallStyle：模拟器（API 36）上普通通知形式的来电在通知栏里已有短信时被系统归进同一个自动分组并标成静音，不响铃（`dumpsys notification` 里 `flags=…|SILENT`，`originalFlags` 没有）；CallStyle 不被这样分组。通知的 Intent 带 `rungiclink://notification/…` 只为让 PendingIntent 各不相同，`flutter_deeplinking_enabled=false`，否则点通知时 Flutter 把它当路由推入、抛异常。
 - **通话声音**：`AudioRecord`（`VOICE_COMMUNICATION`）加系统的 `AcousticEchoCanceler`、`NoiseSuppressor`、`AutomaticGainControl`（有就挂上），`AudioTrack`（`USAGE_VOICE_COMMUNICATION`），通话期间 `MODE_IN_COMMUNICATION`；上行 24 kHz 单声道 s16le，每 20 ms 一块 960 字节（`Chunker`，JVM 测试）。“回声消除”开关在 Android 上就是这三个效果器开不开（`enabled`）。扬声器用 `setCommunicationDevice`；通话登记在 Telecom 时（下面“Android：系统通话与常驻”）不设通话模式也不碰 `setCommunicationDevice`，路由交给 Telecom。
-- **权限**（都在用到时才问）：`INTERNET`；`CHANGE_WIFI_MULTICAST_STATE`（局域网 NSD 发现，也是 Android 14 对 connectedDevice 前台服务要求的前提权限之一）；`RECORD_AUDIO`（第一次开始通话声音时问，拒绝时通话照常、上行是静音）；`MODIFY_AUDIO_SETTINGS`（通话模式、扬声器）；`POST_NOTIFICATIONS`（手机第一次上线时问）；`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_CONNECTED_DEVICE`、`FOREGROUND_SERVICE_MICROPHONE`、`FOREGROUND_SERVICE_PHONE_CALL`（上面的前台服务）；`USE_FULL_SCREEN_INTENT`（来电全屏）；`MANAGE_OWN_CALLS`（自管理通话登记给 Telecom）；`RECEIVE_BOOT_COMPLETED`（开机自启）；`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`（问一次能否不受电池优化限制）。不要电话、短信、通讯录权限：短信和电话都在 Rungic 手机上，这台设备只显示。
+- **权限**（都在用到时才问）：`INTERNET`；`CHANGE_WIFI_MULTICAST_STATE`（局域网 NSD 发现，也是 Android 14 对 connectedDevice 前台服务要求的前提权限之一）；`RECORD_AUDIO`（第一次开始通话声音时问，拒绝时通话照常、上行是静音）；`MODIFY_AUDIO_SETTINGS`（通话模式、扬声器）；`POST_NOTIFICATIONS`（手机第一次上线时问）；`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_CONNECTED_DEVICE`、`FOREGROUND_SERVICE_MICROPHONE`、`FOREGROUND_SERVICE_PHONE_CALL`（上面的前台服务）；`USE_FULL_SCREEN_INTENT`（来电全屏）；`MANAGE_OWN_CALLS`（自管理通话登记给 Telecom）；`RECEIVE_BOOT_COMPLETED`（开机自启）。（2026-12-23 起不再要 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`：有了 FCM，不再直接请求电池优化豁免，见下面“推送（FCM）”。）不要电话、短信、通讯录权限：短信和电话都在 Rungic 手机上，这台设备只显示。
 - **远程桌面**：沿用 RemoteSurface 的 Android 做法，不另起构建。原生库用 RemoteSurface（`pubspec.yaml` 固定的提交 ef31d89）的 `native/build-android.sh` 按 ABI 编（FreeRDP 3.31.0、OpenSSL 3.5.0、OpenH264 2.6.0、Opus 1.5.2，NDK，API 29），`tool/build-android.sh` 从 `RUNGIC_RDP_NATIVE` 把每个 ABI 的 `librdpbridge.so` 等复制进 `jniLibs/` 并检查不为空；`RdpTexturePlugin.kt`、`VideoTextures.kt` 是 RemoteSurface 同名文件的原样副本（JNI 绑定在 `dev.kevinzhow.rdp_client` 包名上，所以包名不改）。画面是 Flutter 下面的 SurfaceView，`remote_surface_kit` 在画面处清出一个洞；所以 Activity 透明，远程桌面页自己画底色，打开时 `RungicFrame` 不画窗口底色（`LinkCapabilities.videoBelow`，否则洞里是白的）。
 - **手机的 Linux 桌面（触屏）**：`LinkCapabilities.touchFirst` 时手指就是光标（`PointerMode.touch`，点哪里点哪里，和在手机上一样），画面下面一条“键盘”按钮打开系统键盘（再点收起）。输入法提交的文字按 RDP Unicode 发，换行发回车键；退格、回车、方向键等按键发扫描码。输入法发来的按键没有扫描码，Flutter 在 Android 上把它们放在自己的 Android 平面（`0x11 << 32 | keyCode`），`AndroidKeyboard` 按 `logicalKey` 换回 USB 键再查扫描码（否则退格到不了手机）。
 - **Android 上没有的**：菜单栏和小窗（应用直接打开短信页，状态在常驻通知里）、往窗口里拖文件、⌘ 键先给 Android 画面、Mac 主窗口的两种模式。都由 `LinkCapabilities` 决定，页面不读平台。
@@ -540,15 +540,15 @@ Kevin：“edge to edge 兼容没做好”。Android 15 起，targetSdk 35 的�
 
 ## Android：系统通话与常驻（2026-12-23）
 
-目标和 iPhone 一样：Link 的来电是系统认得的电话（Android 上对应 CallKit 的是 Telecom），配对后的连接在应用不在屏幕上、进程被杀、手机重启后都还在。**推送（FCM）这次不做**，下面写了以后加时要什么，现在的结构不用改。
+目标和 iPhone 一样：Link 的来电是系统认得的电话（Android 上对应 CallKit 的是 Telecom），配对后的连接在应用不在屏幕上、进程被杀、手机重启后都还在。推送（FCM）在同一天后来加上了，见下面“推送（FCM）”和 125 §13。
 
 ### 代码位置
 
 - `android/.../CallPlan.kt`：纯逻辑（JVM 测试）。拿 Dart 发来的通话清单（和 iPhone 的 CallKit 同一个 `calls` 方法、同一份 `{calls: [{id, number, state, incoming, here}], online, seen}`）和上一次相比，得出对 Telecom 要做的步骤：`Ring`（新的响铃来电）、`Place`（这台设备拨出）、`TakeHere`（在别处接起、声音拿到这台设备）、`Answer`（声音转到这里了）、`Connected`（去电接通）、`Ended`（`MISSED`、`REMOTE`、`ELSEWHERE`、`LOCAL`）。接听后 5 秒内不算“在别处接听”（和 CallKit 一致）；被拒绝的通话不再登记。`Endpoints.pick` 选路由：扬声器开就是扬声器，关时蓝牙 > 有线耳机 > 听筒。
 - `android/.../TelecomCalls.kt`：照步骤调 core-telecom（`androidx.core:core-telecom:1.1.0`）。`CallsManager.registerAppWithTelecom(CAPABILITY_BASELINE)`，每通 `addCall`（自管理、`SUPPORTS_SET_INACTIVE`、`isLogExcluded`：不进系统通话记录，手机自己有记录）。系统一侧的回调（接听、挂断、保持）翻成 `notificationAction` 的 `answer`、`hangup`、`release`、`takeOver` 发给 Dart，和 Mac 通知、iPhone CallKit 的按钮同一个入口。通话状态仍只在 Dart 的 `CallCenter` 里，Kotlin 不判断通话该怎样。
-- `android/.../BackgroundCare.kt`：电池优化是否豁免、问过没有、厂商自启动说明，打开系统对话框或应用信息；`LinkBoot`（开机、应用更新后的接收器）。
+- `android/.../BackgroundCare.kt`：电池优化是否豁免、厂商自启动说明，打开电池优化设置页或应用信息；`LinkBoot`（开机、应用更新后的接收器）。
 - `android/.../LinkService.kt`：`START_STICKY`、记住是否已配对（`kept`）、通话中的常驻通知（`CallStyle.forOngoingCall`，带“挂断”和计时）。
-- Dart：`LinkCapabilities.android` 加 `systemCallUi`、`backgroundCare`；`lib/src/app/background_care.dart`（问一次的条件）；`CallCenter` 多收 `release`（声音交回手机）和 `takeOver`（拿回来）；设置页“后台运行”一节，连上手机后的一次性说明（`shell.dart`）。
+- Dart：`LinkCapabilities.android` 加 `systemCallUi`、`backgroundCare`；`lib/src/app/background_care.dart`（读豁免状态、打开设置页；不自己问）；`CallCenter` 多收 `release`（声音交回手机）和 `takeOver`（拿回来）；设置页“后台运行”一节。
 
 ### 电话：Telecom
 
@@ -573,23 +573,27 @@ Kevin：“edge to edge 兼容没做好”。Android 15 起，targetSdk 35 的�
 做法（只用系统接口，没有保活技巧：不放无声音乐、不开一像素 Activity、不互相拉起）：
 - `LinkService` 返回 `START_STICKY`：进程被杀后系统重新拉起服务；服务起来时先看“已配对”（配对中也算；Dart 的 `status` 变化时写进 SharedPreferences），没配对就停掉、不再拉起。FlutterEngine 在 `LinkApplication` 里，所以由服务或开机拉起的进程里 Dart 也跑，照常连手机。
 - `LinkBoot` 收 `BOOT_COMPLETED`、`MY_PACKAGE_REPLACED`，已配对时启动服务（开机时没有通话，只以 `connectedDevice` 进前台，符合 Android 15 的规定）。
-- 电池优化：第一次连上手机、应用在屏幕上时弹一次说明（“让 Rungic Link 在后台连着手机”：“允许在后台运行”打开系统对话框、“以后再说”），无论选什么都不再弹；设置 › 后台运行 里随时可开，显示“已允许 / 去允许”。系统对话框打不开时退到电池优化设置页。
+- 电池优化：应用不自己问（FCM 之前那版会在第一次连上手机时弹一次说明、打开系统对话框，加 FCM 时去掉了，见下面）。设置 › 后台运行 显示“已允许”或“去设置”，点了打开系统的电池优化设置页（`ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`），用户自己在那里选。
 - 厂商自启动：ColorOS / OPPO（含 OnePlus、realme）、MIUI / HyperOS（Xiaomi、Redmi、POCO）、EMUI / 鸿蒙 / MagicOS（Huawei、Honor）在说明和设置里多一行“自启动”，写在应用信息的哪里打开，点了打开应用信息页。**这几段菜单名是按公开资料写的，没在这些手机上看过（未核）**；别的厂商不显示。
 
-### 推送（FCM，没做；以后加时要什么）
+### 推送（FCM，2026-12-23）
 
-现在的结构已经留好：进程无论怎样被拉起（服务、开机、推送），Dart 都在 `LinkApplication` 的引擎里连手机，来电由清单经 `CallPlan` 进 Telecom，不用改。加 FCM 要：
-1. Firebase 项目和 `google-services.json`，`firebase-messaging` 依赖；**国行手机多数没有 GMS（Kevin 的 OPPO 要先确认）**，没有 GMS 时 FCM 不可用，只能靠现在的常驻连接（或厂商推送，另一件事）。
-2. 一个 `FirebaseMessagingService`：收到**高优先级数据消息**时 `LinkService.start(ctx, "push")`（高优先级 FCM 是后台启动前台服务的例外之一），令牌变化时交给 Dart。
-3. `push.register`（§5.5）加 Android 的一支：`platform: android`、`fcmToken`；网关或中继（125）用 FCM HTTP v1 和服务账号发，来电用高优先级、短 TTL；短信是否加密沿用 125 的做法。
-4. Dart 一侧照 iPhone 的 `pushWake`：推送来了马上连网关，`call.state` 到了按清单 `Ring`。Telecom 没有“收到 VoIP 推送就必须报一通来电”的要求，所以不必像 CallKit 那样先报再核对。
-5. 有了 FCM 后，Google Play 的政策是不该再直接请求电池优化豁免（见上面 Doze 的依据）；那时把“允许在后台运行”改成打开设置页或去掉。
+细节在 125 §13；这里只写和上面结构的关系。
+
+- **原生 `FirebaseMessagingService`，不用 FlutterFire**：Dart 的引擎在 `LinkApplication` 里，推送来了要在 Dart 之前、在高优先级 FCM 给的后台启动窗口里先 `LinkService.start(ctx, "push")`；FlutterFire 的后台处理在另一个 isolate 里，碰不到 `PhoneLink`。代码：`android/.../LinkPush.kt`（`LinkPush`、`LinkMessagingService`）、`PushSeal.kt`（解封，纯逻辑）。
+- **和 iPhone 同一条 Dart 路**：令牌变了 → `pushChanged` → Dart 的 `PushRegistration` 读 `pushInfo`（`platform: android`、`fcmToken`、`topic`、`sealKey`）→ `push.register`（§5.5）。推送来的来电 → `pushWake` → Dart 马上连网关，和 iPhone 的 VoIP 唤醒同一段代码。
+- **来电照 iPhone 的 CallKit 做法**：推送一到就在 Telecom 里响（号码来自加密载荷，没有就“来电”），连上后清单里有它就转正；10 秒没等到就结束，通知“连不上手机，这通来电没法在这里接”。在等的时候按的接听、挂断先记着，转正后发出（`CallPlan.pushed`、`expire`、`hold`）。
+- **短信**：推送里的加密载荷解开后由应用自己发通知（标题是联系人名或号码，副标题号码，正文短信内容），和 iPhone 通知扩展显示一样；解不开时“新短信”。
+- 数据消息、高优先级；不发通知消息（应用在后台时通知消息由系统直接显示，应用拿不到）。
+- 去掉了直接请求电池优化豁免（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 和第一次连上时的说明）：依据上面 Doze 那条，能用 FCM 的应用直接请求豁免不被接受。设置页的入口留着，改成打开系统设置页。
+- **没有 GMS 的手机**（国行多数）收不到 FCM，只能靠常驻连接；Kevin 的 OPPO 有 Google 服务（Kevin 说的，没核）。
+- 被用户“强行停止”的应用收不到 FCM（系统规定，<https://developer.android.com/about/versions/android-3.1#launchcontrols>）。
 
 ### 在模拟器上看过的（2026-12-22 23:46–2026-12-23 00:00 UTC，K8，API 34 google_apis x86_64，本地替身网关）
 
 证据在 K17 `/var/tmp/Alice/rl-android-telecom-ev/`（文件名开头是 UTC 时间）。替身网关 `test/fixtures/demo_gateway.py` 多了控制命令 `answer`（手机上接起）。
 
-- 配对后弹一次后台说明（`234647Z-paired-prompt.png`），“以后再说”后不再弹。Telecom 里登记了应用的自管理账号；`LinkService` 前台类型 `0x10`（connectedDevice）、`stopIfKilled=false`。
+- 配对后弹一次后台说明（`234647Z-paired-prompt.png`），“以后再说”后不再弹（这是 FCM 之前那版，这个说明后来去掉了）。Telecom 里登记了应用的自管理账号；`LinkService` 前台类型 `0x10`（connectedDevice）、`stopIfKilled=false`。
 - 应用在后台时来电：CallStyle 通知，Telecom 一通 `RINGING`、`self_mng`（`234711Z-ring-background.png`、`234715Z-telecom-ringing.txt`）。通知上接听：Telecom `ACTIVE`，前台类型 `0x94`（phoneCall|connectedDevice|microphone），替身网关上下行字节在涨；通知栏是“通话中 · Rungic Link”带挂断（`234727Z`、`234735Z`）。
 - Link 通话中 `emu gsm call`：SIM 来电照常响（`234746Z`）；接起 SIM 后 Link 通话收到保持、退出 Telecom，网关上通话还在（state 4）、`audioEnded`，前台类型回到 `0x10`（`234757Z`、`234759Z-telecom-sim-answered.txt`）；SIM 挂断后电话页“在手机上”，点“在这台设备上”拿回，Telecom `ACTIVE`（`234822Z`、`234833Z-taken-back.png`）。通知栏挂断后网关和 Telecom 都清空（`234842Z`）。
 - SIM 通话中 Link 来电：响（`234911Z`），接起后 Link `ACTIVE`、SIM `ON_HOLD`（`234925Z-telecom-link-answered-during-sim.txt`）。
@@ -605,11 +609,10 @@ Kevin：“edge to edge 兼容没做好”。Android 15 起，targetSdk 35 的�
 - 锁屏（有密码）时 Telecom 加全屏来电界面；真实网关和 G100；arm64 包；API 35、36 模拟器（这次只跑了 API 34）。
 - Telecom 不让接听时的那条路（模拟器上造不出来）；`addCall` 失败的路。
 - 厂商自启动说明在 ColorOS、MIUI / HyperOS、EMUI 上的菜单名和效果；真机长时间 Doze、厂商省电策略下连接能撑多久。
-- Google Play 政策对直接请求电池豁免的实际审核结果。
 
 ### 检查
 
-`android/app/src/test/kotlin/com/rungic/link/CallPlanTest.kt`（`gradlew :app:testDebugUnitTest`：CallPlan 的各步骤、Endpoints、自启动说明、是否常驻）；`test/android_calls_test.dart`（Android 的能力、SIM 保持后 `release` 再 `takeOver`、问一次的条件、设置里的“后台运行”，Mac 上没有）。
+`android/app/src/test/kotlin/com/rungic/link/CallPlanTest.kt`（`gradlew :app:testDebugUnitTest`：CallPlan 的各步骤、Endpoints、自启动说明、是否常驻）；`test/android_calls_test.dart`（Android 的能力、SIM 保持后 `release` 再 `takeOver`、不自己问电池豁免、设置里的“后台运行”，Mac 上没有）。
 
 ## 电脑端：iPhone（2026-12-22）
 
@@ -718,7 +721,7 @@ Kevin 12-23（卡片 91ba8b6a）：电脑上要有手机菜单，现在就做；
 
 这一节之前，本文没有关于几台手机的规定（只有上一节末尾“没有做”的说明），所以在这里定：**配对过的每台手机都一直连着**，每台一条控制连接，各按这台自己选的路（§2 的规则对每台单独成立，不会因为另一台而换路、换地址）。
 
-为什么：来电和短信是手机推过来的（§5 的 `call.state`、`sms.received`）。只连正在看的那台，另一台的来电在这台设备上就不会响。iOS 有 VoIP 推送兜底（docs/125），Mac 和 Android 没有。代价是每台一条 TLS 连接和 30 秒一次的 ping。
+为什么：来电和短信是手机推过来的（§5 的 `call.state`、`sms.received`）。只连正在看的那台，另一台的来电在这台设备上就不会响。iOS 和 Android 有推送兜底（docs/125，Android 的 FCM 见 §13），Mac 没有。代价是每台一条 TLS 连接和 30 秒一次的 ping。
 
 推翻这个决定要看到的：几台手机同时连着时，网关或手机一方出问题（例如电量、连接数），并且有别的办法让不在看的那台的来电照样响。
 
@@ -742,7 +745,7 @@ Kevin 12-23（卡片 91ba8b6a）：电脑上要有手机菜单，现在就做；
 - `PhoneLink`；
 - `SmsCenter`；
 - `CallCenter`，包括它自己的最近通话文件；
-- iOS 的 `PushRegistration`：每台网关各注册一次。推送不带手机，所以收到 VoIP 推送时每台都重新连、重新要通话列表。
+- iOS 和 Android 的 `PushRegistration`：每台网关各注册一次（这台设备只有一个身份，推送密钥也只有一个，各台网关拿到的是同一个）。推送不带手机，所以收到推送（iOS 的 VoIP、Android 的 FCM）时每台都重新连、重新要通话列表。
 
 几台时通知写是哪台手机，一台时和以前一样：
 
@@ -755,7 +758,7 @@ Kevin 12-23（卡片 91ba8b6a）：电脑上要有手机菜单，现在就做；
 - 几台时三处都写手机名。Android 和 iOS 用 `calls` 报告里的 `phone` 字段（`CallPlan.Call.phone`，`CallKitCalls.update(number:phone:)`）。
 - 应用里的通话条也显示它，并写上手机名。点开先切到那台，再到电话页。
 - 接听、挂断、按键都按通话 id 回到那台手机（`SystemCalls.resolve`）。
-- 通话 id 一般就是手机自己的 id。另一台以前用过同一个 id 时，加前缀 `<手机 id 前 8 位>:`。这样一台手机时和以前完全一样，iOS 推送里的 id 也能和列表对上。
+- 通话 id 一般就是手机自己的 id。另一台以前用过同一个 id 时，加前缀 `<手机 id 前 8 位>:`。这样一台手机时和以前完全一样，推送（iOS、Android）里的 id 也能和列表对上。
 - 系统通话界面拿到的是所有手机的通话合在一起的一份列表（`SystemCalls.report`）。
   - `online`：至少一台在线，并且有通话的手机都在线。
   - `seen`：每台手机都在这次推送之后重新列过通话。
@@ -787,10 +790,10 @@ Kevin 12-23（卡片 91ba8b6a）：电脑上要有手机菜单，现在就做；
 
 ### 已知限制
 
-iOS VoIP 推送不说是哪台手机，因此：
+推送（iOS 的 VoIP、Android 的 FCM）不说是哪台手机：载荷里只有手机自己的通话 id 和加密的号码（125 §7、§13.3）。因此：
 
-- 推送报给 CallKit、后来列表里没有的来电，要等所有手机都重新列过才算结束。某台一直连不上时，要等 10 秒超时。
-- 推送来的来电在列表到之前不写手机名。
+- 推送报给 CallKit 或 Telecom、后来列表里没有的来电，要等所有手机都重新列过才算结束。某台一直连不上时，要等 10 秒超时。
+- 推送来的来电在列表到之前不写手机名；列表里有了它（转正）时补上：iOS 改 CallKit 的名字（`CallKitCalls.confirm`），Android 改来电通知的标题为“来电 · 手机名”（`CallPlan.Step.Confirmed.phone`；Telecom 里登记的名字不改，自管理通话 Telecom 本身不显示）。
 
 ### 检查
 

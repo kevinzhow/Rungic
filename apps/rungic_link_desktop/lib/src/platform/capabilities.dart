@@ -55,6 +55,7 @@ class LinkCapabilities {
     saveTo: '存到这台设备',
     reveal: '打开',
     systemCallUi: true,
+    pushes: true,
     backgroundCare: true,
   );
 
@@ -129,12 +130,12 @@ class LinkCapabilities {
   /// holds it, `takeOver` when it is resumed) come back like a notification's.
   final bool systemCallUi;
 
-  /// Calls and texts reach the app while it is away through the gateway's pushes (iOS, docs/125):
-  /// the app registers for them on every connection.
+  /// Calls and texts reach the app while it is away through the gateway's pushes (iOS: APNs;
+  /// Android: FCM, docs/125): the app registers for them on every connection.
   final bool pushes;
 
-  /// The link stays up in the background as long as the system lets it (Android): the app asks
-  /// once to be left out of battery optimisation, says where a maker's autostart switch is, and
-  /// keeps both under 设置 › 后台运行 (BackgroundCare).
+  /// The link stays up in the background as long as the system lets it (Android): 设置 › 后台运行
+  /// says whether Link is left out of battery optimisation and where a maker's autostart switch is,
+  /// and opens the system's pages (BackgroundCare).
   final bool backgroundCare;
 }

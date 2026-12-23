@@ -127,7 +127,7 @@ final class Harness: @unchecked Sendable {
     let logs = LogCapture()
     let clock = TestClock()
 
-    init(limits: RelayLimits = RelayLimits()) async throws {
+    init(limits: RelayLimits = RelayLimits(), fcm: (any FCMSending)? = nil) async throws {
         directory = NSTemporaryDirectory() + "relay-test-" + UUID().uuidString
         store = try RelayStore(directory: directory)
         app = try await Application.make(.testing)
@@ -137,6 +137,7 @@ final class Harness: @unchecked Sendable {
             limits: limits,
             store: store,
             clients: APNSClients(production: production, sandbox: sandbox),
+            fcm: fcm,
             identity: HeaderIdentity(),
             sink: logs,
             now: { clock.now }

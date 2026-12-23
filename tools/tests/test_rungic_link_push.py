@@ -401,3 +401,84 @@ def test_the_deployed_relay_takes_the_gateway_and_apple_refuses_a_made_up_token(
         wait_until(lambda: not PeerStore(paths.peers).get(iphone.id).get('push'), seconds=20)
     assert 'push call to iPhone: 410 token_invalid' in caplog.text
     assert 'push sms to iPhone: 410 token_invalid' in caplog.text
+
+
+# ---- Android (FCM through the same relay) -----------------------------------------------------------
+FCM = 'dQw4w9WgXcQ:APA91b' + 'Fx-_9' * 28
+
+
+def android_registration(**change):
+    return {'platform': 'android', 'fcmToken': FCM, 'topic': 'com.rungic.link',
+            'sealKey': base64.b64encode(KEY).decode(), 'away': False, **change}
+
+
+class AndroidRecordingRelay(RecordingRelay):
+    def register(self, device, data):
+        return self._record('register', device, {k: data[k] for k in ('fcmToken', 'voipToken', 'alertToken', 'topic',
+                                                                       'environment') if data.get(k) is not None})
+
+
+# covers: desktop.rungic-link-push/E6
+def test_an_android_registration_is_checked_and_an_iphone_one_is_as_before():
+    assert push.check_registration(android_registration()) == {
+        'platform': 'android', 'fcmToken': FCM, 'topic': 'com.rungic.link', 'sealKey': base64.b64encode(KEY).decode()}
+    for change in ({'fcmToken': None}, {'fcmToken': 'short'}, {'fcmToken': FCM + '/'}, {'topic': ''},
+                   {'sealKey': 'AAAA'}, {'platform': 'windows'}):
+        with pytest.raises(ValueError):
+            push.check_registration(android_registration(**change))
+    # No platform: an iPhone, field for field as before Android.
+    assert 'platform' not in push.check_registration(registration())
+    assert (push.call_token({'fcmToken': FCM}), push.text_token({'fcmToken': FCM})) == ('fcmToken', 'fcmToken')
+    assert (push.call_token({'voipToken': VOIP}), push.text_token({'alertToken': ALERT})) == ('voipToken', 'alertToken')
+
+
+# covers: desktop.rungic-link-push/E6
+def test_the_relay_client_registers_an_android_device_with_its_fcm_token_only(tmp_path):
+    identity = ensure_identity(tmp_path / 'identity')
+    with StandInRelay(tmp_path / 'relay', identity.der) as relay:
+        client = push.RelayClient(identity, '127.0.0.1', relay.port, cert_id(relay.der))
+        client.register('e' * 64, push.check_registration(android_registration()))
+        assert relay.requests == [('PUT', '/v1/devices/' + 'e' * 64, {'fcmToken': FCM, 'topic': 'com.rungic.link'},
+                                   identity.id)]
+
+
+# covers: desktop.rungic-link-push/E6
+def test_an_android_device_gets_its_calls_and_texts_sealed_while_disconnected(home, caplog):
+    root, paths = home
+    relay, fake = AndroidRecordingRelay(), FakeCellular()
+    gateway, texts = iphone_gateway(paths, relay, fake)
+    caplog.set_level(logging.DEBUG)
+    with Running(gateway) as running:
+        phone = Client(root / 'android')
+        phone.pair(running.where, 'Pixel', platform='android')
+        connection, _ = phone.control(running.where)
+        assert phone.request(connection, 5, 'push.register', **android_registration())['relay'] is True
+        assert relay.calls == [('register', phone.id, {'fcmToken': FCM, 'topic': 'com.rungic.link'})]
+        listed = control(paths, {'id': 1, 'op': 'peers'})[0]['peers']
+        assert listed[0]['push'] == {'voip': False, 'alert': False, 'fcm': True, 'environment': None, 'relayed': True}
+        # Connected (the link stays up in the background on Android): nothing is pushed.
+        fake.calls.append({'id': 'c1', 'state': 2, 'number': '10086'})
+        assert connection.receive()['event'] == 'call.state'
+        fake.calls.clear()
+        assert connection.receive()['event'] == 'call.state'
+        # Unchanged on the next connection: the relay is not told again.
+        assert phone.request(connection, 6, 'push.register', **android_registration())['relay'] is True
+        assert len(relay.calls) == 1
+        connection.close()
+        wait_until(lambda: not gateway.sessions)
+        fake.calls.append({'id': 'c2', 'state': 2, 'number': '13800138000'})
+        wait_until(lambda: any(c[0] == 'call' for c in relay.calls))
+        message = {'id': 9, 'address': '95555', 'text': '您的验证码是 731905', 'date': 1700000000000, 'box': 'inbox',
+                   'read': False, 'contact': '招商银行'}
+        running.call(texts.emit, {'event': 'sms.received', 'message': message})
+        wait_until(lambda: any(c[0] == 'sms' for c in relay.calls))
+        # Google no longer takes the token: the registration goes with its only token.
+        relay.fail['sms'] = push.RelayError(410, 'token_invalid', 'UNREGISTERED')
+        running.call(texts.emit, {'event': 'sms.received', 'message': message})
+        wait_until(lambda: 'push' not in PeerStore(paths.peers).get(phone.id))
+    _, device, call_id, sealed = relay.calls[1]
+    assert (device, call_id) == (phone.id, 'c2')
+    assert json.loads(push.open_sealed(KEY, sealed, phone.id.encode())) == {'number': '13800138000'}
+    _, _, count, sealed = relay.calls[2]
+    assert count == 1 and json.loads(push.open_sealed(KEY, sealed, phone.id.encode()))['name'] == '招商银行'
+    assert FCM not in caplog.text and base64.b64encode(KEY).decode() not in caplog.text

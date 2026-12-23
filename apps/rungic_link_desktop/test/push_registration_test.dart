@@ -172,4 +172,37 @@ void main() {
     final report = native.lastWhere((c) => c.method == 'calls').arguments as Map;
     expect(report, allOf(containsPair('seen', 2), containsPair('online', true)));
   });
+
+  // covers: desktop.rungic-link-push/E6
+  test('an Android device registers its FCM token through the same flow, and its FCM wake is the VoIP wake', () async {
+    const android = {
+      'platform': 'android',
+      'fcmToken': 'dQw4w9WgXcQ:APA91bFx',
+      'topic': 'com.rungic.link',
+      'sealKey': 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',
+      'away': false,
+    };
+    final native = nativeWithPushes(give: () => android);
+    final ringing = {'id': 'in-7', 'number': '10086', 'direction': 'in', 'state': 'ringing', 'since': 1700000000000};
+    final link = FakeLink(identity: testIdentity(), fixtures: {
+      'call.status': {'calls': [ringing], 'accounts': <Object?>[]},
+    });
+    final bridge = NativeBridge();
+    final calls = CallCenter(link, bridge, systemCallUi: true);
+    final push = PushRegistration(link, bridge, calls);
+    addTearDown(() {
+      push.dispose();
+      calls.dispose();
+    });
+    await fromNative('pushChanged');
+    await settle();
+    expect(link.requests.where((r) => r.$1 == 'push.register').last.$2, android);
+
+    await fromNative('pushWake', {'call': 'in-7', 'seq': 1});
+    await settle();
+    expect(link.connectsAsked, 1);
+    final report = native.lastWhere((c) => c.method == 'calls').arguments as Map;
+    expect(report, allOf(containsPair('seen', 1), containsPair('online', true)));
+    expect((report['calls'] as List).single, containsPair('id', 'in-7'));
+  });
 }

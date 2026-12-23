@@ -30,8 +30,9 @@ import java.util.concurrent.Executors
  * - `audio*`, `mic*`: CallAudio, with the microphone on the event channel `rungic_link/microphone`.
  * - `deviceName`: what the device is called, for pairing (macOS uses the host name).
  * - `calls`: the live calls for Android's call system (TelecomCalls, as CallKit on iOS).
- * - `backgroundInfo`, `backgroundAsk`, `backgroundPrompted`, `openAppSettings`: staying connected
- *   in the background (BackgroundCare: battery optimisation, the maker's autostart setting).
+ * - `backgroundInfo`, `backgroundAsk`, `openAppSettings`: staying connected in the background
+ *   (BackgroundCare: battery optimisation, the maker's autostart setting), Settings' 后台运行.
+ * - `pushInfo`, `pushWoken`; `pushChanged` and `pushWake` to Dart: FCM pushes (LinkPush), as iOS.
  *
  * Registered once on the application's engine (LinkApplication), not per activity.
  */
@@ -118,15 +119,20 @@ class LinkNative(private val app: LinkApplication, messenger: BinaryMessenger) :
             }
             // The live calls for the system (LinkCapabilities.systemCallUi): TelecomCalls.
             "calls" -> {
-                app.telecom.report(CallPlan.parse(call.argument<List<*>>("calls")))
+                app.telecom.report(CallPlan.parse(call.argument<List<*>>("calls")),
+                                   online = call.argument<Boolean>("online") ?: true, seen = call.argument<Int>("seen") ?: 0)
                 result.success(null)
             }
+            "pushInfo" -> {
+                val device = call.argument<String>("device") ?: ""
+                secrets.execute {
+                    val info = app.push.info(device)
+                    main.post { result.success(info) }
+                }
+            }
+            "pushWoken" -> result.success(app.push.lastWake)
             "backgroundInfo" -> result.success(app.background.info())
-            "backgroundAsk" -> result.success(app.background.askBatteryExemption())
-            "backgroundPrompted" -> {
-                app.background.markPrompted()
-                result.success(null)
-            }
+            "backgroundAsk" -> result.success(app.background.openBatterySettings())
             "openAppSettings" -> {
                 app.background.openAppDetails()
                 result.success(null)
@@ -218,6 +224,12 @@ class LinkNative(private val app: LinkApplication, messenger: BinaryMessenger) :
         audio.stop()
         LinkService.setMicrophone(false)
     }
+
+    /** A push token arrived or changed (LinkPush): Flutter registers again. */
+    fun pushChanged() = channel.invokeMethod("pushChanged", null)
+
+    /** A call push rang a call: Flutter connects now (PushRegistration, shared with iOS). */
+    fun pushWake(wake: Map<String, Any>) = channel.invokeMethod("pushWake", wake)
 
     /** A press on a notification, for NativeBridge.notificationActions. */
     fun notificationAction(id: String, action: String, text: String?, info: Map<String, String>) {

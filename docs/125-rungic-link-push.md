@@ -1,8 +1,8 @@
-# Rungic Link：iPhone 的后台来电与短信（第二阶段）
+# Rungic Link：后台来电与短信（推送：iPhone 与 Android）
 
 2026-12-22。[123](123-rungic-link.md)“电脑端：iPhone”是第一阶段，只管应用在前台时：iOS 挂起后台应用，连接随之断开。第二阶段让 iPhone 不在前台时也收得到来电和短信：**手机网关 → 推送中继（dmit-gia）→ APNs → iPhone**。来电走 VoIP 推送，PushKit 唤醒应用、立刻报给 CallKit，再连网关；短信走提醒推送，发件人和正文由网关加密，iPhone 上的通知服务扩展解开后显示，中继和 Apple 只见密文。
 
-本篇写的是做成了什么。没在真机上试过的见 §11。
+本篇写的是做成了什么。没在真机上试过的见 §11。Android（FCM，2026-12-23）走同一个中继、同一套网关逻辑和同一段 Dart，差别见 §13。
 
 Kevin 定的约束（2026-12-22）：中继用 Swift + Vapor，APNs 用 `vapor/apns`（APNSwift），令牌认证（.p8）；跑在 dmit-gia 上，独立容器，自己的标签和端口。Alice 定的（同日）：登记用方案 A（网关第一次调用就登记，不要邀请码，靠 §8 的限额兜底）；短信推送带发件人和正文，端到端加密（§7）。
 
@@ -36,7 +36,7 @@ iPhone 应用 ──(rl-ctl/1，已配对的 TLS)──▶ 手机网关 rungic-l
 
 | 请求 | 体 | 回答 |
 |---|---|---|
-| `PUT /v1/devices/{device}` | `{"voipToken", "alertToken", "topic": "com.kevinzhow.rungiclink", "environment": "production"\|"sandbox"}`，令牌至少一个 | 204 |
+| `PUT /v1/devices/{device}` | `{"voipToken", "alertToken", "topic": "com.kevinzhow.rungiclink", "environment": "production"\|"sandbox"}`，令牌至少一个；Android：`{"fcmToken", "topic": "com.rungic.link"}`（§13） | 204 |
 | `DELETE /v1/devices/{device}` | | 204（没有也 204） |
 | `POST /v1/devices/{device}/call` | `{"call": "<通话 id>", "sealed": "<§7>"}` | `{"apnsId"}`；没有 VoIP 令牌时 404 |
 | `POST /v1/devices/{device}/sms` | `{"count": 1, "sealed": "<§7>"}` | `{"apnsId"}`；没有提醒令牌时 404 |
@@ -193,3 +193,109 @@ VoIP 推送可能在应用没运行时把它拉起来，这时没有窗口场景
 - 通知服务扩展在真机锁屏时读钥匙串（`AfterFirstUnlockThisDeviceOnly`）。
 - iPhone 在外面（不在局域网）时能不能连上网关：取决于用户选的路线（SwiftWire），iOS 上有没有 SwiftWire 客户端没核。连不上时来电只能以“失败”结束。
 - 中继长期运行（内存、日志量）、多个网关同时用；Docker 端口转发对 IPv6 来源地址的处理。
+
+## 13. Android：FCM（2026-12-23）
+
+Kevin 的要求：Android 的后台来电和短信跟 iOS 一样；没有必要就不分平台，必要的差别要他批准（2026-12-23 00:27Z）。所以 Android 走同一个中继（多一个 FCM HTTP v1 发送端）、同一套网关逻辑（`Pusher` 不分平台，按登记里的令牌选 APNs 或 FCM）、同一段 Dart（`PushRegistration`、`CallCenter.woken`），看到的也和 iPhone 一样：推送来的来电先响、连上手机后确认，10 秒连不上就结束并说“连不上手机，这通来电没法在这里接”；短信通知标题是名字（下面是号码）或号码，解不开就是“Rungic Link / 新短信”。
+
+### 13.1 组成
+
+```
+Android 应用 ──(rl-ctl/1)──▶ 手机网关 ──(双向 TLS)──▶ 中继 ──(HTTPS，OAuth2 访问令牌)──▶ FCM ──▶ Android
+```
+
+| 部分 | 代码 |
+|---|---|
+| 中继 | `Sources/RungicPushRelay/FCM.swift`（服务账号、OAuth2 访问令牌、FCM v1 消息与发送）、`FCMCheckCommand.swift`（`fcm-check`）、`Relay.swift`（登记与两个推送接口按记录选 APNs 或 FCM）、`Store.swift`（`fcmToken`）、`Config.swift`、`Configure.swift`；依赖加 `vapor/jwt-kit` 5.9.2（RS256 签名）和 AsyncHTTPClient |
+| 网关 | `push.py`（`check_registration` 认 `platform: android`、`RelayClient.register` 发 Android 的体、`call_token`/`text_token` 选令牌）、`identity.py`（三种令牌都没了才删登记）、`gateway.py`（`peers` 多显示 `fcm`） |
+| Android 原生 | `LinkPush.kt`（令牌、`pushInfo`、收到消息；`LinkMessagingService`）、`PushSeal.kt`（解密与读消息，JVM 测试）、`CallPlan.kt` / `TelecomCalls.kt`（推送来的待确认来电）、`LinkNotifications.kt`（`push-sms`）、`app/google-services.json` |
+| Dart | 不变：`LinkCapabilities.android.pushes` 改为真，`PushRegistration` 照 iOS 的流程走 |
+
+### 13.2 为什么用原生 FirebaseMessagingService，不用 FlutterFire
+
+两者都是官方 SDK（这里用 Firebase BoM 35.3.0 的 `firebase-messaging`，Gradle 插件 `com.google.gms.google-services` 4.6.0 读 `google-services.json`）。选原生，是因为现有结构：
+
+- Flutter 引擎在 `LinkApplication` 里，进程一起来 Dart 就跑、去连手机。FlutterFire 的后台消息在另一个后台 isolate（另一个引擎）里回调，拿不到主 isolate 的 `PhoneLink`，还要再建一套。
+- 唤醒要在 Dart 之前做：高优先级消息给的“后台可启动前台服务”的窗口只有几秒，`LinkService.start(ctx, "push")` 在 `onMessageReceived` 里直接调。
+- 推送的 Dart 接口 iOS 已经有了（`pushInfo` / `pushChanged` / `pushWake` / `pushWoken`），原生照着实现，`PushRegistration` 一行不改，iOS 和 Android 走同一段代码。FlutterFire 要在 Dart 里另起一套令牌和消息接口，还会把 `firebase_core` 带进 macOS 和 iOS 的构建。
+- 解密、短信通知和响铃都在原生（Telecom、通知），和 iOS 的 PushKit、通知服务扩展在原生一样。
+
+`google-services.json`（项目 `rungic-link`，包名 `com.rungic.link`）提交在 `android/app/` 下：Firebase 的说明是 Firebase 服务的 API 密钥“可以放进代码和提交的配置文件”（https://firebase.google.com/docs/projects/api-keys），这个文件里只有项目号、应用 id 和这样的 API 密钥。
+
+### 13.3 中继
+
+- 服务账号文件：环境变量 `FCM_SERVICE_ACCOUNT`；不设时用 `/opt/rungic-push-relay/fcm-service-account.json`（有这个文件才开 Android 推送），`off` 关掉。设了但读不了，中继不启动（和 APNs 的 .p8 一样）；错误里只有路径。`FCM_PACKAGE` 是 Android 应用的包名，默认 `com.rungic.link`。没有服务账号时 Android 设备照样能登记，推送回 503，放进账号后不用重新登记。
+- 访问令牌：按 Google 的服务账号流程（https://developers.google.com/identity/protocols/oauth2/service-account#httprest），用账号的 RSA 私钥以 RS256 签一个 JWT（jwt-kit，不手写加密），`iss` 是账号邮箱、`scope` 是 `https://www.googleapis.com/auth/firebase.messaging`、`aud` 是账号的 `token_uri`，有效 1 小时；换来的访问令牌一直用到过期前 1 分钟，同一时刻只取一次；FCM 回 401 时丢掉缓存，下次重取。
+- 消息（FCM HTTP v1 `projects/{project}/messages:send`，https://firebase.google.com/docs/reference/fcm/rest/v1/projects.messages/send），只有 `data`，没有 `notification`（应用自己显示）：
+
+```
+来电：{"token", "data": {"v": "1", "kind": "call", "call": "<通话 id>", "sealed": "…"}, "android": {"priority": "HIGH", "ttl": "60s"}}
+短信：{"token", "data": {"v": "1", "kind": "sms", "count": "1", "sealed": "…"}, "android": {"priority": "HIGH", "ttl": "86400s"}}
+```
+
+  来电的 TTL 60 秒：一通来电响一分钟左右，更晚送到只会响一通已经结束的电话（APNs 的 VoIP 推送是 `expiration 0`，FCM 的 0 表示不能马上送到就丢掉，所以取 60 秒）。短信和 APNs 一样 24 小时。
+- FCM 的错误（https://firebase.google.com/docs/reference/fcm/rest/v1/ErrorCode）：`UNREGISTERED`、`INVALID_ARGUMENT`、`SENDER_ID_MISMATCH` 说明这个令牌对本项目没用了，删掉令牌、回 410 `token_invalid`（和 APNs 的 `BadDeviceToken` 一样）；别的错回 502 `fcm_error`；连不上 FCM 或取不到访问令牌（网络）回 503。日志行多一个 `fcm`（FCM 的 HTTP 状态），`reason` 是 FCM 的错误码；不记令牌、访问令牌和 `sealed`。
+- `relay.json`：Android 设备的记录多一个 `fcmToken`（`environment` 记 `production`，不用）；iPhone 的记录不写这个字段，旧文件照常读。
+- `rungic-push-relay fcm-check`：用配置的服务账号给一个编出来的令牌发一条，FCM 回 `INVALID_ARGUMENT` 或 `UNREGISTERED` 就说明账号、项目和权限都对，退出 0。
+
+### 13.4 网关
+
+- `push.register` 多一种：`{platform: "android", fcmToken, topic: "com.rungic.link", sealKey, away: false}`。没有 `platform` 就是 iPhone，字段和以前一样；旧网关不认识 Android 的登记，回 `invalid`，应用照常连着。
+- 推给谁、什么时候推和 iPhone 一样（§5.2）：没有它的连接（或报了 `away`）时，新响铃的来电和每条短信都推，加密也一样（§7）。Android 应用在后台时连接还在（`LinkService`），不报 `away`，所以连着就不推。
+
+### 13.5 Android 应用
+
+- `LinkPush` 启动时向 Firebase 要令牌，变了就 `pushChanged`；`pushInfo` 第一次时生成这台设备的 32 字节密钥（存在 `SecretStore`，即 Android Keystore 加密的私有存储），返回上面的登记。日志里的令牌只留头尾 6 个字符。
+- 高优先级消息到 `LinkMessagingService.onMessageReceived`：已配对就先 `LinkService.start(ctx, "push")`（高优先级 FCM 是后台启动前台服务的例外之一，https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start），再到主线程处理。进程若是为这条消息才起来的，`LinkApplication` 已经建好了 Flutter 引擎，Dart 照常连手机。
+- 来电：`TelecomCalls.pushed` 立刻响（CallStyle 通知和 Telecom 的来电，号码解得开就显示，解开了但号码是空的显示“未知号码”，解不开显示“来电”，和 `CallKitCalls.update(number:)` 一样），然后 `pushWake {call, seq}` 给 Flutter——和 iOS 的 `reportPushed` 加 `pushWake` 一样。`CallPlan` 照 `CallKitCalls` 的规则：连上后的列表里有它就确认（号码换成手机给的）；推送之后要的列表（`seen ≥ seq`）里没有，就以对方挂断结束；10 秒没确认就结束，通知“连不上手机，这通来电没法在这里接”；确认前的接听、拒接先记下，确认后再发给手机（一分钟后作废）。
+- 几台手机（docs/123“电脑端：几台手机”）：每台手机的网关各自登记、各自推，密钥是这台设备身份的，只有一个。推送里没有手机，所以和 iOS 一样：收到推送每台都重新连、重新要列表；推送来的来电的通知标题先是“来电”（不带手机名），转正时补上成“来电 · 手机名”（`CallPlan.Step.Confirmed.phone`）。
+- 短信：用密钥解开，照通知服务扩展的样子显示：有名字时标题是名字、号码在下面（`setSubText`），否则标题是号码；解不开是“Rungic Link / 新短信”。和 iOS 一样没有“回复”按钮，点开是应用。
+- 有了 FCM，不再直接请求电池优化豁免：Google Play 只许不能用 FCM 的应用用 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`（https://developer.android.com/training/monitoring-device-state/doze-standby#exemption-cases）。清单去掉了 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，连上手机后的一次性询问也去掉了；设置 › 后台运行 还在，点“去设置”打开系统的电池优化列表。
+
+### 13.6 和 iPhone 还不一样的地方
+
+| 差别 | 在哪里 | 原因 |
+|---|---|---|
+| 推送令牌是一个 FCM 令牌，没有 VoIP / 提醒两种，也没有 sandbox / production | `push.py` `check_registration`；`LinkPush.kt` `info` | 系统：FCM 只有一种注册令牌，不分环境（https://firebase.google.com/docs/cloud-messaging/android/client） |
+| Android 不报 `away` | `LinkPush.kt` `info`（`away: false`） | 系统：iOS 挂起后台应用；Android 上 `LinkService` 让连接在后台一直开着（docs/123） |
+| 推送都是 data 消息，短信通知由应用自己发，不是中继发通知再由扩展改写 | `FCM.swift` `AndroidNotifications`；`LinkPush.kt` `received` | 系统：Android 上带 `notification` 的消息在应用后台时由系统直接显示，应用来不及解密（https://firebase.google.com/docs/cloud-messaging/android/receive-messages） |
+| 来电推送的 TTL 是 60 秒，iOS 是 0 | `FCM.swift` `AndroidNotifications.callTTL` | 我们的选择：FCM 的 TTL 0 在设备睡着时直接丢弃（https://firebase.google.com/docs/cloud-messaging/customize-messages/setting-message-lifespan：“a ttl value of 0 means messages that can't be delivered immediately are discarded”），60 秒覆盖一通来电响的时间 |
+| 推送来的来电不需要“每条都报一通来电” | `CallPlan.kt` `pushed`（已在响或被拒的不再响） | 系统：iOS 的 PushKit 要求每条 VoIP 推送都报给 CallKit，Telecom 没有这个要求；用户看到的一样 |
+| 短信推送也会拉起连接（`LinkService.start`） | `LinkPush.kt` `LinkMessagingService.onMessageReceived` | 我们的选择（Alice 的任务书：高优先级消息唤醒连接）；iOS 的提醒推送不唤醒应用。用户看不到差别，连上后短信页是新的 |
+| 设置里有“后台运行”（电池优化、厂商自启动） | `settings_page.dart` `_backgroundSection` | 系统：电池优化和厂商的自启动开关只有 Android 有（https://developer.android.com/training/monitoring-device-state/doze-standby） |
+| 应用被“强行停止”后收不到推送 | — | 系统：Android 不把广播（包括 FCM）发给处于停止状态的应用（https://developer.android.com/about/versions/android-3.1#launchcontrols，“Launch controls on stopped applications”）；ColorOS 等在划掉应用时可能这样做，所以要在自启动里放行 |
+
+### 13.7 检查
+
+- 中继：`swift test` 39 个（原 27 个加 12 个 FCM），其中 FCM 的测试对本机上的假 Google（假令牌端点验证 RS256 签名和声明，假 FCM 记录消息），密钥是测试时生成的 RSA 2048。
+- 网关：`tools/tests/test_rungic_link_push.py` 多三个（Android 登记的检查、中继客户端发的 Android 体、Android 设备断开时来电和短信加密推出、连着不推、410 删登记），`test_rungic_link*.py` 105 个通过。
+- Android：`PushTest.kt`（用 `push.py` 生成的密文核对解密、短信显示、推送来的来电在 `CallPlan` 里的每一步），`gradlew :app:testDebugUnitTest` 45 个通过。
+- Dart：`push_registration_test.dart` 多一个（Android 的登记和唤醒走 iOS 同一段代码），`android_calls_test.dart` 改为“不主动请求豁免”。
+- 模拟器：**没跑成**。2026-12-23 00:43–02:26Z 在 K8 上用租用工具冷启动四次（API 36 google_apis x86_64 三次、API 34 一次，swiftshader、2 核），都在开机超时（600 秒一次、1800 秒三次）内没开完机；那段时间 K8 负载 44–77（16 核），大头是别人的 `flutter_tester` 和另外几台模拟器。证据：K17 `/var/tmp/Alice/rl-android-fcm-ev/20261223T022637Z-emulator-boot-failures.txt`。所以拿 FCM 令牌、唤醒、推送来的来电和短信在系统里的样子都没在模拟器上看过（未核）；`LinkMessagingService` 本身没有测试，测到的是它调的纯逻辑（解封、`PushMessages`、`CallPlan`）。
+
+### 13.8 在模拟器上怎么看（没跑，步骤）
+
+在 K8 上，`O=/mnt/data/tmp/Alice/rl-android-fcm-out`，应用目录里：
+
+1. 租一台带 Google Play 服务的模拟器（`google_apis` 镜像带 `com.google.android.gms`，开机后 `pm list packages | grep gms` 核对），`adb root`，装 `tool/build-android.sh x64` 出的包，`pm grant com.rungic.link android.permission.POST_NOTIFICATIONS`。
+2. 起替身网关，推送改走 adb：`ADB=~/android-sdk/platform-tools/adb python3 test/fixtures/demo_gateway.py $O/gw/state --port 47490 --push-adb <serial>`（控制口 47499）。应用里配对 `10.0.2.2:47490`。
+3. 令牌：`adb logcat -s rl-push` 里有 `FCM token xxxxxx…yyyyyy`（只留头尾 6 个字符）；模拟器从 K8 连不上 Google 时这里是错误，照实记下，不设代理。网关的 `peers` 里这台设备 `push.fcm: true`。
+4. 让连接断开但应用不处于“强行停止”：在模拟器里 `iptables -I OUTPUT -d 10.0.2.2 -p tcp --dport 47490 -j REJECT`（root），等网关记下断开。
+5. 控制口 `ring`、`sms 95555 您的验证码是 731905`：替身网关的 `AdbPush` 先 `cmd deviceidle tempwhitelist -d 10000 com.rungic.link`（代替 FCM 高优先级消息给的临时豁免），再 `am broadcast -a com.google.android.c2dm.intent.RECEIVE -n com.rungic.link/com.google.firebase.iid.FirebaseInstanceIdReceiver --es google.message_id 0:… --es kind call …`，这样进的是 Firebase SDK 自己的接收器、再到 `LinkMessagingService.onMessageReceived`，和真消息同一条路（推测：root 发的广播不受接收器要的 `com.google.android.c2dm.permission.SEND` 限制，没试过；不行就只剩直接调处理函数的仪器测试）。看：Telecom `RINGING`（`dumpsys telecom`）、通知、`rl-service: start (push)`；10 秒后（iptables 还在）通话结束并出“连不上手机……”；删掉 iptables 规则再推一次，连上后来电转正、号码是网关给的。短信：通知标题是号码（或通讯录名字）、正文是短信。
+
+### 13.9 部署和真机上的端到端（没做）
+
+中继（dmit-gia，现在的部署见 §10.1）：
+
+1. K8：`docker build -t rungic-push-relay:fcm services/rungic-push-relay`，`docker save rungic-push-relay:fcm | gzip` 传到 dmit-gia，`docker load`。
+2. 服务账号文件从 K17 经 ssh 标准输入写到 dmit-gia 的 `/opt/rungic-push-relay/fcm-service-account.json`，0600，属 uid 999（容器里的 `relay`），不进镜像、仓库和日志。
+3. `docker inspect -f '{{json .HostConfig.Binds}} {{json .Config.Env}}' rungic-push-relay` 抄下现在的参数；`docker rm -f rungic-push-relay`，用同样的参数加 `-v /opt/rungic-push-relay/fcm-service-account.json:/opt/rungic-push-relay/fcm-service-account.json:ro` 和新镜像 `docker run`（文件在默认路径，不用设 `FCM_SERVICE_ACCOUNT`）。
+4. `docker logs rungic-push-relay` 里有 `FCM: project rungic-link, Android package com.rungic.link`；`docker exec rungic-push-relay ./rungic-push-relay fcm-check`（镜像的工作目录是 `/app`） 应打印 `"reason":"INVALID_ARGUMENT"`（或 `UNREGISTERED`），退出 0。`apns-check` 照旧回 `BadDeviceToken`。
+5. 回退：用同样参数换回 `rungic-push-relay:dev`。存储格式向后兼容（只有 Android 的记录多 `fcmToken`）。推测：回退后老中继解码时忽略 `fcmToken`、再写存储时丢掉它，Android 设备的推送回 404，网关下次登记时再交给中继；没试过。
+
+网关：`push.py`、`gateway.py`、`identity.py` 放进手机的 `/usr/lib/rungic-link/rungic_link/`，重启 `rungic-link.service`。
+
+应用：`RUNGIC_RDP_NATIVE=… tool/build-android.sh arm64`。
+
+端到端：装到有 Google 服务的 Android 手机上配对；网关 `rungic-link peers` 里这台设备 `push: {fcm: true, relayed: true}`；让设备离开网关所在的局域网（换移动数据）或网关看到它断开，**不要“强行停止”应用**（停止状态的应用收不到 FCM）；给 Rungic 手机打电话、发短信；看设备上响铃（号码）、短信通知（发件人、正文），中继日志里那次推送是 `"fcm":200`。再试屏幕关着放一阵（Doze）后的来电。
+

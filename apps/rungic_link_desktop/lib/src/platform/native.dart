@@ -42,19 +42,15 @@ class PushEvent {
 
 /// What keeps the link up in the background (NativeBridge.backgroundInfo).
 class BackgroundInfo {
-  const BackgroundInfo({required this.batteryExempt, required this.prompted, this.autostart});
+  const BackgroundInfo({required this.batteryExempt, this.autostart});
 
   factory BackgroundInfo.fromMap(Map<Object?, Object?> map) => BackgroundInfo(
     batteryExempt: map['batteryExempt'] == true,
-    prompted: map['prompted'] == true,
     autostart: map['autostart'] as String?,
   );
 
   /// Left out of battery optimisation (Doze does not cut its network).
   final bool batteryExempt;
-
-  /// The one-time question was asked.
-  final bool prompted;
 
   /// Where this maker's own autostart switch is, in plain words; null when the maker has none known.
   final String? autostart;
@@ -204,8 +200,8 @@ class NativeBridge {
 
   // ---- Staying connected in the background (Android, LinkCapabilities.backgroundCare) ----
 
-  /// Battery optimisation, whether the one-time question was asked, and where the maker's
-  /// autostart switch is (android/…/BackgroundCare.kt); null where the native half has none.
+  /// Battery optimisation and where the maker's autostart switch is (android/…/BackgroundCare.kt);
+  /// null where the native half has none.
   Future<BackgroundInfo?> backgroundInfo() async {
     try {
       final info = await _channel.invokeMethod<Map<Object?, Object?>>('backgroundInfo');
@@ -217,11 +213,9 @@ class NativeBridge {
     }
   }
 
-  /// The system's dialog that lets Link run without battery optimisation; false when nothing opened.
-  Future<bool> askBatteryExemption() async => await _channel.invokeMethod<bool>('backgroundAsk') ?? false;
-
-  /// The one-time question has been asked (answered or not): not asked again.
-  Future<void> markBackgroundPrompted() => _channel.invokeMethod('backgroundPrompted');
+  /// The system's battery-optimisation list, where Link can be left out of it; false when nothing
+  /// opened. Not the one-tap request: with FCM, Google Play does not allow it (docs/123).
+  Future<bool> openBatterySettings() async => await _channel.invokeMethod<bool>('backgroundAsk') ?? false;
 
   /// This app's page in the system settings (where makers keep their autostart switches).
   Future<void> openAppSettings() => _channel.invokeMethod('openAppSettings');

@@ -13,36 +13,29 @@ import android.util.Log
  * Staying connected while Link is not on screen (docs/123 "Android：常驻"), beyond LinkService
  * itself: Android's battery optimisation (Doze and App Standby cut the network of an app that is
  * not exempt; https://developer.android.com/training/monitoring-device-state/doze-standby), and the
- * autostart setting some makers add on top ([Autostart]). Dart (lib/src/app/background_care.dart)
- * asks once, in plain words, and keeps the switch under 设置; this side reports and opens the
- * system's own pages, nothing else.
+ * autostart setting some makers add on top ([Autostart]). Settings' 后台运行 (Dart,
+ * lib/src/app/background_care.dart) shows them; this side reports and opens the system's own
+ * pages, nothing else.
  *
- * The exemption is asked for with ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, the system's
- * one-tap dialog. Google Play allows it only for apps whose core function Doze breaks and that
- * cannot use FCM; Link has no FCM yet (docs/123), and a store build that has it should open the
- * settings list (ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) instead.
+ * Calls and texts reach a Link whose connection Android cut through FCM (LinkPush), so the app no
+ * longer asks for the exemption itself: Google Play lets only apps that cannot use FCM ask with
+ * ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+ * (https://developer.android.com/training/monitoring-device-state/doze-standby#exemption-cases).
+ * 后台运行 opens the system's list (ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), where the person
+ * can exempt Link to keep the link itself up.
  */
 class BackgroundCare(private val app: LinkApplication) {
-    private val prefs = app.getSharedPreferences("background", Context.MODE_PRIVATE)
     private val power = app.getSystemService(PowerManager::class.java)
 
     fun batteryExempt(): Boolean = power.isIgnoringBatteryOptimizations(app.packageName)
 
     fun info(): Map<String, Any?> = mapOf(
         "batteryExempt" to batteryExempt(),
-        "prompted" to prefs.getBoolean(KEY_PROMPTED, false),
         "autostart" to Autostart.pointer(Build.MANUFACTURER, Build.BRAND),
     )
 
-    fun markPrompted() = prefs.edit().putBoolean(KEY_PROMPTED, true).apply()
-
-    /** The system's dialog asking to let Link run unrestricted; false when already exempt or
-     * nothing could be opened. */
-    fun askBatteryExemption(): Boolean {
-        if (batteryExempt()) return false
-        val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", app.packageName, null))
-        return open(ask) || open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-    }
+    /** The system's battery-optimisation list; false when it could not be opened. */
+    fun openBatterySettings(): Boolean = open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
 
     /** The app's page in Settings, where the makers keep their autostart switches. */
     fun openAppDetails() {
@@ -60,7 +53,6 @@ class BackgroundCare(private val app: LinkApplication) {
 
     private companion object {
         const val TAG = "rl-background"
-        const val KEY_PROMPTED = "prompted"
     }
 }
 

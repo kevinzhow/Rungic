@@ -21,13 +21,23 @@ line per connection:
 Call audio: the downlink is a 440 Hz tone (s16le, 24 kHz, mono, 20 ms writes), the uplink is
 counted and its level printed once a second, so both directions can be seen flowing.
 --rdp points the desktop at a real RDP server (e.g. weston --backend=rdp) whose TLS certificate is
---rdp-cert; desktop.session then gives its fingerprint and the emulator-sized geometry."""
+--rdp-cert; desktop.session then gives its fingerprint and the emulator-sized geometry.
+
+--push-adb SERIAL: pushes (docs/125) on an Android emulator without the relay and FCM. The gateway
+decides and seals as it does for the relay; each push is then delivered as FCM's own broadcast
+(com.google.android.c2dm.intent.RECEIVE to the app's FirebaseInstanceIdReceiver) by adb as root,
+after `cmd deviceidle tempwhitelist`, the temporary allowlist a high-priority FCM message gets.
+Without it pushes are off, and nothing ever reaches the deployed relay."""
 import argparse
 import asyncio
 import json
 import math
+import os
+import shlex
 import socket
 import struct
+import subprocess
+import uuid
 import sys
 import threading
 import time
@@ -236,6 +246,46 @@ class Printing(pairing.AutoConfirmer):
         print(json.dumps({'finished': request.code, 'paired': paired, 'at': time.strftime('%H:%M:%SZ', time.gmtime())}), flush=True)
 
 
+class AdbPush:
+    """The relay client's interface (push.RelayClient), delivering to an emulator through adb."""
+    pin = 'adb'
+    package = 'com.rungic.link'
+
+    def __init__(self, serial, adb=None):
+        self.serial, self.adb = serial, adb or os.environ.get('ADB', 'adb')
+
+    def shell(self, *words):
+        return subprocess.run([self.adb, '-s', self.serial, 'shell', ' '.join(shlex.quote(w) for w in words)],
+                              capture_output=True, text=True, timeout=20)
+
+    def register(self, device, data):
+        return 204, None
+
+    def unregister(self, device):
+        return 204, None
+
+    def deliver(self, data):
+        self.shell('cmd', 'deviceidle', 'tempwhitelist', '-d', '10000', self.package)
+        words = ['am', 'broadcast', '-a', 'com.google.android.c2dm.intent.RECEIVE',
+                 '-n', f'{self.package}/com.google.firebase.iid.FirebaseInstanceIdReceiver',
+                 '--es', 'google.message_id', f'0:{uuid.uuid4().hex}', '--es', 'google.delivered_priority', 'high',
+                 '--es', 'google.original_priority', 'high', '--es', 'from', 'adb']
+        for key, value in data.items():
+            if value is not None:
+                words += ['--es', key, str(value)]
+        result = self.shell(*words)
+        print(json.dumps({'pushed': data.get('kind'), 'call': data.get('call'), 'at': time.strftime('%H:%M:%SZ', time.gmtime()),
+                          'am': result.stdout.strip().splitlines()[-1:] or result.stderr.strip()[:200]},
+                         ensure_ascii=False), flush=True)
+        return 200, {'fcmId': 'adb'}
+
+    def call(self, device, call_id, sealed=None):
+        return self.deliver({'v': '1', 'kind': 'call', 'call': call_id, 'sealed': sealed})
+
+    def sms(self, device, count, sealed=None):
+        return self.deliver({'v': '1', 'kind': 'sms', 'count': count, 'sealed': sealed})
+
+
 def control(phone, port):
     server = socket.create_server(('127.0.0.1', port))
     while True:
@@ -264,6 +314,8 @@ def main():
     parser.add_argument('--name', default='G100', help='what the phone calls itself (hello, pairing)')
     parser.add_argument('--rdp', default=None)
     parser.add_argument('--rdp-cert', default=None)
+    parser.add_argument('--push-adb', default=None, metavar='SERIAL',
+                        help='deliver pushes to this emulator through adb (FCM\'s broadcast), not the relay')
     parser.add_argument('--confirm-after', type=float, default=0.0, metavar='SECONDS',
                         help='the phone confirms a pairing this long after showing its digits')
     args = parser.parse_args()
@@ -281,7 +333,8 @@ def main():
     backends = Backends(device=device, sms=sms, calls=calls, desktop=DemoDesktop(args.rdp_cert))
     sources = [events.SmsPoller(sms, interval=1.0), events.CallPoller(calls, interval=0.5), events.DevicePoller(device)]
     gateway = Gateway(Paths(root / 'config', root / 'state', root / 'run'), backends, name=args.name,
-                      host='127.0.0.1', port=args.port, rdp=rdp or ('127.0.0.1', 9), sources=sources, control=False)
+                      host='127.0.0.1', port=args.port, rdp=rdp or ('127.0.0.1', 9), sources=sources, control=False,
+                      push_client=AdbPush(args.push_adb) if args.push_adb else None)
     gateway.confirmer = Printing(after=args.confirm_after, grants=['sms', 'calls', 'desktop'])
     threading.Thread(target=control, args=(phone, args.port + 9), daemon=True).start()
     loop = asyncio.new_event_loop()

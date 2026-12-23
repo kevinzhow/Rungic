@@ -53,9 +53,7 @@ Future<void> main() async {
     discovery: discovery,
     phones: phones,
     capabilities: can,
-    background: can.backgroundCare
-        ? BackgroundCare.watching(phones.activity, () => phones.anyOnline, native)
-        : null,
+    background: can.backgroundCare ? BackgroundCare(native) : null,
   );
   await discovery.start();
   await phones.start();

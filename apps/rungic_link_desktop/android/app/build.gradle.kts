@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+    id("com.google.gms.google-services")
 }
 
 android {
@@ -54,7 +55,12 @@ dependencies {
     implementation("androidx.core:core-telecom:1.1.0")
     // Dispatchers.Main for TelecomCalls' coroutines (core-telecom brings coroutines-core only).
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // FCM (LinkPush): Firebase's own SDK through its BoM (https://firebase.google.com/docs/cloud-messaging/android/client).
+    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
+    implementation("com.google.firebase:firebase-messaging")
     testImplementation("junit:junit:4.13.2")
+    // JSONObject for PushMessages on the JVM (android.jar's is a stub there).
+    testImplementation("org.json:json:20240303")
 }
 
 flutter {

@@ -9,6 +9,11 @@ public final class RelayService: Sendable {
     public let store: RelayStore
     public let limiter: RateLimiter
     public let clients: APNSClients
+    /// Android pushes; nil when the relay has no FCM service account (registrations are kept, pushes
+    /// answer 503 until it has one).
+    public let fcm: (any FCMSending)?
+    /// The Android app's package, the `topic` of an Android registration.
+    public let androidPackage: String
     public let identity: any ClientIdentifying
     public let sink: any LogSink
     public let now: @Sendable () -> Date
@@ -19,6 +24,8 @@ public final class RelayService: Sendable {
         store: RelayStore,
         limiter: RateLimiter = RateLimiter(),
         clients: APNSClients,
+        fcm: (any FCMSending)? = nil,
+        androidPackage: String = RelayConfig.defaultAndroidPackage,
         identity: any ClientIdentifying,
         sink: any LogSink = StdoutSink(),
         now: @escaping @Sendable () -> Date = { Date() }
@@ -28,6 +35,8 @@ public final class RelayService: Sendable {
         self.store = store
         self.limiter = limiter
         self.clients = clients
+        self.fcm = fcm
+        self.androidPackage = androidPackage
         self.identity = identity
         self.sink = sink
         self.now = now
@@ -44,11 +53,14 @@ public func installRelay(on app: Application, service: RelayService) {
 
 // MARK: - Bodies
 
+/// An iPhone: `voipToken` and/or `alertToken`, the app's bundle id and the APNs environment.
+/// An Android app: `fcmToken` and its package; no APNs tokens, no environment.
 struct DeviceBody: Content {
     var voipToken: String?
     var alertToken: String?
+    var fcmToken: String?
     var topic: String
-    var environment: String
+    var environment: String?
 }
 
 struct CallBody: Content {
@@ -61,8 +73,10 @@ struct SMSBody: Content {
     var sealed: String?
 }
 
+/// `apnsId` for an iPhone, `fcmId` (FCM's message name) for an Android app.
 struct PushResult: Content {
-    var apnsId: String
+    var apnsId: String?
+    var fcmId: String?
 }
 
 struct HealthBody: Content {
@@ -93,6 +107,18 @@ enum Validate {
             throw RelayError.invalid("\(name) must be hex, even length, 32 to 400 characters")
         }
         return lower
+    }
+
+    /// FCM registration tokens are opaque: URL-safe base64 characters and ':', 32...4096 characters.
+    static func fcmToken(_ raw: String) throws -> String {
+        let allowed = raw.utf8.allSatisfy {
+            (0x30...0x39).contains($0) || (0x41...0x5a).contains($0) || (0x61...0x7a).contains($0)
+                || $0 == 0x2d || $0 == 0x5f || $0 == 0x3a
+        }
+        guard (32...4096).contains(raw.utf8.count), allowed else {
+            throw RelayError.invalid("fcmToken must be 32 to 4096 characters of A-Z a-z 0-9 - _ :")
+        }
+        return raw
     }
 
     static func sealed(_ raw: String?) throws -> String? {
@@ -133,6 +159,22 @@ struct RelayRoutes: Sendable {
         let gateway = try authenticate(req)
         let device = try deviceParameter(req)
         let body = try req.content.decode(DeviceBody.self)
+        if let fcm = body.fcmToken {
+            guard body.voipToken == nil, body.alertToken == nil else {
+                throw RelayError.invalid("an Android device has fcmToken only")
+            }
+            let token = try Validate.fcmToken(fcm)
+            guard body.topic == service.androidPackage else {
+                throw RelayError.invalid("topic does not match this relay's Android package")
+            }
+            try await admit(req, gateway: gateway)
+            try await limit(req, [deviceChangeRule(gateway)])
+            try await service.store.upsert(DeviceRecord(
+                gateway: gateway, device: device, voipToken: nil, alertToken: nil, fcmToken: token,
+                topic: body.topic, environment: .production, updated: service.now()
+            ))
+            return .noContent
+        }
         let voip = try Validate.token(body.voipToken, name: "voipToken")
         let alert = try Validate.token(body.alertToken, name: "alertToken")
         guard voip != nil || alert != nil else {
@@ -141,7 +183,7 @@ struct RelayRoutes: Sendable {
         guard body.topic == service.topic else {
             throw RelayError.invalid("topic does not match this relay")
         }
-        guard let environment = PushEnvironment(rawValue: body.environment) else {
+        guard let environment = body.environment.flatMap(PushEnvironment.init(rawValue:)) else {
             throw RelayError.invalid("environment must be production or sandbox")
         }
         try await admit(req, gateway: gateway)
@@ -174,7 +216,7 @@ struct RelayRoutes: Sendable {
         let sealed = try Validate.sealed(body.sealed)
         try await admit(req, gateway: gateway)
         guard let record = await service.store.device(gateway: gateway, device: device),
-              let token = record.voipToken
+              let token = record.voipToken ?? record.fcmToken
         else { throw RelayError.notFound }
         let limits = service.limits
         try await limit(req, [
@@ -182,6 +224,9 @@ struct RelayRoutes: Sendable {
             .init(key: "call-d|\(gateway)", limit: limits.callsPerDay, window: 86400),
             globalRule(),
         ])
+        if record.isAndroid {
+            return try await sendFCM(req, AndroidNotifications.call(token: token, call: body.call, sealed: sealed), record: record)
+        }
         let notification = RelayNotifications.call(appTopic: service.topic, call: body.call, sealed: sealed, apnsID: UUID())
         let outcome = await PushSender.sendCall(notification, token: token, client: service.clients.client(for: record.environment))
         return try await finish(req, outcome: outcome, record: record, kind: .voip, token: token)
@@ -198,7 +243,7 @@ struct RelayRoutes: Sendable {
         let sealed = try Validate.sealed(body.sealed)
         try await admit(req, gateway: gateway)
         guard let record = await service.store.device(gateway: gateway, device: device),
-              let token = record.alertToken
+              let token = record.alertToken ?? record.fcmToken
         else { throw RelayError.notFound }
         let limits = service.limits
         try await limit(req, [
@@ -206,6 +251,9 @@ struct RelayRoutes: Sendable {
             .init(key: "sms-d|\(gateway)", limit: limits.smsPerDay, window: 86400),
             globalRule(),
         ])
+        if record.isAndroid {
+            return try await sendFCM(req, AndroidNotifications.sms(token: token, count: body.count, sealed: sealed), record: record)
+        }
         let notification = RelayNotifications.sms(
             appTopic: service.topic, count: body.count, sealed: sealed, now: service.now(), apnsID: UUID()
         )
@@ -259,6 +307,30 @@ struct RelayRoutes: Sendable {
         .init(key: "global-s", limit: service.limits.pushesPerSecond, window: 1)
     }
 
+    /// One FCM message; a token FCM no longer takes is dropped as APNs' are (410 `token_invalid`).
+    private func sendFCM(_ req: Request, _ message: FCMMessage, record: DeviceRecord) async throws -> PushResult {
+        guard let fcm = service.fcm else {
+            throw RelayError(.serviceUnavailable, "unavailable", "this relay has no FCM service account")
+        }
+        switch await fcm.send(message) {
+        case .sent(let name):
+            req.logInfo.update { $0.fcmStatus = 200 }
+            return PushResult(apnsId: nil, fcmId: name)
+        case .rejected(let status, let reason):
+            req.logInfo.update {
+                $0.fcmStatus = status
+                $0.apnsReason = reason
+            }
+            if let reason, FCMClient.invalidTokenCodes.contains(reason) {
+                try await service.store.removeToken(gateway: record.gateway, device: record.device, kind: .fcm, token: message.token)
+                throw RelayError(.gone, "token_invalid", reason)
+            }
+            throw RelayError(.badGateway, "fcm_error", reason ?? "FCM HTTP \(status)")
+        case .unreachable:
+            throw RelayError(.serviceUnavailable, "unavailable", "FCM unreachable")
+        }
+    }
+
     private func finish(
         _ req: Request, outcome: PushOutcome, record: DeviceRecord, kind: TokenKind, token: String
     ) async throws -> PushResult {
@@ -268,7 +340,7 @@ struct RelayRoutes: Sendable {
                 $0.apnsStatus = 200
                 $0.apnsID = apnsID
             }
-            return PushResult(apnsId: apnsID)
+            return PushResult(apnsId: apnsID, fcmId: nil)
         case .rejected(let status, let reason):
             req.logInfo.update {
                 $0.apnsStatus = status
