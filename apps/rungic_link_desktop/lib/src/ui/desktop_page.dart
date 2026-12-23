@@ -477,17 +477,13 @@ class _DesktopPageState extends State<DesktopPage> {
     ),
   );
 
-  /// A route of its own, outside LinkShell: the page paints its ground (the picture's hole is
-  /// cleared in it, RungicFrame.seeThrough), keeps off the system's bars and stays above the soft
-  /// keyboard (zero on a Mac).
+  /// A route of its own, outside LinkShell, in its own REdgeFrame: the frame paints the ground
+  /// under the system's bars (the picture's hole is cleared in it, RungicFrame.seeThrough); the
+  /// header, the picture and its toolbar stay in the safe area, above the soft keyboard. Not
+  /// immersive: the system's bars stay, so an edge swipe on the picture is never taken by the
+  /// system first and 返回 / Home keep working as everywhere else (docs/123 “边到边”).
   @override
-  Widget build(BuildContext context) => ColoredBox(
-    color: RungicTheme.of(context).colors.background,
-    child: Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: SafeArea(child: _page()),
-    ),
-  );
+  Widget build(BuildContext context) => REdgeFrame(body: _page());
 
   Widget _page() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,

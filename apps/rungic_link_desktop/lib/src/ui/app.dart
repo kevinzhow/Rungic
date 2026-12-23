@@ -1,5 +1,6 @@
 import 'package:charcoal_ui/charcoal_ui.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app/call_center.dart';
 import '../app/sms_center.dart';
@@ -76,7 +77,9 @@ class RungicFrame extends StatelessWidget {
     final tokens = dark ? RungicTokens.darkTokens : RungicTokens.lightTokens;
     return RungicTheme(
       tokens: tokens,
-      child: ValueListenableBuilder<int>(
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: systemBarsStyle(tokens),
+        child: ValueListenableBuilder<int>(
         valueListenable: seeThrough,
         builder: (context, holes, child) => ColoredBox(
           color: holes > 0 ? tokens.colors.background.withValues(alpha: 0) : tokens.colors.background,
@@ -87,6 +90,27 @@ class RungicFrame extends StatelessWidget {
           child: Material(type: MaterialType.transparency, child: child),
         ),
       ),
+      ),
+    );
+  }
+
+  /// The system's bars over every page (docs/123 “边到边”): see-through, so the grounds REdgeFrame
+  /// paints under them show (no scrim on Android's three-button bar either: every page has a
+  /// token ground there, never content scrolling under it), with icons dark on the light look and
+  /// light on the dark one. iOS reads only statusBarBrightness; a Mac has no such bars.
+  static SystemUiOverlayStyle systemBarsStyle(RungicTokens tokens) {
+    final dark = tokens.dark;
+    final clear = rungicClear(tokens.colors.background);
+    final icons = dark ? Brightness.light : Brightness.dark;
+    return SystemUiOverlayStyle(
+      statusBarColor: clear,
+      statusBarIconBrightness: icons,
+      statusBarBrightness: dark ? Brightness.dark : Brightness.light,
+      systemStatusBarContrastEnforced: false,
+      systemNavigationBarColor: clear,
+      systemNavigationBarDividerColor: clear,
+      systemNavigationBarIconBrightness: icons,
+      systemNavigationBarContrastEnforced: false,
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -19,6 +20,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final native = NativeBridge();
   final can = LinkCapabilities.current();
+  // Edge to edge on every Android the app runs on (minSdk 29), as Android 15 and later already are.
+  if (can.askEdgeToEdge) await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   final identity = await loadIdentity(native.keychain);
   final support = await getApplicationSupportDirectory();
   final discovery = LanDiscovery();
