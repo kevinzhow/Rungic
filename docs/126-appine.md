@@ -14,6 +14,7 @@
 | 04-gui-default-on | 图形显示默认打开 | Rungic 构建专用 |
 | 05-desktop-display-defaults | 用户没设置时：缩放 1.0、直接触控、沉浸式全屏 | Rungic 构建专用 |
 | 06-build-identity | 包名后缀 `.rungic`，名称 "Appine (Rungic)"。我们的调试签名与上游 CI 不同，必须能并装 | Rungic 构建专用 |
+| 07-alsa-capture | 录音：ALSA 采集设备 `pcmC0D0c`（16 个子流，READI/read/mmap，Linux 的开始、溢出、暂停、排空规则），安卓端每个子流开一个 AAudio 输入流（VOICE_RECOGNITION）。清单声明 RECORD_AUDIO，但应用不弹授权框：没授权时打开设备返回 EACCES，在系统设置里给麦克风权限（或 `pm grant`）后下一次打开即生效。后台录音没做 | Pending（可以送上游） |
 
 为什么要补 01–03：KWin 6.6.6 的嵌套 Wayland 后端发现宿主缺 wp_single_pixel_buffer_manager_v1、zwp_pointer_constraints_v1 或 wp_presentation 中的任何一个，就拒绝启动（KWin `src/backends/wayland/wayland_display.cpp:252-271`）。我们的 `--android-host` 后端也先调用同一个检查（`packages/kwin/debian/patches/rungic/android-backend.patch:406-410`）。上游 master 只广播 11 个 global，这三个都没有（X70 上用 wayland-info 测过；源码 `core/wayland/src/protocol.rs:46-102`）。KWin 要等到 `presented` 才认为一帧结束，只有帧回调不够（`wayland_output.cpp:211-231,327-333`）。
 
@@ -77,6 +78,6 @@ K8 上，在 8G 内存上限、4 个 worker 的条件下，从零构建约 4 分
 ## 5. 待办与差距
 
 - Rungic 这边：写一个不靠 systemd 的会话启动脚本（`desktop/session` 依赖 `systemctl --user`，Appine 不跑 systemd）；GPU 环境用 CPU 合成；PulseAudio 改接 Appine 的 ALSA（`module-alsa-sink`），不再走 Termux 隧道。
-- Appine 这边，以后再做：dmabuf/PRIME 与客体 GL（L）；录音（M）；通用的宿主 socket 注册，让 `platform.sock` 和 `\0com.rungic.device.v1` 不改代码就能用（M）。
+- Appine 这边，以后再做：dmabuf/PRIME 与客体 GL（L）；录音已有补丁 07，还没上真机；通用的宿主 socket 注册，让 `platform.sock` 和 `\0com.rungic.device.v1` 不改代码就能用（M）。
 - 需要 root 的功能（锁屏、投屏、通话音频、DeviceDaemon）在 Appine 版里关闭。
 - 许可证：凡是和 Appine 一起编进 APK 的 Rungic 代码，都要用与 AGPL 兼容的许可证（Kevin 定）。
