@@ -42,7 +42,39 @@ K8 上，在 8G 内存上限、4 个 worker 的条件下，从零构建约 4 分
 - GPU：`/dev/dri/renderD128` 上的 Venus 能用，报出 `Virtio-GPU Venus (Adreno (TM) 829)`，Mesa 26.1.6。EGL/GL 只有 llvmpipe；gbm 报 `virtio_gpu: driver missing`；强制用 Zink 也落回 llvmpipe；`vkcube --wsi wayland` 段错误。所以 KWin 和 Qt 只能用 CPU 合成（`KWIN_COMPOSE=Q`，`QT_QUICK_BACKEND=software`）。
 - 音频：声卡 "Appine Virtual Audio"，播放设备 pcmC0D0p 有 16 个子流。没有录音设备。
 
-## 4. 待办与差距
+## 5. X70 上的运行结果（2026-12-23 05:49–06:13Z）
+
+**第 0 步：上游 CI 调试包，不改 Appine。**
+- foot 能在 Appine 窗口里出像素。
+- 输入：轻点经虚拟触控板变成 wl_pointer 的 enter/button；`input text` 变成 wl_keyboard 按键（r、a、p、Shift+K）。
+- 上游合成器上起嵌套 KWin，报 `kwin_wayland_backend: wp_single_pixel_buffer_manager_v1 isn't supported by the host compositor` 后退出。
+- 绕道方案可以出桌面：Appine 的 rootful Xwayland（`appine-x11`，没有 glamor，走软件）→ `kwin_wayland --x11-display`（QPainter）→ plasmashell（`QT_QUICK_BACKEND=software`）。Plasma 画出了壁纸和面板（图 1）。
+- 音频：`aplay -D hw:0,0` 播 48 kHz 立体声 S16，2 s 的文件用时 1.94 s。Android 一侧看到 AAudio 播放器，uid 10383，USAGE_MEDIA，48000 Hz。`arecord` 打不开设备（没有录音设备）。
+
+**第 1 步：打上补丁的构建（`io.github.mthli.appine.rungic`，APK sha256 72c8bbab…，与上游调试包并装）。**
+- 首次启动不用改设置，图形显示就是开的（补丁 04）。
+- wayland-info 列出 15 个 global，新增 wp_presentation v2、wp_single_pixel_buffer_manager_v1、zwp_pointer_constraints_v1、zwp_relative_pointer_manager_v1。
+- Alpine 的 KWin 6.6.6 能嵌套起来，只警告缺 xdg_toplevel_icon 和 keyboard_shortcuts_inhibit。plasmashell 跑在它上面（图 2）。
+- 用我们的 KWin 6.6.6+rungic12（`kwin-wayland`、`kwin-common`、`libkwin6`、`kwin-data`，arm64 包）测 `--android-host`：
+  - 环境：guest 内的 Docker 29.9.3 跑 `ubuntu:26.04`，`--network host`，`-v /run/appine:/mnt/android-wayland`，apt 安装依赖约 4.5 分钟。
+  - 命令：`KWIN_COMPOSE=Q kwin_wayland --wayland-display=/mnt/android-wayland/wayland-0 --android-host` 能起来，日志只报缺 idle-inhibit（"idle inhibition stays local"）。
+  - foot（图 3）和 Alpine 的 plasmashell（图 4）都能显示在它上面。KWin 的 socket 放在共享的 `/run/appine` 下，guest 里的 plasmashell 才连得上。
+- CPU：
+  - 启动期间 Android 的 cpuinfo 统计到 Appine 进程 26%（嵌套 KWin + Plasma）和 60%（`--android-host` 启动）；guest 里 top 显示 plasmashell 72%、kwin_wayland 40%。
+  - 桌面静止时，SurfaceView 图层在 10 s 内没有新帧（`dumpsys SurfaceFlinger --latency`）。
+  - 有动画时的帧时间还没测。
+- 还不对的：
+  - 全屏时系统会弹一次“目前处于全屏模式”提示。
+  - 上游 KWin 在缩放 1.0 下面板很小；我们的 `--android-host` 按宿主输出缩放，面板大小正常。
+  - Plasma 缺 `org.kde.quickcharts` 等 QML 模块，个别小部件加载失败，只是缺包。
+  - 没有 Breeze 窗口装饰。
+
+![图 1 第 0 步：Xwayland 里的 KWin 与 Plasma](images/126/step0-xwayland-kwin-plasma.jpg)
+![图 2 第 1 步：嵌套 KWin 与 Plasma](images/126/step1-kwin-nested-plasma.jpg)
+![图 3 第 1 步：--android-host 与 foot](images/126/step1-android-host-foot.jpg)
+![图 4 第 1 步：--android-host 与 Plasma](images/126/step1-android-host-plasma.jpg)
+
+## 6. 待办与差距
 
 - Rungic 这边：写一个不靠 systemd 的会话启动脚本（`desktop/session` 依赖 `systemctl --user`，Appine 不跑 systemd）；GPU 环境用 CPU 合成；PulseAudio 改接 Appine 的 ALSA（`module-alsa-sink`），不再走 Termux 隧道。
 - Appine 这边，以后再做：dmabuf/PRIME 与客体 GL（L）；录音（M）；通用的宿主 socket 注册，让 `platform.sock` 和 `\0com.rungic.device.v1` 不改代码就能用（M）。
