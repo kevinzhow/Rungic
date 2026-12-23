@@ -20,15 +20,16 @@ with the kernel's mock backend: cargo test -p appine-kernel ran 974 tests
 on K8, 973 passed; the one failure,
 dbt_cache::tests::mremap_dontunmap_unchanged_exec_preserves_ro_immutable_without_flush,
 fails the same way on the base commit there. cargo ndk clippy -D warnings
-(arm64-v8a, API 30) passed for appine-android and appine-kernel. Not yet
-run on a device.
+(arm64-v8a, API 30) passed for appine-android and appine-kernel. On the
+X70, arecord -D hw:0,0 recorded a 1 kHz tone played at the same time, and
+PulseAudio in the Rungic container recorded through the card (docs/127).
 
 Origin: vendor
 Forwarded: no
 Last-Update: 2026-12-23
 X-Rungic-Status: Pending
-X-Rungic-Tests: L1: cargo test -p appine-kernel capture_open_permission_slots_and_pcm_info_direction capture_rw_reads_mock_frames_in_all_six_formats_and_advances_hw_ptr capture_xrun_freewheel_rewind_forward_pause_drain_and_drop capture_mmap_sync_ptr_and_pollin_epoll devices_proc_sys_present_only_with_audio_backend control_mixer_tlv_chmap_and_events_across_two_fds; runtime: 5 s arecord round trip on the X70 (docs/126)
-X-Rungic-Docs: docs/126
+X-Rungic-Tests: L1: cargo test -p appine-kernel capture_open_permission_slots_and_pcm_info_direction capture_rw_reads_mock_frames_in_all_six_formats_and_advances_hw_ptr capture_xrun_freewheel_rewind_forward_pause_drain_and_drop capture_mmap_sync_ptr_and_pollin_epoll devices_proc_sys_present_only_with_audio_backend control_mixer_tlv_chmap_and_events_across_two_fds; runtime: 5 s arecord round trip on the X70 (docs/127)
+X-Rungic-Docs: docs/127
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .agents/maps/android/build.md              |   4 +-

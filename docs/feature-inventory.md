@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 170 条功能、786 条体验，其中 737 条有检查。
+共 171 条功能、790 条体验，其中 741 条有检查。
 
 ## Agent 能力
 
@@ -3125,6 +3125,23 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - 宿主合成器的单元测试依赖 Android（oboe、NDK），只能交叉编译后经 adb 在手机上跑。 [docs/72-kwin-android-host-isolation.md](../docs/72-kwin-android-host-isolation.md)
 
 文档：[docs/94-build-fingerprints.md](../docs/94-build-fingerprints.md)
+
+#### 不用 root，在 Appine 里跑 Rungic 桌面（实验）
+
+`install.appine-mode` · 依赖安卓 — 没有 root 的手机上装 Appine 的 Rungic 构建（包名后缀 .rungic），在它的 Linux 用户态里跑 Rungic 的 Plasma Mobile 容器， KWin 用 --android-host 把画面交给 Appine 的合成器。与 root + LXC 的版本并存：Appine 的东西都在 packages/appine， 不进 LXC 版的发布。
+
+- **E1** 装好 Rungic 构建的 Appine 后，图形显示默认就开着，Rungic 的移动壳在 Appine 窗口里出画面（KWin --android-host），触摸和按键能用。（人工；只能在手机上看：画面、输入都经 Appine 的安卓合成器和 Android 的窗口，只能在手机上看）
+- **E2** 给了麦克风权限后，客体里的 PulseAudio 经 Appine 的 ALSA 卡放音和录音都通，录到的就是手机麦克风的声音。（人工；只能在手机上看：声音经 AAudio 和手机的麦克风、扬声器，只能在手机上测）
+- **E3** systemd 当容器的 1 号进程时 journald 照常运行，没有失败的单元，journalctl 看得到会话日志。（人工；只能在手机上看：要在手机上的 Appine 内核里跑 systemd；AF_UNIX 时间戳的逻辑由补丁 08 自带的单元测试检查）
+- **E4** LXC 版不受影响：发布不重建 Appine，也没有哪个 Rungic 包装进 packages/appine 的文件，G100 的镜像和应用与没有 Appine 时一样。（单元测试）
+
+注意：
+- Rungic 的 Mesa 只编 freedreno（KGSL），镜像里没有 Venus 驱动；Appine 的渲染节点又缺 VK_KHR_external_memory_fd，Zink 不能经 DRM 起来，所以现在只能 CPU 合成。以后要的 Venus ICD 只能放在 packages/appine，不能改 LXC 用的 Mesa。 [docs/127-appine.md](../docs/127-appine.md)
+- Appine 的 /dev/snd/timer 只有全局系统定时器，PulseAudio 的 tsched=0 设不了软件参数（ENODEV，“No such device”），pulse.pa 用默认参数。 [docs/127-appine.md](../docs/127-appine.md)
+- bindfs 以 shell 的 uid 2000 运行，充当安卓共享存储的目录要让 uid 2000 可写，否则 rungic-user-dirs 失败，会话 4 次重启后停下。 [docs/127-appine.md](../docs/127-appine.md)
+- 需要 root 的功能（锁屏、投屏、通话音频、DeviceDaemon）在 Appine 版里关闭。和 Appine 一起编进 APK 的 Rungic 代码要用与 AGPL 兼容的许可证。 [docs/127-appine.md](../docs/127-appine.md)
+
+文档：[docs/127-appine.md](../docs/127-appine.md)
 
 ### 旧整包与 ROM 路线（历史）
 

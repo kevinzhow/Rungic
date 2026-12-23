@@ -22,8 +22,8 @@ Origin: vendor
 Forwarded: no
 Last-Update: 2026-12-23
 X-Rungic-Status: Pending
-X-Rungic-Tests: L1: cargo test -p appine-wayland presentation_feedback_presents_newest_commit_and_discards_superseded presentation_feedback_discarded_when_hidden_dropped_background_or_destroyed presentation_feedback_of_sync_subsurface_waits_for_parent_commit fuzz_layer_b_stateful_protocol; runtime: KWin nested on the X70 (docs/126)
-X-Rungic-Docs: docs/126
+X-Rungic-Tests: L1: cargo test -p appine-wayland presentation_feedback_presents_newest_commit_and_discards_superseded presentation_feedback_discarded_when_hidden_dropped_background_or_destroyed presentation_feedback_of_sync_subsurface_waits_for_parent_commit fuzz_layer_b_stateful_protocol; runtime: KWin nested on the X70 (docs/127)
+X-Rungic-Docs: docs/127
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .agents/maps/wayland.md                     |   4 +-

@@ -5,3 +5,4 @@ rungic/04-gui-default-on.patch
 rungic/05-desktop-display-defaults.patch
 rungic/06-build-identity.patch
 rungic/07-alsa-capture.patch
+rungic/08-unix-so-timestamp.patch
