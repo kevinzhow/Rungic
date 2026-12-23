@@ -21,6 +21,7 @@ namespace. Ports a namespace reserved itself stay reserved.
 """
 import ctypes
 import errno
+import fcntl
 import os
 import struct
 import sys
@@ -42,6 +43,7 @@ BUSY = 1.0      # seconds between passes while a rootless dockerd runs
 IDLE = 5.0      # while none does
 NO_MAP = 60.0   # while the phone has no such map
 RESCAN = 10.0   # a look at every process at least this often (Processes)
+NS_GET_USERNS = 0xb701   # ioctl(2) on a namespace: the user namespace that owns it
 
 _libc = ctypes.CDLL(None, use_errno=True)
 
@@ -224,7 +226,7 @@ class Processes:
             return None
 
     def forget(self, pid):
-        """The process went away: look again at its pid if it is still listed."""
+        """The process went away or moved: look at its pid again if it is still listed."""
         self.known.pop(pid, None)
 
     def namespaces(self):
@@ -265,37 +267,41 @@ def write_ports(path, ports):
         os.close(fd)
 
 
-DONE, GONE, FAILED = 0, 2, 1
+def hold(pid, namespace):
+    """An fd on pid's network namespace if that is still the one with this inode, else None. While
+    it is held the namespace is not freed, so its inode number cannot pass to a new namespace (the
+    kernel hands out the lowest free one: a RUN step's namespace often gets its predecessor's)."""
+    try:
+        fd = os.open(f'/proc/{pid}/ns/net', os.O_RDONLY)
+    except OSError:
+        return None
+    if os.fstat(fd).st_ino != namespace:
+        os.close(fd)
+        return None
+    return fd
 
 
-def mirror(pid, before, ports):
-    """In a child that joins pid's user and network namespaces: the namespace's own reserved ports,
-    without the blocked ones written before, plus the blocked ones now. DONE, GONE (the process
-    went away) or FAILED."""
+def mirror(net, before, ports):
+    """In a child that joins the network namespace net (an fd) and the user namespace that owns it:
+    the namespace's own reserved ports, without the blocked ones written before, plus the blocked
+    ones now. True when that worked."""
     child = os.fork()
     if child == 0:
-        code = FAILED
+        code = 1
         try:
-            user = os.open(f'/proc/{pid}/ns/user', os.O_RDONLY)
-            net = os.open(f'/proc/{pid}/ns/net', os.O_RDONLY)
-            os.setns(user, os.CLONE_NEWUSER)
+            os.setns(fcntl.ioctl(net, NS_GET_USERNS), os.CLONE_NEWUSER)
             os.setns(net, os.CLONE_NEWNET)
             with open(SYSCTL) as current_file:
                 current = parse(current_file.read())
             wanted = (current - before) | ports
             if wanted != current:
                 write_ports(SYSCTL, wanted)
-            code = DONE
-        except OSError as error:
-            if error.errno in (errno.ENOENT, errno.ESRCH):
-                code = GONE
-            else:
-                log(f'network namespace of pid {pid}: {error}')
+            code = 0
         except BaseException as error:   # the child must never return into the parent's loop
-            log(f'network namespace of pid {pid}: {error!r}')
+            log(f'network namespace {os.fstat(net).st_ino}: {error!r}')
         os._exit(code)
     _, status = os.waitpid(child, 0)
-    return os.waitstatus_to_exitcode(status)
+    return os.waitstatus_to_exitcode(status) == 0
 
 
 def main():
@@ -304,6 +310,7 @@ def main():
         return 0
     blocked = BlockedPorts()
     ports = frozenset()
+    held = {}      # network namespace inode -> an fd on it (hold)
     written = {}   # network namespace inode -> the blocked ports last written there
     failed = {}    # network namespace inode -> the blocked ports a write failed with
     problem = None
@@ -328,23 +335,27 @@ def main():
                 f'removed {ranges(ports - now) or "none"}')
             ports = now
         found, running = processes.namespaces()
-        for record in (written, failed):
-            for gone in record.keys() - found.keys():
-                del record[gone]
+        for gone in held.keys() - found.keys():
+            os.close(held.pop(gone))
+            written.pop(gone, None)
+            failed.pop(gone, None)
         for namespace, pid in found.items():
+            if namespace not in held:
+                fd = hold(pid, namespace)
+                if fd is None:
+                    processes.forget(pid)   # gone or moved: next pass takes another pid
+                    continue
+                held[namespace] = fd
             before = written.get(namespace)
             if before == ports or failed.get(namespace) == ports:
                 continue
             if before is None and not ports:
                 written[namespace] = ports   # nothing to add, nothing of ours to take away
                 continue
-            result = mirror(pid, before or frozenset(), ports)
-            if result == DONE:
+            if mirror(held[namespace], before or frozenset(), ports):
                 written[namespace] = ports
-            elif result == FAILED:
-                failed[namespace] = ports   # logged; tried again when the ports change
             else:
-                processes.forget(pid)       # gone: next pass takes another pid of the namespace
+                failed[namespace] = ports   # logged; tried again when the ports change
         time.sleep(BUSY if running else IDLE)
 
 

@@ -1,8 +1,10 @@
 """Rootless Docker's reserved ports (docs/85): netd's port block list, decoded the way its bind4
 program reads it, written in the kernel's list format, and the service wired into rungic-docker."""
+import fcntl
 import importlib.machinery
 import importlib.util
 import json
+import os
 import struct
 from pathlib import Path
 
@@ -83,6 +85,23 @@ def test_processes_are_looked_at_when_they_appear_and_once_more(monkeypatch):
     # Without dockerd its user namespace is no longer Docker's.
     del world['10']
     assert processes.namespaces() == ({}, False)
+
+
+# covers: apps.docker/E10
+def test_a_namespace_is_held_only_while_it_is_the_one_with_that_inode():
+    rp = service()
+    pid, own = str(os.getpid()), os.stat('/proc/self/ns/net').st_ino
+    fd = rp.hold(pid, own)
+    try:
+        assert fd is not None and os.fstat(fd).st_ino == own
+        # The user namespace that owns it, which mirror() joins first.
+        user = fcntl.ioctl(fd, rp.NS_GET_USERNS)
+        assert os.fstat(user).st_ino == os.stat('/proc/self/ns/user').st_ino
+        os.close(user)
+    finally:
+        os.close(fd)
+    assert rp.hold(pid, own + 1) is None   # an inode passed on to another namespace
+    assert rp.hold('0', own) is None       # no such process
 
 
 # covers: apps.docker/E10
