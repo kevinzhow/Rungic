@@ -102,7 +102,11 @@ class _RChoiceSheetState<T> extends State<RChoiceSheet<T>> {
           explicitChildNodes: true,
           child: DecoratedBox(
             decoration: BoxDecoration(color: c.background, borderRadius: const BorderRadius.vertical(top: top)),
-            child: SingleChildScrollView(
+            // Edge to edge: the sheet's ground goes under the navigation bar, its choices stay
+            // above it and clear of a cut-out (docs/123 “边到边”).
+            child: SafeArea(
+              top: false,
+              child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -136,6 +140,7 @@ class _RChoiceSheetState<T> extends State<RChoiceSheet<T>> {
                     ]),
                   ),
                 ],
+              ),
               ),
             ),
           ),

@@ -154,26 +154,18 @@ class _LinkShellState extends State<LinkShell> {
     builder: (context, _) {
       final unpaired = s.link.status == LinkStatus.unpaired;
       final section = unpaired ? null : _section ?? (_panel ? null : Section.sms);
-      // The system's bars and the phone's cut-outs (Android draws edge to edge), and the soft
-      // keyboard (no Scaffold here to make room for it); all zero on a Mac.
-      // Its own ground as well as the frame's: under a page with a remote desktop the frame paints
-      // none (RungicFrame.seeThrough), and this page still shows while that one slides in.
-      return ColoredBox(
-        color: RungicTheme.of(context).colors.background,
-        child: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-        child: SafeArea(
-          child: LinkNav(
-          open: _open,
-          section: section,
-          child: unpaired
-              ? PairPage(services: s)
-              : section == null
-              ? MenuPanel(services: s)
-              : MainWindow(services: s, section: section),
-          ),
-        ),
-        ),
+      // Each face lies in REdgeFrame (edge to edge: the system's bars, cut-outs and the soft
+      // keyboard; all zero on a Mac), which paints its own ground: under a page with a remote
+      // desktop RungicFrame paints none (RungicFrame.seeThrough), and this page still shows while
+      // that one slides in.
+      return LinkNav(
+        open: _open,
+        section: section,
+        child: unpaired
+            ? REdgeFrame(body: PairPage(services: s))
+            : section == null
+            ? REdgeFrame(body: MenuPanel(services: s))
+            : MainWindow(services: s, section: section),
       );
     },
   );
@@ -385,7 +377,6 @@ class _MainWindowState extends State<MainWindow> {
   Widget build(BuildContext context) {
     final services = widget.services;
     final section = widget.section;
-    final c = RungicTheme.of(context).colors;
     final width = RungicWidth.of(context);
     final pages = IndexedStack(
       key: _pages,
@@ -398,13 +389,9 @@ class _MainWindowState extends State<MainWindow> {
       ],
     );
     if (width == RungicWidth.expanded) {
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(width: RungicTokens.sidebarWidth, child: Sidebar(services: services, section: section)),
-          Container(width: RungicTokens.hairline, color: c.line),
-          Expanded(child: pages),
-        ],
+      return REdgeFrame(
+        side: SizedBox(width: RungicTokens.sidebarWidth, child: Sidebar(services: services, section: section)),
+        body: pages,
       );
     }
     final nav = LinkNav.of(context);
@@ -430,34 +417,19 @@ class _MainWindowState extends State<MainWindow> {
       ),
       child: pages,
     );
+    // The rail or the bar at the bottom on the side panel's ground, out to the screen's edges.
     if (width == RungicWidth.medium) {
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            width: RungicTokens.railWidth,
-            child: ColoredBox(
-              color: c.side,
-              child: SectionTabs(services: services, section: section, axis: Axis.vertical),
-            ),
-          ),
-          Container(width: RungicTokens.hairline, color: c.line),
-          Expanded(child: body),
-        ],
+      return REdgeFrame(
+        side: SizedBox(
+          width: RungicTokens.railWidth,
+          child: SectionTabs(services: services, section: section, axis: Axis.vertical),
+        ),
+        body: body,
       );
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(child: body),
-        if (!keyboard) ...[
-          Container(height: RungicTokens.hairline, color: c.line),
-          ColoredBox(
-            color: c.side,
-            child: SectionTabs(services: services, section: section, axis: Axis.horizontal),
-          ),
-        ],
-      ],
+    return REdgeFrame(
+      body: body,
+      bottom: keyboard ? null : SectionTabs(services: services, section: section, axis: Axis.horizontal),
     );
   }
 }

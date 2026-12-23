@@ -238,3 +238,68 @@ class RPageBody extends StatelessWidget {
     ),
   );
 }
+
+/// Link: a whole screen, edge to edge, and the one place its rule lives (docs/123 “边到边”).
+/// Android 15 and later draw every app under the status bar, the navigation bar and a cut-out
+/// (RungicFrame.drawUnderSystemBars asks the same of older Android); iOS always has. A bar with a
+/// ground of its own paints it out to the screen's edges, under the system's bars; what is read or
+/// touched stays in the safe area (MediaQuery.padding: the bars and cut-outs, less what a keyboard
+/// covers); everything lies above the soft keyboard. The same on every platform; all of it is zero
+/// on a Mac.
+///
+/// [body] on the page ground (background); [side], a rail or sidebar at the left, and [bottom], the
+/// sections' bar, on the side panel's ground with a hairline towards the body. Each takes the
+/// safe-area edges it touches and removes them from what it passes down, so a page inside never
+/// pads them twice (as Scaffold does for its bars, without Material's look).
+class REdgeFrame extends StatelessWidget {
+  const REdgeFrame({required this.body, this.side, this.bottom, super.key});
+
+  final Widget body;
+  final Widget? side;
+  final Widget? bottom;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RungicTheme.of(context).colors;
+    final side = this.side;
+    final bottom = this.bottom;
+    // Each part first drops the edges another part takes, then keeps clear of the rest (SafeArea
+    // also takes them out of the MediaQuery below it).
+    Widget part(Widget child, {bool left = false, bool top = false, bool right = false, bool bottom = false}) =>
+        MediaQuery.removePadding(
+          context: context,
+          removeLeft: left,
+          removeTop: top,
+          removeRight: right,
+          removeBottom: bottom,
+          child: SafeArea(child: child),
+        );
+    Widget content = part(body, left: side != null, bottom: bottom != null);
+    if (side != null) {
+      content = Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ColoredBox(color: c.side, child: part(side, right: true, bottom: bottom != null)),
+          Container(width: RungicTokens.hairline, color: c.line),
+          Expanded(child: content),
+        ],
+      );
+    }
+    return ColoredBox(
+      color: c.background,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: content),
+            if (bottom != null) ...[
+              Container(height: RungicTokens.hairline, color: c.line),
+              ColoredBox(color: c.side, child: part(bottom, top: true)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

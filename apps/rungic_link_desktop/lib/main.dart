@@ -20,6 +20,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final native = NativeBridge();
   final can = LinkCapabilities.current();
+  RungicFrame.drawUnderSystemBars();
   final identity = await loadIdentity(native.keychain);
   final support = await getApplicationSupportDirectory();
   final discovery = LanDiscovery();
