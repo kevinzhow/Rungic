@@ -134,6 +134,8 @@ KWin 报告 `Compositing Type: QPainter`，plasmashell 带 `QT_QUICK_BACKEND=sof
 | 不用 systemd | `--android-host` | 3.5 | 74 | 41 / 42 / 50 ms（约 25 fps） | 151% | 124% / 22% |
 | 不用 systemd | 嵌套 | 1 | 85 | 26 / 24 / 42 ms（约 39 fps） | 104% | 93% / 9% |
 
+- 均值和分位数去掉了两次滑动之间界面静止的间隔（250–1000 ms，每次 3–4 个）。帧数是 timestats 的 totalFrames，三次都没有丢帧。
+- Appine 进程 CPU 是 5.8 秒内 `/proc/<pid>/stat` 的平均；客体两列是手势中途一次 `top` 的快照。
 - 嵌套那次 KWin 没有安卓输出策略，缩放是 1，界面小得多（图 7），所以它不能和前两次直接比。
 - 计时结束后又单独上滑一次，3 秒后截图，仍是主屏，应用抽屉没有停在打开状态。滑动时动的究竟是什么，没核。
 - `dumpsys SurfaceFlinger --latency` 对这个层在 Android 17 上不出数据，所以改用 timestats。
