@@ -339,6 +339,7 @@ class Service:
     def dbus(self, method, *args):
         service = v.Service.__new__(v.Service)
         service.agent, service.watched, service.connection = self.agent, {}, None
+        service.link, service.link_watch, service.link_lock = None, 0, threading.Lock()
         signature = '(' + ''.join('b' if isinstance(a, bool) else 's' for a in args) + ')'
         invocation = Invocation()
         service.call(None, ':1.42', v.OBJECT_PATH, v.BUS_NAME, method, GLib.Variant(signature, args), invocation)
@@ -965,3 +966,54 @@ def test_api_key_is_tested_before_it_is_kept_in_a_private_file(service, monkeypa
     agent.key_working = None
     assert s.dbus('Setup')['key']['working'] is None
     assert s.dbus('TestApiKey') == {'ok': True, 'error': ''}
+
+
+# covers: desktop.rungic-link/E11
+def test_the_connect_a_computer_page_reaches_rungic_link_through_the_service(service, monkeypatch, tmp_path):
+    """The Agent app's 连接电脑 page calls Link* (rungic_link/pairing_page.py behind them, tested
+    with a real gateway in test_rungic_link.py); here: the dispatch, and that failures come back as
+    {"error": {"code", "message"}} for the page to say."""
+    s = service
+    s.make()
+    monkeypatch.setattr(v, 'link_page', lambda: None)
+    import importlib.util
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, 'find_spec', lambda name, *a: None if name == 'rungic_link' else real_find_spec(name, *a))
+    assert s.dbus('LinkPeers') == {'error': {'code': 'not_installed', 'message': 'Rungic Link is not installed'}}
+    monkeypatch.setattr(importlib.util, 'find_spec', real_find_spec)
+    sys.path.insert(0, str(ROOT / 'agent/workspace'))
+    assert s.dbus('LinkPeers')['error']['code'] == 'outdated', 'the gateway without the page module: an older package'
+    from rungic_link import pairing_page
+    monkeypatch.setattr(v, 'link_page', lambda: pairing_page)
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'config'))
+    asked = []
+    monkeypatch.setattr(pairing_page, 'systemctl', lambda *a: asked.append(a) or subprocess.CompletedProcess(
+        a, 1, '', 'Failed to enable unit: Unit file rungic-link.service does not exist.'))
+    assert s.dbus('LinkPeers') == {'running': False, 'peers': []}
+    assert asked == [], 'the count in settings does not start Rungic Link'
+    opened = s.dbus('LinkOpen')
+    assert asked == [('enable', '--now', 'rungic-link.service')]
+    assert opened['error']['code'] == 'not_started' and 'does not exist' in opened['error']['message']
+    assert s.dbus('LinkAnswer', json.dumps({'request': 1, 'accept': True, 'grants': ['sms']}))['error']['code'] == 'closed'
+    assert s.dbus('LinkClose') == {}
+    assert s.dbus('LinkForget', 'ab' * 32)['error']['code'] == 'closed'
+
+    # The page left while Rungic Link was still starting: its LinkClose came in after LinkOpen but
+    # may run first; LinkOpen then gives pairing mode up instead of leaving it on with no page.
+    class Mode:
+        closed = []
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def open(self):
+            return {'name': 'G100'}
+
+        def close(self):
+            Mode.closed.append(self)
+    monkeypatch.setattr(pairing_page, 'PairingMode', Mode)
+    service = v.Service.__new__(v.Service)
+    service.link, service.link_watch, service.link_lock, service.link_closes = None, 0, threading.Lock(), 1
+    assert service.link_call(None, ':1.42', 'LinkOpen', (), ticket=0)['error']['code'] == 'closed'
+    assert len(Mode.closed) == 1 and service.link is None
+    assert service.link_call(None, ':1.42', 'LinkOpen', (), ticket=1) == {'name': 'G100'} and service.link is not None

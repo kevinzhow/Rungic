@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'agent/workspace'))
 import contracts  # noqa: E402
-from rungic_link import backends, cli, discovery, events, mesh, pairing, protocol  # noqa: E402
+from rungic_link import backends, cli, discovery, events, mesh, pairing, pairing_page, protocol  # noqa: E402
 from rungic_link import gateway as gateway_module  # noqa: E402
 from rungic_link.client import Client, LinkFailure  # noqa: E402
 from rungic_link.gateway import Backends, Gateway, default_listen, from_settings  # noqa: E402
@@ -836,15 +836,16 @@ class Waiting(pairing.Confirmer):
     """The person has not answered yet: request i waits for answers[i]; how each ended is recorded."""
 
     def __init__(self):
-        self.requests, self.answers, self.ended = [], [], []
+        self.requests, self.answers, self.ended, self.reasons = [], [], [], []
 
     async def confirm(self, request):
         self.requests.append(request)
         self.answers.append(asyncio.get_running_loop().create_future())
         return await self.answers[-1]
 
-    def finished(self, request, paired):
+    def finished(self, request, paired, reason=None):
         self.ended.append((request.code, paired))
+        self.reasons.append(reason)
 
 
 def wait_until(condition, seconds=5):
@@ -899,6 +900,7 @@ def test_a_newer_attempt_from_the_same_computer_supersedes_the_older(home, confi
         assert second.receive() == {'id': 4, 'ok': True, 'grants': ['sms']}
         second.close()
         wait_until(lambda: confirmer.ended == [(first_code, False), (second_code, True)])
+        assert confirmer.reasons == ['superseded', None]
         assert [(p['id'], p['grants']) for p in PeerStore(paths.peers).all()] == [(client.id, ['sms'])]
 
 
@@ -940,7 +942,7 @@ def test_control_events_name_their_request_and_a_late_answer_is_told_it_is_gone(
         assert (asked['event'], asked['request'], asked['code']) == ('confirm', 1, first_code)
         second, second_code = begin_pairing(client, running.where)
         events = [heard(), heard()]
-        assert {'event': 'failed', 'request': 1, 'name': 'laptop', 'computerId': client.id} in events
+        assert {'event': 'failed', 'request': 1, 'name': 'laptop', 'computerId': client.id, 'reason': 'superseded'} in events
         newer = next(e for e in events if e['event'] == 'confirm')
         assert (newer['request'], newer['code']) == (2, second_code)
         say({'op': 'confirm', 'request': 1, 'accept': True, 'grants': ['sms']})       # the person answered late
@@ -1290,6 +1292,173 @@ def test_the_command_line_pairs_lists_and_forgets(home, monkeypatch, capsys):
             connection.receive()
         assert cli.main(['forget', client.id[:8]]) == 1
     assert PeerStore(paths.peers).all() == []
+
+
+# ---- the phone's 连接电脑 page (pairing_page.py) -----------------------------------------------------
+class Page:
+    """pairing_page.PairingMode as the voice service holds it for the Agent app's page: its events
+    collected."""
+
+    def __init__(self, paths, **kwargs):
+        self.events = []
+        self.mode = pairing_page.PairingMode(paths, self.events.append, **kwargs)
+
+    def wait(self, kind, **match):
+        def found():
+            return [e for e in self.events if e.get('event') == kind and all(e.get(k) == v for k, v in match.items())]
+        wait_until(found)
+        return found()[-1]
+
+
+def started_by_systemctl(running, asked):
+    """A systemctl that starts `running` (the gateway) the way `enable --now` starts the unit."""
+    def run(*args):
+        asked.append(args)
+        running.__enter__()
+        return subprocess.CompletedProcess(args, 0, '', '')
+    return run
+
+
+# covers: desktop.rungic-link/E11
+def test_the_page_turns_rungic_link_on_and_pairs_through_the_gateways_confirmer(home):
+    root, paths = home
+    asked = []
+    running = Running(make_gateway(paths))
+    try:
+        page = Page(paths, run=started_by_systemctl(running, asked))
+        opened = page.mode.open()
+        assert asked == [('enable', '--now', 'rungic-link.service')], 'Rungic Link is off by default: the page enables it'
+        assert opened['started'] is True and opened['name'] == 'G100' and opened['shownName'] == 'G100'
+        assert opened['grants'] == list(protocol.GRANTS) and opened['optIn'] == ['android'] and opened['peers'] == []
+        assert opened['addresses'] == [], 'listening on loopback (shared network): not reachable from the LAN'
+        assert running.gateway.confirmer is not None
+        client = Client(root / 'computer')
+        assert client.info(running.where)['pairing'] is True
+        outcome = {}
+        thread = threading.Thread(target=lambda: outcome.setdefault('paired', client.pair(running.where, 'Kevin 的 MacBook', 'macos')))
+        thread.start()
+        asked_event = page.wait('confirm')
+        assert (asked_event['name'], asked_event['grants']) == ('Kevin 的 MacBook', list(protocol.GRANTS))
+        assert page.mode.answer(asked_event['request'], True, ['android', 'sms', 'photos', 'desktop']) == {'answered': asked_event['request']}
+        thread.join(10)
+        assert outcome['paired']['code'] == asked_event['code'] and outcome['paired']['grants'] == ['sms', 'desktop', 'android']
+        page.wait('paired', request=asked_event['request'])
+        [peer] = pairing_page.overview(paths)['peers']
+        assert (peer['id'], peer['grants'], peer['online']) == (client.id, ['sms', 'desktop', 'android'], False)
+        assert 'cert' not in peer
+        control_connection, _ = client.control(running.where)
+        wait_until(lambda: pairing_page.overview(paths)['peers'][0]['online'] is True)
+        # Leaving the page ends pairing mode; a page opened again while the gateway runs starts nothing.
+        page.mode.close()
+        wait_until(lambda: running.gateway.confirmer is None)
+        assert client.info(running.where)['pairing'] is False
+        again = Page(paths, run=lambda *a: pytest.fail('the gateway runs already'))
+        assert again.mode.open()['started'] is False
+        again.mode.close()
+        control_connection.close()
+    finally:
+        if running.thread.is_alive():
+            running.__exit__(None, None, None)
+
+
+# covers: desktop.rungic-link/E11
+@pytest.mark.parametrize('ending', ['rejected', 'timeout', 'left'])
+def test_the_page_is_told_why_a_request_ended(home, ending):
+    root, paths = home
+    with Running(make_gateway(paths, pair_timeout=1.0 if ending == 'timeout' else 30)) as running:
+        page = Page(paths)
+        page.mode.open()
+        client = Client(root / 'computer')
+        connection, _ = begin_pairing(client, running.where)
+        number = page.wait('confirm')['request']
+        if ending == 'rejected':
+            page.mode.answer(number, False, ['sms'])
+        elif ending == 'left':
+            connection.close()                          # the computer's own 不一致: it hangs up
+        page.wait('failed', request=number, reason=ending)
+        assert PeerStore(paths.peers).all() == []
+        if ending != 'left':
+            assert connection.receive()['error']['code'] == 'rejected'
+            connection.close()
+        page.mode.close()
+
+
+# covers: desktop.rungic-link/E11
+def test_the_page_never_takes_pairing_mode_from_someone_else(home):
+    root, paths = home
+    with Running(make_gateway(paths)) as running:
+        holder = cli.Control(paths)
+        assert holder.request('pair')['ok']                 # `rungic-link pair` in a terminal
+        with pytest.raises(pairing_page.PageError) as refused:
+            Page(paths, busy_wait=0.3).mode.open()
+        assert refused.value.code == 'busy'
+        assert running.gateway.confirmer is not None
+        holder.sock.close()
+        wait_until(lambda: running.gateway.confirmer is None)
+        page = Page(paths)
+        page.mode.open()
+        assert running.gateway.confirmer is not None
+    page.wait('closed')                                     # the gateway stopped under the open page
+    with pytest.raises(pairing_page.PageError) as late:
+        page.mode.answer(1, True, [])
+    assert late.value.code == 'closed'
+
+
+# covers: desktop.rungic-link/E11
+def test_a_service_that_does_not_start_is_said_not_waited_for_forever(home):
+    root, paths = home
+    failed = lambda *a: subprocess.CompletedProcess(a, 1, '', 'Failed to enable unit: Unit file rungic-link.service does not exist.')
+    with pytest.raises(pairing_page.PageError) as caught:
+        Page(paths, run=failed).mode.open()
+    assert caught.value.code == 'not_started' and 'does not exist' in caught.value.message
+    silent = lambda *a: subprocess.CompletedProcess(a, 0, '', '')
+    started = time.monotonic()
+    with pytest.raises(pairing_page.PageError) as caught:
+        Page(paths, run=silent, wait=0.5).mode.open()
+    assert caught.value.code == 'not_started' and time.monotonic() - started < 3
+
+
+# covers: desktop.rungic-link/E11
+def test_the_list_forget_and_grants_from_the_page(home):
+    root, paths = home
+    computer = Client(root / 'computer')
+    with Running(make_gateway(paths, confirmer=pairing.AutoConfirmer(grants=['sms']))) as running:
+        computer.pair(running.where, 'OPPO', 'android')
+        assert pairing_page.grant(paths, computer.id, 'calls', True)['peer']['grants'] == ['sms', 'calls']
+        with pytest.raises(pairing_page.PageError) as caught:
+            pairing_page.grant(paths, computer.id, 'photos', True)
+        assert caught.value.code == 'invalid'
+    stopped = pairing_page.overview(paths)
+    assert stopped['running'] is False, 'listing does not start Rungic Link'
+    assert [(p['name'], p['grants'], p['online']) for p in stopped['peers']] == [('OPPO', ['sms', 'calls'], False)]
+    assert 'cert' not in stopped['peers'][0]
+    with pytest.raises(pairing_page.PageError) as caught:
+        pairing_page.forget(paths, computer.id)
+    assert caught.value.code == 'closed'
+    with Running(make_gateway(paths)) as running:
+        assert pairing_page.forget(paths, computer.id)['forgot']['name'] == 'OPPO'
+        with pytest.raises(pairing_page.PageError) as caught:
+            pairing_page.forget(paths, computer.id)
+        assert caught.value.code == 'not_found'
+    assert PeerStore(paths.peers).all() == []
+
+
+def test_the_page_names_the_phone_as_the_computers_do():
+    """pairing_page.shown_name keeps phoneName()'s rule (apps/rungic_link_desktop/lib/src/ui/app.dart)."""
+    dart = (ROOT / 'apps/rungic_link_desktop/lib/src/ui/app.dart').read_text()
+    assert "n.isEmpty || n == 'localhost' || RegExp(r'^[0-9a-fA-F]{8,64}$').hasMatch(n)) return '我的手机'" in dart
+    for name, shown in (('875835dc9f84', '我的手机'), ('', '我的手机'), (None, '我的手机'), ('localhost', '我的手机'),
+                        ('abc1234', 'abc1234'), ('G100', 'G100'), (' G100 ', 'G100'), ('f' * 65, 'f' * 65)):
+        assert pairing_page.shown_name(name) == shown
+
+
+def test_the_page_offers_the_phones_lan_addresses_only_when_the_gateway_is_reachable_there():
+    status = {'network': {'connected': True, 'transport': 'Wi-Fi',
+                          'addresses': ['fe80::1c2b:3a4d/64', '192.168.31.86/24', '240e::1/64', '127.0.0.1/8', '169.254.3.4/16']}}
+    assert pairing_page.phone_addresses('0.0.0.0', status) == ['192.168.31.86']
+    assert pairing_page.phone_addresses('127.0.0.1', status) == []
+    assert pairing_page.phone_addresses('0.0.0.0', {}) == []
+    assert pairing_page.phone_addresses('0.0.0.0', {'network': {'addresses': ['junk', 7]}}) == []
 
 
 class FakeControl:

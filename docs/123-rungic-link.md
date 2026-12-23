@@ -173,7 +173,7 @@ RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
 
 - SwiftWire 组网入站：情况 1 的 sw0 入站与回连容器已实测；转发服务 `rungic-link-mesh` 已实现（第二片）但未实测，情况 3 待实测。G100 组网地址是否固定未核，所以电脑端只存组网名。
 - 真实去电、来电接通与通话音频只在 G100 上验证过音频接口本身（[63](63-call-proxy.md)）；`answer` 接通蜂窝来电未验收。
-- 手机端“连接电脑”确认界面放在安卓应用还是 Plasma，由实现任务决定；要求手机在两个环境下都能看到并确认。
+- 手机端确认界面（2026-12-23）做在 Plasma 一侧的 Agent 应用设置里（见“手机上的配对页”）；安卓界面里还没有，手机在安卓界面时要先回到 Plasma。
 - 远程桌面看到一半，手机上的人切到别的应用、锁屏或按电源键时，画面仍会停在最后一帧，电脑端没有提示（§5.4 只在开始时检查）。要提示需要网关在 rl-rdp 期间盯着 `foreground` 并通知电脑，协议里还没有这条事件。
 - 锁屏有 PIN 等验证时，远程桌面要先在电脑键盘上输 PIN（§5.4）。让 Rungic 在锁屏之上显示（`setShowWhenLocked`）可以不解锁就看，但等于锁着的手机屏幕上谁都能用 Linux 桌面，要不要做由 Kevin 决定。
 - 相册（`rl-media/1`）、通话记录、通知镜像在后续版本定义。
@@ -192,7 +192,7 @@ RemoteSurface 的可选 UDP 视频在这条路上不可用，v1 只走 TCP。
 
 - 服务**默认不启用**（不在包的 `units` 里，也没有进 `desktop/services/policy.json`）：`systemctl --user enable --now rungic-link.service`。设置在 `~/.config/rungic-link/config.json`：`name`（默认主机名）、`listen`、`port`（默认 47390）。
 - 监听地址：Linux 用独立网络（`/var/lib/rungic-host/network-mode` 为 `own`，见 116）时监听容器自己的全部地址；共享安卓网络时只听 `127.0.0.1`，免得直接开在手机的网卡上（§8）。不绑定 SwiftWire 等组网地址，组网入站经转发进入容器。
-- `rungic-link pair`：经 `$XDG_RUNTIME_DIR/rungic-link.sock`（0600，只接受同一用户）让网关进入配对模式，显示电脑名称、6 位数字和能力，问 y/n；命令结束即退出配对模式。`rungic-link peers` 列出，`rungic-link forget <id 前缀>` 移除并立刻断开，`rungic-link status` 看监听与连接。
+- `rungic-link pair`：经 `$XDG_RUNTIME_DIR/rungic-link.sock`（0600，只接受同一用户）让网关进入配对模式，显示电脑名称、6 位数字和能力，问 y/n；命令结束即退出配对模式。`rungic-link peers` 列出，`rungic-link forget <id 前缀>` 移除并立刻断开，`rungic-link status` 看监听与连接。手机上的“连接电脑”页面走同一个控制 socket（见“手机上的配对页”），和命令行同一时间只能有一个在配对。
 - 调试客户端：`rungic-link-client info|pair|call|events|rdp|audio HOST[:PORT]`，身份在 `~/.config/rungic-link-client/`，配对后每条连接核对手机 `id`。
 
 ### 临时做法：推送靠轮询
@@ -339,7 +339,7 @@ python3 tools/feature_inventory.py check --strict
 - **证书有效期**：证书库只写 UTCTime，电脑证书有效到 2049-12-31，不是 §1 说的 100 年。
 - **远程桌面的尺寸与缩放**：Host 把请求里的缩放用到手机自己的屏幕上；RemoteSurfaceKit 的 `connect()` 和 `resize()` 都把 `desktopScale` 默认成 100，不传就会把手机上的界面缩得很小。客户端正好按 `desktop.session` 的 `width`、`height`、`scalePercent` 请求；回复里缺任何一个就不连接，告诉用户手机没有报告屏幕尺寸和缩放，不猜。客户端从不调 `resize()`：窗口大小只缩放画面。RDP 证书按 `certSha256` 固定，不一致时引擎拒绝连接。
 - **电话**：网关的 `call.mute` 回 `unavailable`，界面上没有静音按钮。
-- **配对确认**：手机上要有人确认；在“连接电脑”界面做好之前，用手机上的 `rungic-link pair`。
+- **配对确认**：手机上要有人确认：Agent 应用 设置 › 电脑 › 连接电脑（2026-12-23 起，见“手机上的配对页”），或手机上的 `rungic-link pair`。
 
 ### 离线测试
 
@@ -651,3 +651,39 @@ RemoteSurfaceKit 的 RDP 引擎有了 iOS 版本（Myoland/RemoteSurface 的分�
 - 应用切到后台、锁屏时连接断开，回到前台后重连。
 - 远程桌面与 Android 画面：真机上的硬件 H.264 解码和画面、帧率与延迟、系统输入法（中文、表情）经“键盘”条输入、横竖屏旋转后的画面、会话开着时切到后台再回来、Android 画面的按键条和文件面板。
 - 第二阶段（125 §12）：TestFlight 构建（production 环境）的推送登记和送达；锁屏时 VoIP 推送拉起应用、CallKit 来电界面、接听后连网关和通话声音；10 秒连不上时的“失败”和本地通知；被系统杀掉的应用被 VoIP 推送冷启动；锁屏时通知服务扩展解开短信。
+
+## 手机上的配对页（2026-12-23）
+
+Kevin（12-22）：手机上要有配对页面，不能再靠人在终端里跑 `rungic-link pair` 答 y/n；电脑上的提示也不能写死某一台手机的页面名（“也可能是别的手机，所以应该是配对页面”）。界面照 12-22 给 Kevin 看过的样稿（分支 `alice/rl-pair-mock`）。
+
+### 在哪里、怎么用
+
+- **Agent 应用 设置 › 电脑 › 连接电脑**（Plasma 一侧，`agent/assistant/app/qml/LinkPairPage.qml`），一行的值是已连接电脑的台数。打开这一页就是允许电脑配对，离开（返回、或点进某台电脑的页面）就不再允许；应用退出或崩溃时语音服务也收起配对（跟着它在会话总线上的名字）。
+- Rungic Link 没开时，打开这一页先 `systemctl --user enable --now rungic-link.service`（打开并设为开机启动：配好的电脑以后要连得上），最多等 15 秒控制 socket 出现；页面说一句“原来是关着的，现在已经打开”。起不来时说原因（systemctl 的输出）和“重试”。只看台数（设置页那一行、`LinkPeers`）不会启动服务，服务没开时从 `peers.json` 读。
+- 等待时：怎么从电脑上发起（“在电脑上打开 Rungic Link，在「连接手机」里选「名字」”）、这台手机的名字（与电脑端 `phoneName()` 同一规则：容器的十六进制主机名显示为“我的手机”）、手机地址（安卓当前网络的 IPv4，来自平台桥 `status`；只在网关不止听回环时给，即独立网络；共享网络时局域网连不上，不给）、已连接的电脑。
+- 电脑发起后：电脑名、6 位数字、可勾选的能力（短信、电话、远程桌面默认勾；Android 画面不勾，124 D4），“一致”/“不一致”。手机先点“一致”时显示“等电脑确认”。结束时分别说明：配上了（能用什么）、数字不一致、2 分钟没人确认、电脑那边取消或断开。同一台电脑重新发起时旧的数字撤下、等新的那组。
+- 已连接的电脑：在线（有控制连接且不是后台的 iPhone）或上次连接的时间、允许什么；点进去（`LinkComputerPage.qml`）开关单项能力（网关的 `grant`，关掉一项立刻断开这台电脑的连接）或“移除这台电脑”（`forget`）。网关拒绝时开关回到实际状态并显示原因。
+- 终端里已有 `rungic-link pair` 在等时，页面不抢（网关回 `busy`），说“另一个配对正在进行”；反过来页面开着时命令行也得到 `busy`。
+
+### 链路（复用，不另起协议）
+
+QML → `AgentClient.request("Link…")`（应用已有的 D-Bus 客户端）→ 语音服务 `Service.link_call`（`rungic_voice_agent.py`：`LinkPeers`、`LinkOpen`、`LinkAnswer`、`LinkClose`、`LinkForget`、`LinkGrant`；事件经已有的 `Event` 信号，`type: link-pairing`）→ `agent/workspace/rungic_link/pairing_page.py` → 网关控制 socket 上已有的 `status`、`peers`、`pair`、`confirm`、`forget`、`grant`（`cli.Control`，与命令行同一个客户端）→ 网关的 `ControlConfirmer`、配对占用（`pairing_claim/release`）、锁定计数照旧。
+
+- 语音服务从 `/usr/lib/rungic-link`（rungic-agent-screen 包装的）载入 `rungic_link.pairing_page`；没装时页面说“没有安装 Rungic Link”，装的是没有这个模块的旧包时说“需要更新”。没有给 rungic-voice-agent 加包依赖。
+- 协议改动（都向后兼容）：控制事件 `failed` 多一个 `reason`（`rejected` 手机点了不一致、`timeout`、`left` 电脑取消或断开、`superseded`；`pairing.ENDINGS`，`Confirmer.finished(request, paired, reason)`），命令行不看它；控制 socket 的 `peers` 每项多 `online`。`not_pairing` 的英文 message 改成 “the phone's pairing page is not open”。
+
+### 电脑端
+
+- 手机不在配对模式（`not_pairing`）时说“手机没有打开配对页面，请在手机上打开后再试。”；配对页上的提示改成“先在手机上打开配对页面，再在这里选这台手机。”（`lib/src/ui/pair_page.dart` 的 `pairingProblem`）。macOS、Android、iOS 共用。
+- 样稿里的手机菜单（切换手机、“添加手机”，新配对不顶掉旧手机）没有做：`PhoneLink` 只管一台手机（`store.save([record])`、`forget()` 清空全部），短信、通话、最近通话、iOS 推送注册、Android 常驻通知都按“唯一那台手机”写；做多台要把这些按手机分开并在切换时重置，估计多于一天，先报给 Kevin 定。
+
+### 离线测试
+
+- `tools/tests/test_link_pair_page.py`（应用真实 QML，替身只有 AgentClient）：设置页那一行和台数、等待页内容、请求页的数字与默认勾选、“一致”只发勾着的能力、配上后的说明、“不一致”/超时/电脑离开/被顶替/`gone`、别人占着配对与网关停了、离开页面和点进电脑页时收起配对、电脑页开关能力（被拒时回到实际状态）与移除。`python3 tools/tests/test_link_pair_page.py shots`（设 `RL_SHOTS`、`RL_FONTS`）按 360×800×3 渲染 10 个状态的浅色、深色。
+- `tools/tests/test_rungic_link.py`：页面经真实网关（TLS、控制 socket）打开服务（替身 systemctl 启动网关）并配对、能力取舍、`online`、离开后 `pairing:false`；`failed` 的三种 `reason`；命令行占着时页面得到 `busy`、网关停了页面收到 `closed`；服务起不来时说原因且不会一直等；列表、`grant`、`forget`；名字规则与 Dart 的一致；只在独立网络时给 IPv4 地址。
+- `tools/tests/test_voice_agent_service.py`：`Link*` 的分派、没装/旧包、失败以 `{"error": …}` 回到页面。
+- `apps/rungic_link_desktop/test/pair_page_test.dart`：`not_pairing` 的说法不含“连接电脑”，配对页提示。
+
+### 实机（未做）
+
+都没有在手机上跑过：手机上打开服务与 `enable`、应用退出时收起配对、真实电脑经页面配对、在线状态、平台桥给的地址。

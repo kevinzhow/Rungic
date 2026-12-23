@@ -66,7 +66,7 @@ class _PairPageState extends State<PairPage> {
           _underWay = false;
           setState(() {
             _step = _Step.choose;
-            _problem = _explain(error);
+            _problem = pairingProblem(error);
           });
         }
       }));
@@ -75,7 +75,7 @@ class _PairPageState extends State<PairPage> {
       _underWay = false;
       setState(() {
         _step = _Step.choose;
-        _problem = _explain(error);
+        _problem = pairingProblem(error);
       });
     }
   }
@@ -93,7 +93,7 @@ class _PairPageState extends State<PairPage> {
       _underWay = false;
       setState(() {
         _step = _Step.choose;
-        _problem = _explain(error);
+        _problem = pairingProblem(error);
       });
     }
   }
@@ -114,20 +114,6 @@ class _PairPageState extends State<PairPage> {
     return host.isEmpty || host == 'localhost' ? widget.services.capabilities.here : host;
   }
 
-  static String _explain(Object error) => switch (error) {
-    LinkError(code: 'not_pairing') => '手机没有在“连接电脑”界面。请先在手机上打开它，再试一次。',
-    // The gateway's two reasons (docs/123 §4): three failures pause pairing; one pairing at a time.
-    LinkError(code: 'busy', :final message) when message.startsWith('too many') => '手机暂停了配对（失败次数太多），10 分钟后再试。',
-    LinkError(code: 'busy') => '手机正在和另一台设备配对，等它结束再试。',
-    LinkError(code: 'superseded') => '这次配对已经由新的一次接替。',
-    LinkError(code: 'rejected') => '手机上选了“不一致”或超时，没有配对。',
-    LinkError(code: 'bad_commit') => '配对数据对不上，没有配对。',
-    LinkError(code: 'wrong_phone') => '连上的不是同一台手机，没有配对。',
-    final LinkError e => '没有配对：$e',
-    SocketException(:final message) => '连不上手机：$message',
-    HandshakeException() => '连不上手机：TLS 握手失败',
-    _ => '没有配对：$error',
-  };
 
   /// At any width one column, no wider than a form reads well (a phone's whole width, centred in a
   /// wider window).
@@ -167,7 +153,7 @@ class _PairPageState extends State<PairPage> {
         children: [
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: RungicTokens.spaceXs),
-            child: RNote('在手机上打开“连接电脑”，然后在这里选它。两边会显示同一串数字。'),
+            child: RNote('先在手机上打开配对页面，再在这里选这台手机。两边会显示同一串数字。'),
           ),
           const SizedBox(height: RungicTokens.spaceL),
           if (_problem case final problem?) ...[
@@ -264,3 +250,20 @@ class _PairPageState extends State<PairPage> {
     action: RSecondaryButton(label: '取消', onPressed: _cancel),
   );
 }
+
+/// Why pairing did not happen, in plain words (docs/123 §4). The phone may be any phone running
+/// Rungic Link, so `not_pairing` names no page of one phone: only that its pairing page is not open.
+String pairingProblem(Object error) => switch (error) {
+  LinkError(code: 'not_pairing') => '手机没有打开配对页面，请在手机上打开后再试。',
+  // The gateway's two reasons (docs/123 §4): three failures pause pairing; one pairing at a time.
+  LinkError(code: 'busy', :final message) when message.startsWith('too many') => '手机暂停了配对（失败次数太多），10 分钟后再试。',
+  LinkError(code: 'busy') => '手机正在和另一台设备配对，等它结束再试。',
+  LinkError(code: 'superseded') => '这次配对已经由新的一次接替。',
+  LinkError(code: 'rejected') => '手机上选了“不一致”或超时，没有配对。',
+  LinkError(code: 'bad_commit') => '配对数据对不上，没有配对。',
+  LinkError(code: 'wrong_phone') => '连上的不是同一台手机，没有配对。',
+  final LinkError e => '没有配对：$e',
+  SocketException(:final message) => '连不上手机：$message',
+  HandshakeException() => '连不上手机：TLS 握手失败',
+  _ => '没有配对：$error',
+};

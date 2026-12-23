@@ -7,6 +7,8 @@
   backends   the phone's existing interfaces: platform bridge (status, SMS), CallDaemon, rungic-remote
   events     where pushed events come from: interim pollers behind EventSource (§5)
   gateway    the TLS server, ALPN dispatch, rl-ctl/rl-audio/rl-rdp, the local control socket
+  pairing_page  the phone's 连接电脑 page (Agent app settings, through the voice service): pairing
+             mode while it is open, the paired computers, their grants, removing one
   push       push to an away iPhone through the push relay: sealing, the pinned relay client (docs/125)
   client     a reference client for tests and debugging (rungic-link-client)
 

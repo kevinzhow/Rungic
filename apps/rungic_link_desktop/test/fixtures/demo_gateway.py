@@ -231,7 +231,7 @@ class Printing(pairing.AutoConfirmer):
             print(json.dumps({'confirmed': request.code, 'at': stamp()}), flush=True)
         return await super().confirm(request)
 
-    def finished(self, request, paired):
+    def finished(self, request, paired, reason=None):
         print(json.dumps({'finished': request.code, 'paired': paired, 'at': time.strftime('%H:%M:%SZ', time.gmtime())}), flush=True)
 
 

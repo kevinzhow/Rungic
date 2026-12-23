@@ -14,7 +14,8 @@ the handshake a non-pairing connection must carry a paired certificate and the s
 grants are read again for every request, so a change applies at once.
 
 A local control socket ($XDG_RUNTIME_DIR/rungic-link.sock, 0600, the same user only) serves the
-`rungic-link` command: pairing mode with its Confirmer, the peer list, forgetting a computer.
+phone's 连接电脑 page (pairing_page.py, through the Agent app's voice service) and the `rungic-link`
+command: pairing mode with its Confirmer, the peer list, a computer's grants, forgetting a computer.
 
 An iPhone that registered for push is pushed to through the relay while it is away (push.py,
 docs/125): the call and SMS sources then run with no computer connected.
@@ -564,7 +565,8 @@ class Gateway:
                                        pairing=self.confirmer is not None, connected=len(self.sessions),
                                        audio=[a.snapshot() for a in self.audio]))
                     elif op == 'peers':
-                        await write(ok(request_id, peers=[shown_peer(p) for p in self.store.all()]))
+                        await write(ok(request_id, peers=[dict(shown_peer(p), online=self.reachable(p['id']))
+                                                          for p in self.store.all()]))
                     elif op == 'forget':
                         found = self.store.find(str(frame.get('peer') or ''))
                         if not found:
@@ -706,10 +708,11 @@ async def relay(a_reader, a_writer, b_reader, b_writer, chunk=65536, counts=None
 
 
 class ControlConfirmer(pairing.Confirmer):
-    """The `rungic-link pair` command as the phone's confirmation UI: the request goes to it as an
-    event, its y/n comes back as `confirm`. Its going away is “不一致”. Every event names its
-    request number, so the command line can tell a `failed` apart from the request it is asking
-    about; an answer to a request no longer pending is told `gone`."""
+    """Whoever holds pairing mode on the control socket (the 连接电脑 page, `rungic-link pair`) as
+    the phone's confirmation UI: the request goes to it as an event, its answer comes back as
+    `confirm`. Its going away is “不一致”. Every event names its request number, so the UI can tell
+    a `failed` apart from the request it is asking about; a `failed` says why (pairing.ENDINGS); an
+    answer to a request no longer pending is told `gone`."""
 
     def __init__(self, write):
         self.write, self.pending, self.counter = write, {}, 0
@@ -740,13 +743,16 @@ class ControlConfirmer(pairing.Confirmer):
         future.set_result(chosen if accept else None)
         return True
 
-    def finished(self, request, paired):
+    def finished(self, request, paired, reason=None):
         number_ = self.numbers.pop(id(request), None)    # None: ended before it was ever shown
 
         async def tell():
+            told = {'event': 'paired' if paired else 'failed', 'request': number_, 'name': request.name,
+                    'computerId': request.computer_id}
+            if not paired and reason:
+                told['reason'] = reason
             try:
-                await self.write({'event': 'paired' if paired else 'failed', 'request': number_, 'name': request.name,
-                                  'computerId': request.computer_id})
+                await self.write(told)
             except (ConnectionError, OSError):
                 pass
         asyncio.ensure_future(tell())
