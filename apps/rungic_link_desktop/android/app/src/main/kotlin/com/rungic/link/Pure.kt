@@ -148,3 +148,26 @@ object Autostart {
         }
     }
 }
+
+/**
+ * Where the remote desktop's picture keeps the edges from the system's back gesture (EdgeGestures):
+ * the middle [edge] px of the left and the right edge (Android honours at most 200dp per edge),
+ * [edge] px deep but no more than a third of the width; the bands RemoteSurface's
+ * RdpTexturePlugin.applyEdgeGestureExclusion uses. Each is (left, top, right, bottom); none while
+ * the view is not laid out.
+ */
+object EdgeBands {
+    const val EDGE_DP = 200f
+
+    fun of(width: Int, height: Int, edge: Int): List<IntArray> {
+        if (width <= 0 || height <= 0) return emptyList()
+        val e = edge.coerceAtLeast(1)
+        val band = e.coerceAtMost(height)
+        val top = (height - band) / 2
+        val thickness = e.coerceAtMost(width / 3).coerceAtLeast(1)
+        return listOf(
+            intArrayOf(0, top, thickness, top + band),
+            intArrayOf(width - thickness, top, width, top + band),
+        )
+    }
+}

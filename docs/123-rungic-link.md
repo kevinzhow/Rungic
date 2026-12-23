@@ -502,7 +502,7 @@ Kevin：“edge to edge 兼容没做好”。Android 15 起，targetSdk 35 的�
 
 测试：`test/edge_to_edge_test.dart` 给视图非零的 padding、viewPadding、viewInsets（竖屏三键导航、手势条、横屏挖孔加右侧导航栏、键盘、iPhone），查底色和按钮落在哪里、页面里看到的 padding 是 0、键盘不重复让位、ChoiceSheet 和远程桌面页、系统栏样式、启动时和回到前台时都请求边到边；Mac（全 0）的排法不变。改之前的代码跑这组测试（去掉最后一条，它调用的方法改前不存在）有 5 条失败（分区栏、横屏分区列、ChoiceSheet、iPhone、系统栏样式），4 条通过。
 
-还没解决（没改）：RemoteSurface 原样复制的 `RdpTexturePlugin.applyEdgeGestureExclusion` 在应用一显示（`MainActivity.onFlutterUiDisplayed`）就把左右两边中间 200dp 从系统手势里排除，所以在任何页面，从屏幕左边中段划都不会返回（模拟器 API 36 手势导航，2026-12-23）。它为横屏远程桌面的双指操作而设，改它要动 RemoteSurface 的副本和 MainActivity，留给下一步。
+屏幕左右两边的系统返回手势（2026-12-23 改，Kevin 同意）：原来 RemoteSurface 原样复制的 `RdpTexturePlugin.applyEdgeGestureExclusion` 在应用一显示（`MainActivity.onFlutterUiDisplayed`）就把左右两边中间 200dp 从系统手势里排除，所以在任何页面从屏幕左边中段划都不会返回（模拟器 API 36 手势导航）。现在只在远程桌面页在屏幕上时排除：`DesktopPage` 出现时、应用回到前台时打开，页面被弹出时（`PopScope`，不等退出动画）、页面销毁时、应用退到后台时关掉，都经 `NativeBridge.pictureTakesEdges` 发 `edgeGestures`；Android 一侧是 `EdgeGestures`（放在 FlutterView 上，随视图尺寸更新，关掉时一并清掉 RdpTexturePlugin 放上的），区域和 RdpTexturePlugin 一样（`EdgeBands`，JVM 测试）。MainActivity 只删了启动时那一句。各平台发同一个请求，只有 Android 回应；iOS 和 Mac 上没有处理它的方法，调用被忽略。其他页面和 iOS 一样，从边上划就返回。RdpTexturePlugin 的副本没有改：它只在远程桌面的画面存在时（也就是这一页上）自己放排除区。
 
 ### 已知问题
 

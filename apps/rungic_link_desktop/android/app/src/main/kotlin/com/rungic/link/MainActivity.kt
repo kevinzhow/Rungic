@@ -69,11 +69,6 @@ class MainActivity : FlutterActivity() {
         app.permissions.onResult(requestCode, grantResults)
     }
 
-    override fun onFlutterUiDisplayed() {
-        super.onFlutterUiDisplayed()
-        app.rdp?.excludeEdgeGesturesFrom(window.decorView)
-    }
-
     private fun handle(intent: Intent?) {
         if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val press = LinkNotifications.press(intent) ?: return

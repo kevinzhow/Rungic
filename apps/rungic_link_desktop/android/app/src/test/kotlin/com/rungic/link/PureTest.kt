@@ -113,3 +113,28 @@ class AudioTransportTest {
         assertNull(AudioTransport.pickDefault(emptyList(), AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
     }
 }
+
+class EdgeBandsTest {
+    @Test fun portraitPhoneMiddleOfBothEdges() {
+        // 1080x2400 at density 2.625: 200dp is 525px.
+        val bands = EdgeBands.of(1080, 2400, 525)
+        assertEquals(2, bands.size)
+        assertArrayEquals(intArrayOf(0, 937, 360, 1462), bands[0])
+        assertArrayEquals(intArrayOf(720, 937, 1080, 1462), bands[1])
+    }
+
+    @Test fun landscapeBandIsTheEdgeTallAndAtMostItsDepth() {
+        val bands = EdgeBands.of(2400, 1080, 525)
+        assertArrayEquals(intArrayOf(0, 277, 525, 802), bands[0])
+        assertArrayEquals(intArrayOf(1875, 277, 2400, 802), bands[1])
+    }
+
+    @Test fun shortViewIsCoveredTopToBottom() {
+        assertArrayEquals(intArrayOf(0, 0, 100, 300), EdgeBands.of(300, 300, 525)[0])
+    }
+
+    @Test fun nothingBeforeLayout() {
+        assertTrue(EdgeBands.of(0, 2400, 525).isEmpty())
+        assertTrue(EdgeBands.of(1080, 0, 525).isEmpty())
+    }
+}

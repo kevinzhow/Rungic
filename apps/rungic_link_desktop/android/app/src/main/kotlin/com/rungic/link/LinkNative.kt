@@ -32,6 +32,8 @@ import java.util.concurrent.Executors
  * - `calls`: the live calls for Android's call system (TelecomCalls, as CallKit on iOS).
  * - `backgroundInfo`, `backgroundAsk`, `backgroundPrompted`, `openAppSettings`: staying connected
  *   in the background (BackgroundCare: battery optimisation, the maker's autostart setting).
+ * - `edgeGestures`: the left and right edges go to the remote desktop's picture instead of the
+ *   system's back gesture while DesktopPage is on screen (EdgeGestures).
  *
  * Registered once on the application's engine (LinkApplication), not per activity.
  */
@@ -45,6 +47,7 @@ class LinkNative(private val app: LinkApplication, messenger: BinaryMessenger) :
     private val store = SecretStore(app)
     private val audio = CallAudio(app) { app.telecom.ownsAudio }
     private var microphoneSink: EventChannel.EventSink? = null
+    private val edges = EdgeGestures()
 
     init {
         channel.setMethodCallHandler(this)
@@ -119,6 +122,10 @@ class LinkNative(private val app: LinkApplication, messenger: BinaryMessenger) :
             // The live calls for the system (LinkCapabilities.systemCallUi): TelecomCalls.
             "calls" -> {
                 app.telecom.report(CallPlan.parse(call.argument<List<*>>("calls")))
+                result.success(null)
+            }
+            "edgeGestures" -> {
+                edges.set(app.activity, call.argument<Boolean>("picture") == true)
                 result.success(null)
             }
             "backgroundInfo" -> result.success(app.background.info())
