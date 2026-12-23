@@ -265,6 +265,9 @@
     "rungic-plasma-config"
   ],
   "service_restart": {
+    "rungic-docker": [
+      "rungic-docker-reserved-ports.service"
+    ],
     "rungic-plasma-bridges": [
       "rungic-plasma-network.service",
       "rungic-plasma-bluetooth.service",

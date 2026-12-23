@@ -39,7 +39,7 @@ def test_the_kernel_list_format_round_trips():
 
 
 # covers: apps.docker/E10
-def test_the_service_ships_enabled_and_restarts_with_the_package():
+def test_the_service_ships_enabled_and_deploys_restart_it():
     package = json.loads((ROOT / 'packaging/rungic-docker/package.json').read_text())
     assert 'rungic-docker-reserved-ports.service' in package['units']['system']
     assert 'python3' in [d.strip() for d in package['depends'].split(',')]
@@ -49,6 +49,7 @@ def test_the_service_ships_enabled_and_restarts_with_the_package():
     unit = (DOCKER / 'rungic-docker-reserved-ports.service').read_text()
     assert 'ExecStart=/usr/libexec/rungic-docker/reserved-ports' in unit
     assert 'Restart=always' in unit and 'WantedBy=multi-user.target' in unit
-    assert 'deb-systemd-invoke restart rungic-docker-reserved-ports.service' in (
-        ROOT / 'packaging/rungic-docker/postinst').read_text()
+    # Maintainer scripts only enable it (policy-rc.d); deploys restart it after the package changed.
+    release = json.loads((ROOT / 'release/packages.json').read_text())
+    assert release['service_restart']['rungic-docker'] == ['rungic-docker-reserved-ports.service']
     assert (DOCKER / 'reserved-ports').stat().st_mode & 0o111
