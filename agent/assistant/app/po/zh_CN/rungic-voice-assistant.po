@@ -1896,3 +1896,15 @@ msgctxt "@info how many computers are paired"
 msgid "%1 computer"
 msgid_plural "%1 computers"
 msgstr[0] "%1 台"
+
+msgctxt "@title"
+msgid "Remove this computer?"
+msgstr "移除这台电脑？"
+
+msgctxt "@info %1 is the computer's name"
+msgid "%1 can no longer reach this phone: what it has open ends now, and it has to be paired again to connect."
+msgstr "“%1”将不能再连接这台手机：它正在用的马上断开，以后要用得重新配对。"
+
+msgctxt "@action:button removes the computer"
+msgid "Remove"
+msgstr "移除"

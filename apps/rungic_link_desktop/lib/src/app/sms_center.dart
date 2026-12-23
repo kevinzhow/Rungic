@@ -12,7 +12,10 @@ import 'sms_text.dart';
 /// on the phone when opened), who each conversation is with, sending, and a notification for each new
 /// message (with 回复 in it).
 class SmsCenter extends ChangeNotifier {
-  SmsCenter(this.link, this.native) {
+  /// [label]: the phone's name for its notifications while several phones are paired.
+  /// [takesUnmarked]: whether a notification's button that names no phone is this phone's (one
+  /// posted before there were several phones; app/phones.dart: the phone paired first).
+  SmsCenter(this.link, this.native, {this.label, this.takesUnmarked}) {
     _events = link.events.listen(_event);
     _actions = native.notificationActions.listen(_action);
     link.addListener(_linkChanged);
@@ -20,6 +23,8 @@ class SmsCenter extends ChangeNotifier {
 
   final PhoneLink link;
   final NativeBridge native;
+  final String? Function()? label;
+  final bool Function()? takesUnmarked;
   late final StreamSubscription<Event> _events;
   late final StreamSubscription<NotificationAction> _actions;
   LinkStatus? _seen;
@@ -168,14 +173,19 @@ class SmsCenter extends ChangeNotifier {
     }
     if (event.name == 'sms.received') {
       _lastIncoming[message.address] = message;
+      // Named as the list names it (and, with several phones, which phone it came to); the text in
+      // full (the code in it too). The id and the buttons carry the phone: two phones' texts with
+      // the same number in their own boxes are two notifications, and 回复 goes out on the right one.
+      final sender = smsSender(address: message.address, latestText: message.text, incomingText: message.text,
+                               contact: message.contact).title;
+      final phone = link.phone?.id;
+      final name = label?.call();
       unawaited(native.notify(
-        id: 'sms-${message.box}-${message.id}',
+        id: 'sms-${phone == null ? '' : '${phone.substring(0, 8)}-'}${message.box}-${message.id}',
         kind: 'sms',
-        // Named as the list names it; the text in full (the code in it too).
-        title: smsSender(address: message.address, latestText: message.text, incomingText: message.text,
-                         contact: message.contact).title,
+        title: name == null ? sender : '$sender · $name',
         body: message.text,
-        info: {'address': message.address},
+        info: {'address': message.address, 'phone': ?phone},
       ));
     }
     unawaited(refresh());
@@ -191,7 +201,15 @@ class SmsCenter extends ChangeNotifier {
     return address;
   }
 
+  /// A notification's button is this phone's: it names this phone, or names none and this phone
+  /// takes those.
+  bool _mine(NotificationAction action) => switch (action.info['phone']) {
+    null => takesUnmarked?.call() ?? true,
+    final phone => phone == link.phone?.id,
+  };
+
   Future<void> _action(NotificationAction action) async {
+    if (!_mine(action)) return;
     final address = action.info['address'];
     if (action.action == 'open' && address != null) {
       opening = address;

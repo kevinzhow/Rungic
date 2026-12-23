@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../app/background_care.dart';
 import '../app/call_center.dart';
+import '../app/phones.dart';
 import '../app/sms_center.dart';
 import '../platform/capabilities.dart';
 import '../platform/discovery.dart';
@@ -14,25 +15,34 @@ import '../protocol/phone_link.dart';
 import 'rungic_theme.dart';
 import 'shell.dart';
 
-/// What every page uses.
+export '../app/phones.dart' show phoneName;
+
+/// What every page uses. [link], [sms] and [calls] are the phone on view's ([Phones.active]); the
+/// shell rebuilds the pages when another phone is shown. Tests and renders give one phone's
+/// [link], [sms] and [calls] instead of [phones].
 class Services {
-  const Services({
+  Services({
     required this.identity,
-    required this.link,
+    PhoneLink? link,
     required this.native,
     required this.discovery,
-    required this.sms,
-    required this.calls,
+    SmsCenter? sms,
+    CallCenter? calls,
+    Phones? phones,
     this.capabilities = LinkCapabilities.macos,
     this.background,
-  });
+  }) : phones = phones ?? Phones.fixed([PhoneSession(link: link!, sms: sms!, calls: calls!)]);
 
   final LinkIdentity identity;
-  final PhoneLink link;
   final NativeBridge native;
   final LanDiscovery discovery;
-  final SmsCenter sms;
-  final CallCenter calls;
+
+  /// Every paired phone, and which one is on view.
+  final Phones phones;
+
+  PhoneLink get link => phones.active.link;
+  SmsCenter get sms => phones.active.sms;
+  CallCenter get calls => phones.active.calls;
 
   /// What the native half offers (menu bar, file drop, …); never the layout.
   final LinkCapabilities capabilities;
@@ -132,17 +142,6 @@ class RungicFrame extends StatelessWidget {
 }
 
 /// How the computer reached the phone, in plain words.
-/// What the person sees as the phone's name. The gateway sends its configured `name` or else
-/// `socket.gethostname()` (agent/workspace/rungic_link/gateway.py:100, in pairing and `hello`); in
-/// the phone's Linux container that is a bare hex string such as 875835dc9f84 (seen on the Mac
-/// mini 2026-12-22), which means nothing to a person. Such names, and none at all, read 我的手机.
-/// The phone's own id is shown only under 设置 › 高级.
-String phoneName(String? name) {
-  final n = name?.trim() ?? '';
-  if (n.isEmpty || n == 'localhost' || RegExp(r'^[0-9a-fA-F]{8,64}$').hasMatch(n)) return '我的手机';
-  return n;
-}
-
 String routeLabel(LinkRoute? route) => switch (route) {
   LinkRoute.lan => '局域网',
   LinkRoute.mesh => 'SwiftWire 组网',

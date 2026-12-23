@@ -13,8 +13,10 @@ package com.rungic.link
  * it when its sound goes back to the phone or it was answered on the phone.
  */
 class CallPlan(private val settleMs: Long = SETTLE_MS) {
-    /** One call from Flutter's list: only live calls are listed. */
-    data class Call(val id: String, val number: String, val state: String, val incoming: Boolean, val here: Boolean) {
+    /** One call from Flutter's list: only live calls are listed. [phone]: with several phones
+     * paired, the name of the phone it is on (the ringing notification says it); null with one. */
+    data class Call(val id: String, val number: String, val state: String, val incoming: Boolean, val here: Boolean,
+                    val phone: String? = null) {
         val ringing: Boolean get() = state == "ringing"
         val active: Boolean get() = state == "active"
     }
@@ -176,6 +178,7 @@ class CallPlan(private val settleMs: Long = SETTLE_MS) {
                 state = map["state"] as? String ?: "",
                 incoming = map["incoming"] as? Boolean ?: true,
                 here = map["here"] as? Boolean ?: false,
+                phone = map["phone"] as? String,
             )
         }
     }

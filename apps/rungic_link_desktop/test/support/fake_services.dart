@@ -33,7 +33,7 @@ void muteNativeChannels() {
 /// Online (or [status]) with fixtures instead of a gateway.
 class FakeLink extends PhoneLink {
   FakeLink({required super.identity, this.fixtures = const {}, this.statusNow = LinkStatus.online, this.deviceNow, this.grantsNow,
-           this.nameNow = 'G100', this.answer})
+           this.nameNow = 'G100', this.answer, this.idNow = '7c41f09a2be8d3550a1c9e4f6b2d8a17c41f09a2be8d3550a1c9e4f6b2d8a1'})
       : super(store: PhoneStore(File('${Directory.systemTemp.path}/rl-ui-fake-phones.json')));
 
   /// op → its reply.
@@ -48,6 +48,9 @@ class FakeLink extends PhoneLink {
   /// What the gateway calls itself (its hostname when nothing is configured).
   final String nameNow;
 
+  /// The phone's id (another one for a second phone).
+  final String idNow;
+
   /// Every request asked, in order: (op, params).
   final requests = <(String, Map<String, Object?>)>[];
   final _events = StreamController<Event>.broadcast();
@@ -59,7 +62,7 @@ class FakeLink extends PhoneLink {
   PhoneRecord? get phone => statusNow == LinkStatus.unpaired
       ? null
       : PhoneRecord(
-          id: '7c41f09a2be8d3550a1c9e4f6b2d8a17c41f09a2be8d3550a1c9e4f6b2d8a1',
+          id: idNow,
           name: nameNow,
           port: 47390,
           grants: ['sms', 'calls', 'desktop', 'android'],

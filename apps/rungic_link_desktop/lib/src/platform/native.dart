@@ -83,7 +83,8 @@ class NativeBridge {
         final args = call.arguments as Map;
         _push.add(PushEvent.wake(call: args['call'] as String? ?? '', seq: args['seq'] as int? ?? 0));
       } else if (call.method == 'pushAway' && call.arguments is Map) {
-        await onPushAway?.call((call.arguments as Map)['away'] == true);
+        final away = (call.arguments as Map)['away'] == true;
+        await Future.wait([for (final told in pushAway.toList()) told(away)]);
       }
     });
     _android.setMethodCallHandler((call) async {
@@ -111,8 +112,8 @@ class NativeBridge {
   Stream<PushEvent> get pushEvents => _push.stream;
 
   /// iOS: the app went to the background (true) or came back; the native half waits for the
-  /// returned future (iOS gives it a few seconds).
-  Future<void> Function(bool away)? onPushAway;
+  /// returned futures (iOS gives it a few seconds). One for each paired phone's [PushRegistration].
+  final pushAway = <Future<void> Function(bool away)>{};
 
   /// iOS: the newest VoIP push so far, or null. A push that launched the app is sent before Flutter
   /// listens and its [pushEvents] wake is lost, so [PushRegistration] asks once at start.
@@ -181,8 +182,10 @@ class NativeBridge {
   /// [here]: the calls whose sound is on this device. Its buttons come back as [notificationActions]
   /// (`answer`, `hangup`, `dtmf` with the key in `text`). [online]: the link is up. [seen]: the
   /// newest [PushEvent.wake] the list was asked for after (a pushed call missing from an older list
-  /// is not over).
-  Future<void> reportCalls(List<Call> calls, {required Set<String> here, bool online = true, int seen = 0}) =>
+  /// is not over). [phones]: with several phones paired, the name of the phone each call is on, by
+  /// id (Android's call notification says it).
+  Future<void> reportCalls(List<Call> calls, {required Set<String> here, bool online = true, int seen = 0,
+                           Map<String, String> phones = const {}}) =>
       _channel.invokeMethod('calls', {
     'online': online,
     'seen': seen,
@@ -194,6 +197,7 @@ class NativeBridge {
           'state': call.state.name,
           'incoming': call.direction != CallDirection.outgoing,
           'here': here.contains(call.id),
+          'phone': ?phones[call.id],
         },
     ],
   });

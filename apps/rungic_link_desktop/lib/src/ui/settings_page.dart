@@ -10,7 +10,8 @@ import 'mic_test_page.dart';
 import 'rungic/rungic.dart';
 import 'shell.dart';
 
-/// 设置: the paired phone, how it is reached (连接方式) and what it allows, removing it; 后台运行
+/// 设置: the phone on view (a tap opens the phone menu: the other phones, 添加手机), how it is
+/// reached (连接方式) and what it allows, removing it (only it: the other phones stay); 后台运行
 /// (Android: battery optimisation and the maker's autostart switch, BackgroundCare); 高级
 /// (folded: the port, changing the address, this computer's id); 调试 (folded: 麦克风测试 and the test
 /// phrase).
@@ -51,7 +52,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _forget() async {
     setState(() => _confirmRemove = false);
-    await widget.services.link.forget();
+    final phones = widget.services.phones;
+    await phones.forget(phones.active);
   }
 
   /// 连接方式: the route and the address, e.g. 局域网 · 192.168.8.207 (where the phone is now when
@@ -92,6 +94,9 @@ class _SettingsPageState extends State<SettingsPage> {
                         title: phoneName(phone.name),
                         subtitle: statusLine(link),
                         dot: link.status == LinkStatus.online ? RDot.positive : RDot.none,
+                        value: s.phones.sessions.length > 1 ? '${s.phones.sessions.length} 台手机' : null,
+                        accessory: RAccessory.chevron,
+                        onTap: () => unawaited(showPhoneMenu(context, s)),
                       ),
                       RListRow(title: '连接方式', subtitle: _route(link)),
                       RListRow(

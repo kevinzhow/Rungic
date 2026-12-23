@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import '../app/phones.dart';
 import '../protocol/models.dart';
 import '../protocol/phone_link.dart';
 import 'app.dart';
@@ -17,9 +18,12 @@ enum Section { sms, calls, desktop, settings }
 
 /// Opens the main window at a page, or goes back to the menu-bar panel.
 class LinkNav extends InheritedWidget {
-  const LinkNav({required this.open, required this.section, required super.child, super.key});
+  const LinkNav({required this.open, required this.section, this.addPhone, required super.child, super.key});
 
   final void Function(Section section) open;
+
+  /// 添加手机 (the phone menu): the pair page beside the phone in use. Null where nothing adds.
+  final VoidCallback? addPhone;
 
   /// The page on view in the main window; null while the panel shows.
   final Section? section;
@@ -41,6 +45,10 @@ class LinkNav extends InheritedWidget {
 /// The main window follows its width (RungicWidth), never the platform: expanded, the sidebar
 /// beside the page; medium, a rail of the sections; compact, one pane and the sections in a bar at
 /// the bottom. A Mac window made narrow looks as a phone does.
+///
+/// With several phones (docs/123 “几台手机”) the pages show the one on view ([Phones.active]) and
+/// are built afresh when another is shown; the phone menu (the phone at the top of the sidebar and
+/// the panel, 设置's phone row) switches and adds. 添加手机 puts the pair page where the pages are.
 class LinkShell extends StatefulWidget {
   const LinkShell({required this.services, this.initial, super.key});
 
@@ -59,12 +67,19 @@ class _LinkShellState extends State<LinkShell> {
   late Section? _section = widget.initial ?? (_panel ? null : Section.sms);
   StreamSubscription<void>? _hidden;
 
+  /// The pair page is out for 添加手机.
+  bool _adding = false;
+
+  /// The link [_linkChanged] listens to: the phone on view's.
+  late PhoneLink _watched = s.link;
+
   @override
   void initState() {
     super.initState();
-    s.link.addListener(_linkChanged);
-    // Before any page listens, so this runs first: the SMS page then takes the conversation.
-    s.sms.addListener(_smsOpening);
+    _watched.addListener(_linkChanged);
+    // Phones hears a text's notification tap before any page does (it listens from the start), so
+    // this runs first: the SMS page, built for that text's phone, then takes the conversation.
+    s.phones.addListener(_phonesChanged);
     _hidden = s.native.windowHidden.listen((_) => _toPanel());
     s.background?.addListener(_backgroundChanged);
     _publishStatus();
@@ -72,11 +87,38 @@ class _LinkShellState extends State<LinkShell> {
 
   @override
   void dispose() {
-    s.link.removeListener(_linkChanged);
-    s.sms.removeListener(_smsOpening);
+    _watched.removeListener(_linkChanged);
+    s.phones.removeListener(_phonesChanged);
     s.background?.removeListener(_backgroundChanged);
     unawaited(_hidden?.cancel());
     super.dispose();
+  }
+
+  /// A phone shown, added or removed, a pairing started or ended, a text's notification tapped.
+  void _phonesChanged() {
+    if (!mounted) return;
+    if (!identical(_watched, s.link)) {
+      _watched.removeListener(_linkChanged);
+      _watched = s.link..addListener(_linkChanged);
+      Navigator.of(context).popUntil((route) => route.isFirst);   // a page of the other phone's
+    }
+    setState(() {});
+    _publishStatus();
+    _smsOpening();
+  }
+
+  void _addPhone() {
+    if (!mounted) return;
+    final wasPanel = _section == null;
+    setState(() {
+      _adding = true;
+      _section ??= Section.sms;
+    });
+    if (wasPanel && _panel) unawaited(s.native.setLargeWindow(true));
+  }
+
+  void _addDone() {
+    if (mounted && _adding) setState(() => _adding = false);
   }
 
   /// Android, once: may Link stay connected in the background (BackgroundCare)? Plain words, the
@@ -109,6 +151,7 @@ class _LinkShellState extends State<LinkShell> {
   void _linkChanged() {
     _publishStatus();
     if (s.link.status == LinkStatus.unpaired && _section != null) _toPanel();
+    if (mounted) setState(() {});
   }
 
   /// A tap on a text's notification: to the SMS page, over whatever was open (a remote desktop too).
@@ -121,37 +164,43 @@ class _LinkShellState extends State<LinkShell> {
   void _open(Section section) {
     if (s.link.status == LinkStatus.unpaired) return;
     final wasPanel = _section == null;
-    setState(() => _section = section);
+    setState(() {
+      _section = section;
+      _adding = false;
+    });
     if (wasPanel && _panel) unawaited(s.native.setLargeWindow(true));
   }
 
   void _toPanel() {
     if (!_panel || _section == null || !mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
-    setState(() => _section = null);
+    setState(() {
+      _section = null;
+      _adding = false;
+    });
     unawaited(s.native.setLargeWindow(false));
   }
 
-  /// The menu-bar item (Android: the ongoing notification) follows the link: the battery beside
-  /// the icon while online. A pairing under way counts as paired, so Android's foreground service
-  /// keeps the app on the network while the person reads the digits elsewhere (PhoneLink.pairing).
+  /// The menu-bar item (Android: the ongoing notification) follows the phone on view: the battery
+  /// beside the icon while online. Any phone paired, or a pairing under way, counts as paired, so
+  /// Android's foreground service keeps the app on the network for every phone, and while the
+  /// person reads the digits elsewhere (Phones.pairing).
   void _publishStatus() {
     final link = s.link;
     final online = link.status == LinkStatus.online;
     final battery = link.device?.battery;
-    final pairing = link.status == LinkStatus.unpaired && link.pairing;
+    final pairing = s.phones.sessions.isEmpty && s.phones.pairing;
     unawaited(s.native.setStatus(
       title: online && battery != null ? '$battery%' : '',
       tooltip: pairing ? '正在配对…' : '${phoneName(link.phone?.name)} · ${statusLine(link)}',
       online: online,
-      paired: link.status != LinkStatus.unpaired || pairing,
+      paired: s.phones.sessions.isNotEmpty || s.phones.pairing,
     ));
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: s.link,
-    builder: (context, _) {
+  Widget build(BuildContext context) => Builder(
+    builder: (context) {
       final unpaired = s.link.status == LinkStatus.unpaired;
       final section = unpaired ? null : _section ?? (_panel ? null : Section.sms);
       // Each face lies in REdgeFrame (edge to edge: the system's bars, cut-outs and the soft
@@ -160,12 +209,17 @@ class _LinkShellState extends State<LinkShell> {
       // that one slides in.
       return LinkNav(
         open: _open,
-        section: section,
-        child: unpaired
-            ? REdgeFrame(body: PairPage(services: s))
-            : section == null
-            ? REdgeFrame(body: MenuPanel(services: s))
-            : MainWindow(services: s, section: section),
+        section: _adding ? null : section,
+        addPhone: _addPhone,
+        // Built afresh for each phone shown: every page listens to that phone's link and centres.
+        child: KeyedSubtree(
+          key: ObjectKey(s.phones.active),
+          child: unpaired
+              ? REdgeFrame(body: PairPage(services: s))
+              : section == null
+              ? REdgeFrame(body: MenuPanel(services: s))
+              : MainWindow(services: s, section: section, adding: _adding ? PairPage(services: s, adding: true, onDone: _addDone) : null),
+        ),
       );
     },
   );
@@ -235,6 +289,72 @@ class PhoneHeader extends StatelessWidget {
   }
 }
 
+/// The phone menu (docs/123 “几台手机”): the paired phones to show (ChoiceSheet, each with its
+/// state), and 添加手机 under them. Choosing one only changes which phone is on view; all stay
+/// connected.
+Future<void> showPhoneMenu(BuildContext context, Services services) {
+  final phones = services.phones;
+  final names = [for (final s in phones.sessions) phoneName(s.link.phone?.name)];
+  String title(int i) {
+    final name = names[i];
+    if (names.where((n) => n == name).length < 2) return name;
+    // Two phones by one name: where each is reached tells them apart.
+    final address = phones.sessions[i].link.phone?.addresses.firstOrNull;
+    return address == null ? name : '$name（${address.host}）';
+  }
+  final add = LinkNav.maybeOf(context)?.addPhone;
+  return showRChoiceSheet<PhoneSession>(
+    context,
+    title: '手机',
+    current: phones.active,
+    choices: [
+      for (final (i, session) in phones.sessions.indexed) RChoice(session, title(i), subtitle: statusLine(session.link)),
+    ],
+    onChosen: (session) => unawaited(phones.show(session)),
+    action: add == null ? null : RSheetAction('添加手机', icon: 'plus', onTap: add),
+  );
+}
+
+/// [PhoneHeader] as the button that opens the phone menu (a chevron says so). NavItem's fills:
+/// hover and pressed on the side panel.
+class PhoneMenuButton extends StatelessWidget {
+  const PhoneMenuButton({required this.services, this.forced, super.key});
+
+  final Services services;
+
+  /// Renders: the look of a state (hover, pressed).
+  final RVisual? forced;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RungicTheme.of(context).colors;
+    final radius = BorderRadius.circular(RungicTokens.radiusItem);
+    return RPressable(
+      onTap: () => unawaited(showPhoneMenu(context, services)),
+      forced: forced,
+      radius: radius,
+      semanticLabel: '切换手机或添加手机',
+      builder: (context, visual) => AnimatedContainer(
+        duration: RungicTokens.quick,
+        padding: const EdgeInsets.all(RungicTokens.spaceS),
+        decoration: BoxDecoration(
+          color: switch (visual) {
+            RVisual.pressed => c.fill2,
+            RVisual.hover => c.hover(c.side, c.fill2),
+            _ => rungicClear(c.fill2),
+          },
+          borderRadius: radius,
+        ),
+        child: Row(children: [
+          Expanded(child: PhoneHeader(services: services)),
+          const SizedBox(width: RungicTokens.spaceXs),
+          RIcon('chevron-down', color: c.dim, size: RungicTokens.iconM),
+        ]),
+      ),
+    );
+  }
+}
+
 /// The phone is not reachable: say so, with 重试 (the link retries by itself too).
 class OfflineNotice extends StatelessWidget {
   const OfflineNotice({required this.link, super.key});
@@ -255,24 +375,36 @@ class OfflineNotice extends StatelessWidget {
   }
 }
 
-/// The call going on, as CallBar: opens 电话; answer while it rings; hang up.
+/// The call going on, as CallBar: opens 电话; answer while it rings; hang up. The phone on view's
+/// call, else another phone's (Phones.callSession), named by its phone; opening that one shows its
+/// phone first.
 class LiveCallBar extends StatelessWidget {
   const LiveCallBar({required this.services, required this.onOpen, super.key});
 
   final Services services;
   final VoidCallback onOpen;
 
+  /// Whether any phone has a call going on.
+  static bool shows(Services services) => services.phones.callSession != null;
+
   @override
   Widget build(BuildContext context) {
-    final calls = services.calls;
-    final call = calls.live.firstOrNull;
-    if (call == null) return const SizedBox.shrink();
+    final session = services.phones.callSession;
+    final calls = session?.calls;
+    final call = calls?.live.firstOrNull;
+    if (session == null || calls == null || call == null) return const SizedBox.shrink();
     final ringing = call.state == CallState.ringing;
+    final elsewhere = !identical(session, services.phones.active);
     return RCallBar(
       mode: callMode(call, waiting: calls.waitingForAudio(call.id)),
       label: callNumber(call),
-      detail: callStateLabel(call.state),
-      onOpen: onOpen,
+      detail: elsewhere ? '${callStateLabel(call.state)} · ${phoneName(session.link.phone?.name)}' : callStateLabel(call.state),
+      onOpen: elsewhere
+          ? () {
+              unawaited(services.phones.show(session));
+              onOpen();
+            }
+          : onOpen,
       onAnswer: ringing ? () => unawaited(calls.answer(call)) : null,
       onHangUp: () => unawaited(calls.hangUp(call)),
     );
@@ -290,7 +422,7 @@ class MenuPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final nav = LinkNav.of(context);
     return ListenableBuilder(
-      listenable: Listenable.merge([services.link, services.sms, services.calls]),
+      listenable: Listenable.merge([services.link, services.sms, services.calls, services.phones.activity]),
       builder: (context, _) {
         final link = services.link;
         final online = link.status == LinkStatus.online;
@@ -303,11 +435,11 @@ class MenuPanel extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.only(bottom: RungicTokens.spaceL),
-                child: PhoneHeader(services: services),
+                padding: const EdgeInsets.only(bottom: RungicTokens.spaceM),
+                child: PhoneMenuButton(services: services),
               ),
               OfflineNotice(link: link),
-              if (services.calls.live.isNotEmpty)
+              if (LiveCallBar.shows(services))
                 Padding(
                   padding: const EdgeInsets.only(bottom: RungicTokens.spaceM),
                   child: LiveCallBar(services: services, onOpen: () => nav.open(Section.calls)),
@@ -361,10 +493,13 @@ class MenuPanel extends StatelessWidget {
 /// the page alone with the sections in a bar at the bottom (hidden while the keyboard is up). The
 /// pages are the same widgets at every width and keep their state when the window is resized.
 class MainWindow extends StatefulWidget {
-  const MainWindow({required this.services, required this.section, super.key});
+  const MainWindow({required this.services, required this.section, this.adding, super.key});
 
   final Services services;
   final Section section;
+
+  /// 添加手机: the pair page in the pages' place, no section current.
+  final Widget? adding;
 
   @override
   State<MainWindow> createState() => _MainWindowState();
@@ -376,11 +511,11 @@ class _MainWindowState extends State<MainWindow> {
   @override
   Widget build(BuildContext context) {
     final services = widget.services;
-    final section = widget.section;
+    final section = widget.adding == null ? widget.section : null;
     final width = RungicWidth.of(context);
-    final pages = IndexedStack(
+    final pages = widget.adding ?? IndexedStack(
       key: _pages,
-      index: section.index,
+      index: widget.section.index,
       children: [
         SmsPage(services: services),
         CallsPage(services: services),
@@ -398,7 +533,7 @@ class _MainWindowState extends State<MainWindow> {
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
     // The page, with what the sidebar would say above and below it: the phone offline, the call.
     final body = ListenableBuilder(
-      listenable: Listenable.merge([services.link, services.calls]),
+      listenable: Listenable.merge([services.link, services.calls, services.phones.activity]),
       builder: (context, child) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -408,7 +543,7 @@ class _MainWindowState extends State<MainWindow> {
               child: OfflineNotice(link: services.link),
             ),
           Expanded(child: child!),
-          if (services.calls.live.isNotEmpty && section != Section.calls && !keyboard)
+          if (LiveCallBar.shows(services) && section != Section.calls && !keyboard)
             Padding(
               padding: const EdgeInsets.fromLTRB(RungicTokens.groupMargin, RungicTokens.spaceS, RungicTokens.groupMargin, RungicTokens.spaceS),
               child: LiveCallBar(services: services, onOpen: () => nav.open(Section.calls)),
@@ -440,7 +575,9 @@ class SectionTabs extends StatelessWidget {
   const SectionTabs({required this.services, required this.section, required this.axis, super.key});
 
   final Services services;
-  final Section section;
+
+  /// Null while 添加手机 is out.
+  final Section? section;
   final Axis axis;
 
   @override
@@ -489,7 +626,9 @@ class Sidebar extends StatelessWidget {
   const Sidebar({required this.services, required this.section, super.key});
 
   final Services services;
-  final Section section;
+
+  /// Null while 添加手机 is out.
+  final Section? section;
 
   @override
   Widget build(BuildContext context) {
@@ -498,7 +637,7 @@ class Sidebar extends StatelessWidget {
     return ColoredBox(
       color: c.side,
       child: ListenableBuilder(
-        listenable: Listenable.merge([services.link, services.sms, services.calls]),
+        listenable: Listenable.merge([services.link, services.sms, services.calls, services.phones.activity]),
         builder: (context, _) {
           final link = services.link;
           final online = link.status == LinkStatus.online;
@@ -517,10 +656,10 @@ class Sidebar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(RungicTokens.spaceS, 0, RungicTokens.spaceS, RungicTokens.spaceL),
-                  child: PhoneHeader(services: services),
+                  padding: const EdgeInsets.only(bottom: RungicTokens.spaceS),
+                  child: PhoneMenuButton(services: services),
                 ),
-                if (services.calls.live.isNotEmpty)
+                if (LiveCallBar.shows(services))
                   Padding(
                     padding: const EdgeInsets.only(bottom: RungicTokens.spaceM),
                     child: LiveCallBar(services: services, onOpen: () => nav.open(Section.calls)),

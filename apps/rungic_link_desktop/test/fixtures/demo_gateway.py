@@ -4,10 +4,11 @@ emulator or a narrow Mac window: the gateway itself is the real one, only what s
 phone is stood in for (an SMS store, a call list, CallDaemon's audio, the desktop's RDP server).
 Not a test: test/fixtures/gateway.py is the automated one.
 
-    python3 test/fixtures/demo_gateway.py STATE_DIR [--port 47390] [--rdp HOST:PORT --rdp-cert PEM] [--confirm-after S]
+    python3 test/fixtures/demo_gateway.py STATE_DIR [--port 47390] [--name G100] [--rdp HOST:PORT --rdp-cert PEM] [--confirm-after S]
 
 It listens on 127.0.0.1 (an emulator reaches it as 10.0.2.2), keeps its identity and paired
-computers in STATE_DIR (pair once, restart freely), and confirms every pairing with sms, calls and
+computers in STATE_DIR (pair once, restart freely; two state folders, two ports and two --name are two
+phones), and confirms every pairing with sms, calls and
 desktop (printing the six digits). A control port on 127.0.0.1 (the listening port + 9) takes one
 line per connection:
 
@@ -260,6 +261,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('state')
     parser.add_argument('--port', type=int, default=47390)
+    parser.add_argument('--name', default='G100', help='what the phone calls itself (hello, pairing)')
     parser.add_argument('--rdp', default=None)
     parser.add_argument('--rdp-cert', default=None)
     parser.add_argument('--confirm-after', type=float, default=0.0, metavar='SECONDS',
@@ -278,7 +280,7 @@ def main():
         rdp = (host, int(port))
     backends = Backends(device=device, sms=sms, calls=calls, desktop=DemoDesktop(args.rdp_cert))
     sources = [events.SmsPoller(sms, interval=1.0), events.CallPoller(calls, interval=0.5), events.DevicePoller(device)]
-    gateway = Gateway(Paths(root / 'config', root / 'state', root / 'run'), backends, name='G100',
+    gateway = Gateway(Paths(root / 'config', root / 'state', root / 'run'), backends, name=args.name,
                       host='127.0.0.1', port=args.port, rdp=rdp or ('127.0.0.1', 9), sources=sources, control=False)
     gateway.confirmer = Printing(after=args.confirm_after, grants=['sms', 'calls', 'desktop'])
     threading.Thread(target=control, args=(phone, args.port + 9), daemon=True).start()

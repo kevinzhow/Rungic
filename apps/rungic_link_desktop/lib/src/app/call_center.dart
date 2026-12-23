@@ -10,6 +10,7 @@ import '../protocol/phone_link.dart';
 import '../protocol/streams.dart';
 import '../protocol/wire.dart';
 import 'recent_calls.dart';
+import 'system_calls.dart';
 
 /// Calls on this computer (docs/123 §5.3, §6): the phone's calls, a notification while one rings,
 /// answering, hanging up, dialling, keys, and taking the call's sound onto this computer.
@@ -18,10 +19,14 @@ class CallCenter extends ChangeNotifier {
   /// 通话延迟); started afresh once it passes 4 MB. No sound and no numbers go into it.
   /// [recents]: the calls this computer saw end, for the calls page (the protocol has no log).
   /// [systemCallUi]: the system shows the calls (iOS CallKit, LinkCapabilities.systemCallUi).
-  CallCenter(this.link, this.native, {this.statsLog, this.recents, this.systemCallUi = false}) {
+  /// [system]: with several phones paired, every phone's calls as the system sees them (ids,
+  /// the call screen's list, one call's sound here at a time); null: this phone's ids as they are.
+  /// [label]: the phone's name for its notifications while several phones are paired.
+  CallCenter(this.link, this.native, {this.statsLog, this.recents, this.systemCallUi = false, this.system, this.label}) {
     _events = link.events.listen(_event);
     _actions = native.notificationActions.listen(_action);
     link.addListener(_linkChanged);
+    system?.add(this);
   }
 
   final PhoneLink link;
@@ -29,6 +34,28 @@ class CallCenter extends ChangeNotifier {
   final File? statsLog;
   final RecentCalls? recents;
   final bool systemCallUi;
+  final SystemCalls? system;
+  final String? Function()? label;
+
+  /// The phone whose calls these are; null while nothing is paired.
+  String? get phoneId => link.phone?.id;
+
+  bool get online => link.status == LinkStatus.online;
+
+  /// [callId] as notifications and the system's call screen know it ([SystemCalls.idFor]).
+  String _shown(String callId) => switch ((system, phoneId)) {
+    (final system?, final phone?) => system.idFor(phone, callId),
+    _ => callId,
+  };
+
+  /// [callId]'s sound is here, or comes here once it connects.
+  bool soundHere(String callId) => audio?.callId == callId || _wanted.contains(callId) || _moving == callId;
+
+  /// Some call's sound is here or on its way.
+  bool get hasAudioHere => audio != null || _wanted.isNotEmpty || _moving != null;
+
+  /// The newest VoIP push the phone's calls were asked for after ([woken]).
+  int get listedAfter => _listedAfter;
   late final StreamSubscription<Event> _events;
   late final StreamSubscription<NotificationAction> _actions;
   LinkStatus? _seen;
@@ -115,6 +142,7 @@ class CallCenter extends ChangeNotifier {
   Future<void> takeOver(String callId) async {
     // Already here, or on its way (the call connecting and the answer's reply both ask).
     if (audio?.callId == callId || _moving == callId) return;
+    system?.claimAudio(this);
     if (calls.where((c) => c.id == callId).firstOrNull?.state != CallState.active) {
       // Wanted before anything waits: if it connects meanwhile, _update takes it from here.
       _moving = null;
@@ -204,12 +232,19 @@ class CallCenter extends ChangeNotifier {
     for (final call in systemCallUi ? const <Call>[] : next) {
       final ringing = call.state == CallState.ringing;
       if (ringing && _ringing.add(call.id)) {
-        unawaited(native.notify(id: 'call-${call.id}', kind: 'call', title: '来电', body: call.number.isEmpty ? '未知号码' : call.number,
-                                info: {'call': call.id}));
+        final name = label?.call();
+        unawaited(native.notify(id: 'call-${_shown(call.id)}', kind: 'call', title: name == null ? '来电' : '来电 · $name',
+                                body: call.number.isEmpty ? '未知号码' : call.number, info: {'call': _shown(call.id)}));
       } else if (!ringing && _ringing.remove(call.id)) {
-        unawaited(native.withdraw('call-${call.id}'));
+        unawaited(native.withdraw('call-${_shown(call.id)}'));
       }
     }
+    // A call ringing when the phone went away is not ringing here any more either.
+    for (final gone in [for (final id in _ringing) if (!next.any((c) => c.id == id)) id]) {
+      _ringing.remove(gone);
+      unawaited(native.withdraw('call-${_shown(gone)}'));
+    }
+    if (phoneId case final phone?) system?.retain(phone, {for (final c in next) if (c.live) c.id});
     if (audio case final current? when !next.any((c) => c.id == current.callId && c.live)) unawaited(release());
     _wanted.removeWhere((id) => !next.any((c) => c.id == id && c.live));
     for (final call in next) {
@@ -223,8 +258,15 @@ class CallCenter extends ChangeNotifier {
   }
 
   Future<void> _action(NotificationAction action) async {
-    final id = action.info['call'];
-    if (id == null) return;
+    final shown = action.info['call'];
+    if (shown == null) return;
+    var id = shown;
+    if (system case final system?) {
+      // With several phones, only this phone's calls (the id says whose it is).
+      final whose = system.resolve(shown);
+      if (whose == null || whose.$1 != phoneId) return;
+      id = whose.$2;
+    }
     final call = calls.where((c) => c.id == id).firstOrNull ?? Call(id: id, number: '', state: CallState.ringing);
     switch (action.action) {
       case 'answer':
@@ -266,7 +308,9 @@ class CallCenter extends ChangeNotifier {
   void notifyListeners() {
     if (_disposed) return;
     super.notifyListeners();
-    if (systemCallUi) {
+    if (systemCallUi && system != null) {
+      system!.report();
+    } else if (systemCallUi) {
       unawaited(native.reportCalls(calls, here: {?audio?.callId, ..._wanted}, online: link.status == LinkStatus.online,
                                    seen: _listedAfter).catchError((Object _) {}));
     }
@@ -278,6 +322,8 @@ class CallCenter extends ChangeNotifier {
     _events.cancel();
     _actions.cancel();
     link.removeListener(_linkChanged);
+    system?.remove(this);
+    if (systemCallUi) system?.report();  // its calls leave the system's screen
     unawaited(audio?.stop());
     super.dispose();
   }

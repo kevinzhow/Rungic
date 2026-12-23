@@ -1,4 +1,5 @@
-/// The paired phone, kept connected (docs/123 §2, §5) by the route the person chose and no other:
+/// One paired phone, kept connected (docs/123 §2, §5) by the route the person chose and no other
+/// (app/phones.dart keeps one of these for each paired phone, all connected at once):
 /// a typed address as typed, a phone found on the LAN by its adverts. Reads `hello` (and stores the
 /// port it reports), answers pings, reconnects when the connection ends and, on the LAN, when the
 /// phone is seen again.
@@ -63,20 +64,10 @@ class PhoneLink extends ChangeNotifier {
   int _attempt = 0;
   bool _connecting = false;
   bool _disposed = false;
-  bool _pairing = false;
   final _events = StreamController<Event>.broadcast();
 
   PhoneRecord? get phone => _phone;
 
-  /// A pairing is under way here (the pair page, from connecting until it ends). Android keeps its
-  /// foreground service for it: Android 15+ cuts a background app without one off the network and
-  /// destroys its sockets, which ended pairings whose person switched apps to read the digits.
-  bool get pairing => _pairing;
-  set pairing(bool on) {
-    if (_pairing == on) return;
-    _pairing = on;
-    if (!_disposed) notifyListeners();
-  }
   LinkStatus get status => _status;
   Hello? get hello => _hello;
   DeviceStatus? get device => _device;
@@ -89,6 +80,8 @@ class PhoneLink extends ChangeNotifier {
   /// Pushed events after `hello`: `sms.received`, `sms.sent`, `call.state`, `device.status`.
   Stream<Event> get events => _events.stream;
 
+  /// Reads its phone from [store] (app/phones.dart gives each link a store holding only its own
+  /// record) and connects.
   Future<void> start() async {
     final stored = (await store.load()).firstOrNull;
     _phone = stored?.chosenOnly();

@@ -77,16 +77,20 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
 
   private func callId(_ uuid: UUID) -> String? { shown.first { $0.value.uuid == uuid }?.key }
 
-  /// [number] nil: a pushed call whose number is not known yet.
-  private func update(number: String?) -> CXCallUpdate {
+  /// [number] nil: a pushed call whose number is not known yet. [phone]: with several phones
+  /// paired, the name of the phone the call is on (Flutter's `phone`), said after the caller as
+  /// Link's notifications on a Mac and Android say it; nil with one phone, and for a pushed call
+  /// until the phone's list names it (a push names no phone).
+  private func update(number: String?, phone: String? = nil) -> CXCallUpdate {
     let update = CXCallUpdate()
+    let suffix = phone.map { " · \($0)" } ?? ""
     if let number, !number.isEmpty {
       update.remoteHandle = CXHandle(type: .phoneNumber, value: number)
-      update.localizedCallerName = number
+      update.localizedCallerName = number + suffix
     } else {
       let name = number == nil ? "来电" : "未知号码"
       update.remoteHandle = CXHandle(type: .generic, value: name)
-      update.localizedCallerName = name
+      update.localizedCallerName = name + suffix
     }
     update.hasVideo = false
     update.supportsDTMF = true
@@ -106,7 +110,7 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
     for (id, entry) in shown {
       if entry.pending {
         if online, let call = live[id] {
-          confirm(id, entry, number: call["number"] as? String ?? "")
+          confirm(id, entry, number: call["number"] as? String ?? "", phone: call["phone"] as? String)
         } else if online && seen >= entry.pushSeq && live[id] == nil {
           end(id, entry, reason: .remoteEnded)          // over before the link was back
         }
@@ -131,6 +135,7 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
       let state = call["state"] as? String ?? ""
       let here = call["here"] as? Bool ?? false
       let incoming = call["incoming"] as? Bool ?? true
+      let phone = call["phone"] as? String
       if refused.contains(id) || shown[id]?.pending == true { continue }
       if var entry = shown[id] {
         if entry.kind == .incoming && here && !entry.answered {
@@ -156,7 +161,7 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
       if state == "ringing" && incoming {
         let uuid = UUID()
         shown[id] = Shown(uuid: uuid, kind: .incoming)
-        provider.reportNewIncomingCall(with: uuid, update: update(number: number)) { [weak self] error in
+        provider.reportNewIncomingCall(with: uuid, update: update(number: number, phone: phone)) { [weak self] error in
           // Do Not Disturb, a blocked number, or too many calls: the phone keeps ringing.
           if let error { DispatchQueue.main.async { self?.refuse(id, error) } }
         }
@@ -170,7 +175,7 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
         let uuid = UUID()
         shown[id] = Shown(uuid: uuid, kind: .incoming, answered: true)
         selfAnswered.insert(uuid)
-        provider.reportNewIncomingCall(with: uuid, update: update(number: number)) { [weak self] error in
+        provider.reportNewIncomingCall(with: uuid, update: update(number: number, phone: phone)) { [weak self] error in
           DispatchQueue.main.async {
             if let error { self?.refuse(id, error) } else { self?.request(CXAnswerCallAction(call: uuid)) }
           }
@@ -213,13 +218,13 @@ final class CallKitCalls: NSObject, CXProviderDelegate, AudioSessionOwner {
   }
 
   /// A pushed call the phone lists: from now on like any other, with the phone's number.
-  private func confirm(_ id: String, _ entry: Shown, number: String) {
+  private func confirm(_ id: String, _ entry: Shown, number: String, phone: String? = nil) {
     var confirmed = entry
     confirmed.pushSeq = 0
     confirmed.number = number
     if confirmed.answered { confirmed.answeredAt = Date() }     // the answer reaches the phone only now
     shown[id] = confirmed
-    if number != entry.number { provider.reportCall(with: entry.uuid, updated: update(number: number)) }
+    if number != entry.number || phone != nil { provider.reportCall(with: entry.uuid, updated: update(number: number, phone: phone)) }
   }
 
   /// The presses that waited for the link, for calls the phone lists and no longer pending; a
