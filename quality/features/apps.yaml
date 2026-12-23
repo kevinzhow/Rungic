@@ -1041,7 +1041,17 @@ features:
         evidence:
           - {doc: docs/85-lxc-rootless-docker.md, date: 2026-12-21, note: "G100：docker-container 构建器从 docker.io 拉镜像，RUN 里 apk、curl、git、apt 下载通过；自建网络的内置 DNS 正常"}
         device: 要手机上的代理和被污染的网络才能验证
+      - id: E10
+        text: 容器、BuildKit 的 RUN 步骤（含 docker-container 构建器里的）中，内核自动分配的端口不落在安卓拒绝绑定的端口上：先绑端口 0、记下端口再按端口号绑定，不会得到 EPERM；安卓的封锁表变化后一秒内跟上。
+        evidence:
+          - {doc: docs/85-lxc-rootless-docker.md, date: 2026-12-23, note: "G100：新网络命名空间里先绑 0 再重绑 30000 次，修前 68 次 EPERM，写入封锁表后 0 次"}
+          - {doc: docs/85-lxc-rootless-docker.md, date: 2026-12-23, note: "G100：SwiftWire 测试那一步（docker-container 构建器的 RUN --network=none）没有 EPERM；接连 10 个 --network none 容器都在 0.6 秒内写好"}
+        device: 封锁表来自安卓 netd 的 bind4 程序和高通基带的端口代理，只有手机上有
     pitfalls:
+      - text: 安卓 netd 在 cgroup 根上独占挂了 bind4 程序，对它的 blocked_ports_map 里的端口一律回 EPERM，所有命名空间都算；高通基带的端口代理（nicmd）把基带在用的端口写进这张表，并只在安卓的网络命名空间里写 ip_local_reserved_ports。新的网络命名空间里这一项是空的，内核会把被封锁的端口当空闲端口分出去（绑端口 0），再按端口号绑定就 EPERM。rungic-docker-reserved-ports 把表同步进 rootless Docker 的各个网络命名空间；子 cgroup 无法替换或绕过这个 bind4 程序。
+        docs: [docs/85-lxc-rootless-docker.md]
+      - text: 安卓 6.6 内核里 net.core.rmem_max、wmem_max（与 rmem_default、wmem_default）只在安卓的网络命名空间里有，容器（含 BuildKit 的 RUN 步骤）里 /proc/sys/net/core 下没有这几个文件。上游 6.11 的 19249c0724f2 才让它们在每个命名空间里只读可见；运行侧没有办法补。
+        docs: [docs/85-lxc-rootless-docker.md]
       - text: 嵌套用的 /dev/.lxc/sys 在 G100 上是只读的，user namespace 里挂不了可写的新 sysfs，特权容器（含 docker-container 构建器）起不来。只读有两层：挂载标志和与 /sys 共用的超级块（手机重启后是只读）；prepare 在用户的 Docker 启动前两层都改成可写，/sys 自己仍只读。RootlessKit 启动时复制挂载，之后再改要重启 Docker。
         docs: [docs/85-lxc-rootless-docker.md]
       - text: buildx 的 docker-container 构建器里 BuildKit 自己挂 overlayfs，不带 override_creds；原厂内核上 Dockerfile 里的 apt-get update 失败。buildkitd 没有挂载参数可配，buildx 每次建构建器都重新拉 moby/buildkit 镜像，运行侧改不了，所以修在内核（gki 补丁 0002，G100 已刷）。换回原厂内核会重现。
@@ -1068,6 +1078,7 @@ features:
       - system/docker/
       - packaging/rungic-docker/
       - tools/system/tests/docker_prepare.py
+      - tools/tests/test_docker_reserved_ports.py
     docs: [docs/85-lxc-rootless-docker.md]
 
   - id: apps.android-docker

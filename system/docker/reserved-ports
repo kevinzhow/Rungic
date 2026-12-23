@@ -1,0 +1,363 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Rootless Docker's reserved ports (docs/85): keep the ports Android refuses to bind out of the
+kernel's automatic port choice in every network namespace of the users' rootless Docker.
+
+Android's netd attaches a bind4 program at the root of the cgroup tree, exclusively (nothing below
+can replace it), that refuses bind() to a port in its blocked_ports_map with EPERM, for every process
+on the phone and in every network namespace. On Qualcomm phones the modem's port proxy (nicmd) puts
+the ports of the modem's own sockets there and lists them in net.ipv4.ip_local_reserved_ports, so
+that the kernel never picks them for bind() to port 0 or connect(), but only in Android's network
+namespace: the setting is per namespace and empty in a new one. In a container the kernel can hand
+out a blocked port, and a program that binds port 0, notes the port and binds it again (a common way
+to find a free port in tests) gets EPERM. The modem changes the list as it works.
+
+Every second this reads the map (by id: its pinned path is outside the container) and writes it into
+ip_local_reserved_ports of each network namespace of a rootless dockerd's user namespace: dockerd's
+own, its containers', BuildKit's RUN steps, also inside a docker-container builder. The write goes
+through the nesting proc rungic-docker needs anyway (/dev/.lxc/proc), from a child that has joined
+the namespace's user and network namespaces: a sysctl write applies to the writer's network
+namespace. Ports a namespace reserved itself stay reserved.
+"""
+import ctypes
+import errno
+import fcntl
+import os
+import struct
+import sys
+import time
+
+BPF_MAP_LOOKUP_ELEM = 1
+BPF_MAP_GET_NEXT_ID = 12
+BPF_MAP_GET_FD_BY_ID = 14
+BPF_OBJ_GET_INFO_BY_FD = 15
+BPF_MAP_LOOKUP_BATCH = 24
+BPF_F_RDONLY = 1 << 3
+BPF_MAP_TYPE_ARRAY = 2
+# netd's blocked_ports_map, cut to BPF_OBJ_NAME_LEN - 1: one bit per port, 64 to a value, indexed by
+# the port in network byte order as the bind4 program reads it from struct bpf_sock_addr.
+MAP_NAME = b'blocked_ports_m'
+SYSCTL = '/dev/.lxc/proc/sys/net/ipv4/ip_local_reserved_ports'
+NR_BPF = {'aarch64': 280, 'x86_64': 321}.get(os.uname().machine)
+BUSY = 1.0      # seconds between passes while a rootless dockerd runs
+IDLE = 5.0      # while none does
+NO_MAP = 60.0   # while the phone has no such map
+RESCAN = 10.0   # a look at every process at least this often (Processes)
+NS_GET_USERNS = 0xb701   # ioctl(2) on a namespace: the user namespace that owns it
+
+_libc = ctypes.CDLL(None, use_errno=True)
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def bpf(cmd, attr):
+    """bpf(2) on attr, a zeroed ctypes buffer at least as long as the kernel reads."""
+    result = _libc.syscall(ctypes.c_long(NR_BPF), ctypes.c_long(cmd), attr, ctypes.c_long(len(attr)))
+    if result < 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    return result
+
+
+def port_of(index):
+    """The port a bit of the map stands for: its index is the port in network byte order."""
+    return ((index & 0xff) << 8) | (index >> 8)
+
+
+def ports_in(words):
+    """{port} for the bits set in {key: 64-bit value}."""
+    ports = set()
+    for key, value in words.items():
+        while value:
+            low = value & -value
+            ports.add(port_of(key * 64 + low.bit_length() - 1))
+            value ^= low
+    return ports
+
+
+def ranges(ports):
+    """The kernel's list format for a set of ports: '5060,7275,50012-50019'."""
+    items, run = [], None
+    for port in sorted(ports):
+        if run and port == run[1] + 1:
+            run[1] = port
+            continue
+        if run:
+            items.append(str(run[0]) if run[0] == run[1] else f'{run[0]}-{run[1]}')
+        run = [port, port]
+    if run:
+        items.append(str(run[0]) if run[0] == run[1] else f'{run[0]}-{run[1]}')
+    return ','.join(items)
+
+
+def parse(text):
+    """The set of ports in the kernel's list format."""
+    ports = set()
+    for item in text.strip().split(','):
+        if item:
+            low, _, high = item.partition('-')
+            ports.update(range(int(low), int(high or low) + 1))
+    return ports
+
+
+class BlockedPorts:
+    """netd's blocked_ports_map, read-only; None from read() when the phone has none."""
+
+    def __init__(self):
+        self.fd = None
+        self.raw = None
+        self.ports = frozenset()
+
+    def find(self):
+        start = 0
+        while True:
+            attr = ctypes.create_string_buffer(128)
+            struct.pack_into('<I', attr, 0, start)
+            try:
+                bpf(BPF_MAP_GET_NEXT_ID, attr)
+            except OSError as error:
+                if error.errno == errno.ENOENT:
+                    return False
+                raise
+            start = struct.unpack_from('<I', attr, 4)[0]
+            attr = ctypes.create_string_buffer(128)
+            struct.pack_into('<III', attr, 0, start, 0, BPF_F_RDONLY)
+            try:
+                fd = bpf(BPF_MAP_GET_FD_BY_ID, attr)
+            except OSError:
+                continue   # gone meanwhile
+            info = ctypes.create_string_buffer(128)
+            attr = ctypes.create_string_buffer(128)
+            struct.pack_into('<IIQ', attr, 0, fd, len(info), ctypes.addressof(info))
+            try:
+                bpf(BPF_OBJ_GET_INFO_BY_FD, attr)
+            except OSError:
+                os.close(fd)
+                continue
+            kind, _, key_size, value_size, entries = struct.unpack_from('<5I', info, 0)
+            name = info.raw[24:40].split(b'\0', 1)[0]
+            if (name, kind, key_size, value_size) == (MAP_NAME, BPF_MAP_TYPE_ARRAY, 4, 8):
+                # One batch lookup per pass into buffers made once (the pass runs every second).
+                self.fd, self.entries = fd, entries
+                self.keys = (ctypes.c_uint32 * entries)()
+                self.values = (ctypes.c_uint64 * entries)()
+                self.next_key = ctypes.c_uint32()
+                self.batch = ctypes.create_string_buffer(128)
+                struct.pack_into('<QQQQII', self.batch, 0, 0, ctypes.addressof(self.next_key),
+                                 ctypes.addressof(self.keys), ctypes.addressof(self.values), entries, fd)
+                self.raw = None
+                return True
+            os.close(fd)
+
+    def read(self):
+        """The blocked ports, or None when the phone has no such map."""
+        if self.fd is None and not self.find():
+            return None
+        try:
+            raw = self.snapshot()
+        except OSError:
+            os.close(self.fd)   # replaced (netd restarted): look it up again next time
+            self.fd = None
+            raise
+        if raw != self.raw:
+            self.raw = raw
+            self.ports = frozenset(ports_in(words(raw)))
+        return self.ports
+
+    def snapshot(self):
+        """The map's keys (4 bytes each) followed by its values (8 bytes each)."""
+        struct.pack_into('<I', self.batch, 32, self.entries)   # count: the kernel overwrites it
+        try:
+            bpf(BPF_MAP_LOOKUP_BATCH, self.batch)
+        except OSError as error:
+            if error.errno in (errno.EINVAL, 524):   # no batch lookup (524: the kernel's ENOTSUPP)
+                return self.snapshot_one_by_one()
+            if error.errno != errno.ENOENT:          # ENOENT: the map ended first; count says how many
+                raise
+        count = struct.unpack_from('<I', self.batch, 32)[0]
+        return bytes(self.keys)[:count * 4] + bytes(self.values)[:count * 8]
+
+    def snapshot_one_by_one(self):
+        attr = ctypes.create_string_buffer(128)
+        for index in range(self.entries):
+            self.keys[index] = index
+            struct.pack_into('<IIQQ', attr, 0, self.fd, 0, ctypes.addressof(self.keys) + 4 * index,
+                             ctypes.addressof(self.values) + 8 * index)
+            bpf(BPF_MAP_LOOKUP_ELEM, attr)
+        return bytes(self.keys) + bytes(self.values)
+
+
+def words(raw):
+    """{key: value} of the words that are not 0, from BlockedPorts.snapshot()."""
+    count = len(raw) // 12
+    keys = memoryview(raw)[:count * 4].cast('I')
+    values = memoryview(raw)[count * 4:].cast('Q')
+    return {keys[i]: values[i] for i in range(count) if values[i]}
+
+
+class Processes:
+    """The network namespaces of rootless Docker: those of the processes in the user namespace of a
+    dockerd that runs in a user namespace other than ours. Not our own network namespace, the
+    container's: slirp4netns joins the user namespace and stays there.
+
+    Looking at every process is most of a pass's cost, and the container starts several a second.
+    So a process is looked at when it appears and once more on the next pass (it may exec dockerd or
+    unshare a namespace right after fork); all of them again every RESCAN seconds."""
+
+    def __init__(self):
+        self.own_user = os.stat('/proc/self/ns/user').st_ino
+        self.own_net = os.stat('/proc/self/ns/net').st_ino
+        self.known = {}      # pid -> (user namespace, network namespace or None, is dockerd)
+        self.fresh = set()   # pids that appeared on the last pass
+        self.scanned = None  # when all were last looked at
+
+    def look(self, pid):
+        """(user namespace, network namespace, is dockerd), or None when the process is gone."""
+        try:
+            user = os.stat(f'/proc/{pid}/ns/user').st_ino
+            if user == self.own_user:
+                return user, None, False   # the container's own processes: never Docker's
+            net = os.stat(f'/proc/{pid}/ns/net').st_ino
+            with open(f'/proc/{pid}/comm', 'rb') as comm:
+                return user, net, comm.read().strip() == b'dockerd'
+        except OSError:
+            return None
+
+    def forget(self, pid):
+        """The process went away or moved: look at its pid again if it is still listed."""
+        self.known.pop(pid, None)
+
+    def namespaces(self):
+        """{network namespace inode: a pid in it}, and whether a rootless dockerd runs."""
+        pids = {name for name in os.listdir('/proc') if name.isdigit()}
+        if self.scanned is None or time.monotonic() - self.scanned >= RESCAN:
+            self.scanned = time.monotonic()
+            todo = pids
+        else:
+            todo = (pids - self.known.keys()) | (self.fresh & pids)
+        self.known = {pid: seen for pid, seen in self.known.items() if pid in pids}
+        fresh = set()
+        for pid in todo:
+            seen = self.look(pid)
+            if seen is None:
+                self.known.pop(pid, None)
+                continue
+            if pid not in self.known:
+                fresh.add(pid)
+            self.known[pid] = seen
+        self.fresh = fresh
+        docker = {user for user, _, dockerd in self.known.values() if dockerd}
+        found = {}
+        for pid, (user, net, _) in self.known.items():
+            if user in docker and net != self.own_net:
+                found.setdefault(net, pid)
+        return found, bool(docker)
+
+
+def write_ports(path, ports):
+    """Replace the list (the kernel takes a page per write; later writes add to it)."""
+    data = (ranges(ports) + '\n').encode()
+    fd = os.open(path, os.O_WRONLY)
+    try:
+        while data:
+            data = data[os.write(fd, data):]
+    finally:
+        os.close(fd)
+
+
+def hold(pid, namespace):
+    """An fd on pid's network namespace if that is still the one with this inode, else None. While
+    it is held the namespace is not freed, so its inode number cannot pass to a new namespace (the
+    kernel hands out the lowest free one: a RUN step's namespace often gets its predecessor's)."""
+    try:
+        fd = os.open(f'/proc/{pid}/ns/net', os.O_RDONLY)
+    except OSError:
+        return None
+    if os.fstat(fd).st_ino != namespace:
+        os.close(fd)
+        return None
+    return fd
+
+
+def mirror(net, before, ports):
+    """In a child that joins the network namespace net (an fd) and the user namespace that owns it:
+    the namespace's own reserved ports, without the blocked ones written before, plus the blocked
+    ones now. True when that worked."""
+    child = os.fork()
+    if child == 0:
+        code = 1
+        try:
+            os.setns(fcntl.ioctl(net, NS_GET_USERNS), os.CLONE_NEWUSER)
+            os.setns(net, os.CLONE_NEWNET)
+            with open(SYSCTL) as current_file:
+                current = parse(current_file.read())
+            wanted = (current - before) | ports
+            if wanted != current:
+                write_ports(SYSCTL, wanted)
+            code = 0
+        except BaseException as error:   # the child must never return into the parent's loop
+            log(f'network namespace {os.fstat(net).st_ino}: {error!r}')
+        os._exit(code)
+    _, status = os.waitpid(child, 0)
+    return os.waitstatus_to_exitcode(status) == 0
+
+
+def main():
+    if NR_BPF is None:
+        log(f'rungic-docker reserved ports: no bpf(2) number for {os.uname().machine}; nothing to do')
+        return 0
+    blocked = BlockedPorts()
+    ports = frozenset()
+    held = {}      # network namespace inode -> an fd on it (hold)
+    written = {}   # network namespace inode -> the blocked ports last written there
+    failed = {}    # network namespace inode -> the blocked ports a write failed with
+    problem = None
+    processes = Processes()
+    while True:
+        try:
+            now = blocked.read()
+            if now is not None and not os.path.exists(SYSCTL):
+                raise OSError(errno.ENOENT, f'no {SYSCTL} (the container config has no nesting mounts)')
+        except OSError as error:
+            if str(error) != problem:
+                log(f'rungic-docker reserved ports: {error}')
+                problem = str(error)
+            time.sleep(NO_MAP)
+            continue
+        problem = None
+        if now is None:
+            time.sleep(NO_MAP)
+            continue
+        if now != ports:
+            log(f'blocked ports: {len(now)}; added {ranges(now - ports) or "none"}; '
+                f'removed {ranges(ports - now) or "none"}')
+            ports = now
+        found, running = processes.namespaces()
+        for gone in held.keys() - found.keys():
+            os.close(held.pop(gone))
+            written.pop(gone, None)
+            failed.pop(gone, None)
+        for namespace, pid in found.items():
+            if namespace not in held:
+                fd = hold(pid, namespace)
+                if fd is None:
+                    processes.forget(pid)   # gone or moved: next pass takes another pid
+                    continue
+                held[namespace] = fd
+            before = written.get(namespace)
+            if before == ports or failed.get(namespace) == ports:
+                continue
+            if before is None and not ports:
+                written[namespace] = ports   # nothing to add, nothing of ours to take away
+                continue
+            if mirror(held[namespace], before or frozenset(), ports):
+                written[namespace] = ports
+            else:
+                failed[namespace] = ports   # logged; tried again when the ports change
+        time.sleep(BUSY if running else IDLE)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
