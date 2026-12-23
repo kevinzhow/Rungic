@@ -183,8 +183,10 @@ class BlockedPorts:
 
 def docker_namespaces():
     """{network namespace inode: a pid in it} for every process in the user namespace of a dockerd
-    that runs in a user namespace other than ours (rootless Docker), and whether there was one."""
+    that runs in a user namespace other than ours (rootless Docker), and whether there was one. Not
+    our own network namespace, the container's: slirp4netns joins the user namespace and stays there."""
     own = os.stat('/proc/self/ns/user').st_ino
+    own_net = os.stat('/proc/self/ns/net').st_ino
     users = {}
     for name in os.listdir('/proc'):
         if name.isdigit():
@@ -205,9 +207,11 @@ def docker_namespaces():
     for pid, user in users.items():
         if user in docker:
             try:
-                found.setdefault(os.stat(f'/proc/{pid}/ns/net').st_ino, pid)
+                net = os.stat(f'/proc/{pid}/ns/net').st_ino
             except OSError:
-                pass
+                continue
+            if net != own_net:
+                found.setdefault(net, pid)
     return found, bool(docker)
 
 
