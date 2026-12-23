@@ -11,7 +11,7 @@ software renderer and the Android GLES renderer share one path: the pixel is
 rounded to 8 bits and uploaded as a 1x1 texture that the viewport scales to a
 solid colour; it is opaque when alpha is 0xffffffff. SurfaceBuffer gains
 clone_for_attach, validate_backing_size, read_rect_bgra and read_full_rgba;
-as_shm keeps its signature and panics on a single-pixel buffer.
+as_shm returns Option<&ShmBuffer>, None for a single-pixel buffer.
 
 Origin: vendor
 Forwarded: no
@@ -25,17 +25,19 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  core/wayland/src/lib.rs                     |   4 +-
  core/wayland/src/protocol.rs                |  13 +++
  core/wayland/src/scene.rs                   |   7 +-
- core/wayland/src/shm.rs                     |  98 ++++++++++++++++++++++
+ core/wayland/src/shm.rs                     |  96 ++++++++++++++++++++-
  core/wayland/src/state/commit.rs            |   6 +-
  core/wayland/src/state/core_proto.rs        |  52 ++++++++++--
  core/wayland/src/state/mod.rs               |  16 ++--
  core/wayland/src/state/scene_build.rs       |   6 +-
- core/wayland/tests/compositor.rs            | 122 +++++++++++++++++++++++++++-
+ core/wayland/tests/compositor.rs            | 124 ++++++++++++++++++++++++++--
  core/wayland/tests/fuzz/stateful_actions.rs |  34 ++++++--
  core/wayland/tests/fuzz/stateful_fuzz.rs    |   6 +-
  docs/gui.md                                 |   1 +
- hosts/android/src/display.rs                |  39 ++++-----
- 14 files changed, 351 insertions(+), 57 deletions(-)
+ hosts/android/src/display.rs                |  37 +++++----
+ hosts/cli/tests/wayland.rs                  |   7 +-
+ hosts/cli/tests/wayland_apps.rs             |   5 +-
+ 16 files changed, 356 insertions(+), 62 deletions(-)
 
 diff --git a/.agents/maps/wayland.md b/.agents/maps/wayland.md
 index 0f53353..9fccd70 100644
@@ -133,7 +135,7 @@ index 4af7af5..60f5e8c 100644
                  .src_rect
                  .unwrap_or_else(|| FRect::new(0.0, 0.0, buf_w as f64, buf_h as f64));
 diff --git a/core/wayland/src/shm.rs b/core/wayland/src/shm.rs
-index c1c0ee1..b2adbce 100644
+index c1c0ee1..369fc3d 100644
 --- a/core/wayland/src/shm.rs
 +++ b/core/wayland/src/shm.rs
 @@ -7,6 +7,8 @@
@@ -194,7 +196,7 @@ index c1c0ee1..b2adbce 100644
  /// Host-visible committed surface buffer.
  ///
  /// Leaves an enum slot for future `zwp_linux_dmabuf_v1` / Venus AHB buffers without changing the
-@@ -561,36 +605,90 @@ pub fn bgra_to_rgba_in_place(pixels: &mut [u8], force_opaque: bool) {
+@@ -561,36 +605,84 @@ pub fn bgra_to_rgba_in_place(pixels: &mut [u8], force_opaque: bool) {
  #[derive(Debug, Clone)]
  pub enum SurfaceBuffer {
      Shm(Arc<ShmBuffer>),
@@ -223,17 +225,13 @@ index c1c0ee1..b2adbce 100644
          }
      }
  
-+    /// Returns the `wl_shm` buffer.
-+    ///
-+    /// # Panics
-+    ///
-+    /// Panics for any other kind of buffer; match on [`SurfaceBuffer`] where single-pixel buffers
-+    /// can occur.
-+    #[track_caller]
-     pub fn as_shm(&self) -> &Arc<ShmBuffer> {
+-    pub fn as_shm(&self) -> &Arc<ShmBuffer> {
++    /// Returns the `wl_shm` buffer, or `None` for a buffer of another kind.
++    pub fn as_shm(&self) -> Option<&ShmBuffer> {
          match self {
-             Self::Shm(b) => b,
-+            Self::SinglePixel(_) => panic!("SurfaceBuffer::as_shm on a single-pixel buffer"),
+-            Self::Shm(b) => b,
++            Self::Shm(b) => Some(b.as_ref()),
++            Self::SinglePixel(_) => None,
          }
      }
  
@@ -520,7 +518,7 @@ index 265220b..e107dba 100644
                      damage_buffer: surf.committed.damage_buffer.clone(),
                      opaque: surf.is_opaque(),
 diff --git a/core/wayland/tests/compositor.rs b/core/wayland/tests/compositor.rs
-index 92e4bbd..fd77252 100644
+index 92e4bbd..60322e4 100644
 --- a/core/wayland/tests/compositor.rs
 +++ b/core/wayland/tests/compositor.rs
 @@ -13,13 +13,14 @@ use appine_wayland::protocol::{
@@ -558,6 +556,15 @@ index 92e4bbd..fd77252 100644
  }
  
  fn make_memfd(size: usize, bgra: [u8; 4], seal: bool) -> OwnedFd {
+@@ -2621,7 +2624,7 @@ fn unsealed_partial_read_rect_bgra_wide_and_narrow_match_pixels() {
+     let _ = c.roundtrip();
+ 
+     let snap = comp.snapshot();
+-    let shm = snap.layers[0].buffer.as_shm();
++    let shm = snap.layers[0].buffer.as_shm().expect("wl_shm layer");
+     assert!(!shm.is_zero_copy());
+ 
+     // Wide partial rect (12 / 20 >= 50% -> single pread + in-place compaction).
 @@ -3587,3 +3590,114 @@ fn presentation_feedback_of_sync_subsurface_waits_for_parent_commit() {
  
      comp.stop();
@@ -790,18 +797,9 @@ index 2dc3417..2626469 100644
  
  #### Surface Commit, Window Stack, and Scene Graph
 diff --git a/hosts/android/src/display.rs b/hosts/android/src/display.rs
-index bad15a2..ee30d4f 100644
+index bad15a2..02ccc27 100644
 --- a/hosts/android/src/display.rs
 +++ b/hosts/android/src/display.rs
-@@ -27,7 +27,7 @@ use appine_kernel::display::{DisplayBackend, DisplayConnection};
- use appine_kernel::errno::Errno;
- use appine_wayland::{
-     Compositor, DisplaySink, FRect, OutputConfig, PresentTime, Rect, SceneLayer, SceneSnapshot,
--    ShmError, WindowSummary,
-+    ShmError, SurfaceBuffer, WindowSummary,
- };
- use jni::objects::{GlobalRef, JObject, JValue};
- use jni::{JNIEnv, JavaVM};
 @@ -1263,10 +1263,8 @@ impl GlRenderer {
      }
  
@@ -820,8 +818,8 @@ index bad15a2..ee30d4f 100644
  
          // Upload directly from the safely mapped pool (host F_SEAL_SHRINK or kernel ShmGuard)
 -        // when available; otherwise fall back to SIGBUS-proof pread into `self.scratch`.
-+        // when available; otherwise fall back to SIGBUS-proof pread into `self.scratch` (single-pixel
-+        // buffers always take this path: their pixel is in memory).
++        // when available; otherwise fall back to SIGBUS-proof pread into `self.scratch` (buffers
++        // that are not `wl_shm`, such as single-pixel buffers, always take this path).
          let mut uploaded_mapped = false;
          let scratch = &mut self.scratch;
 -        if let Some(res) = shm.try_with_mapped_bytes(|bytes| unsafe {
@@ -836,7 +834,7 @@ index bad15a2..ee30d4f 100644
 -                scratch,
 -            );
 -        }) {
-+        if let SurfaceBuffer::Shm(shm) = &layer.buffer
++        if let Some(shm) = layer.buffer.as_shm()
 +            && let Some(res) = shm.try_with_mapped_bytes(|bytes| unsafe {
 +                upload_rgba_rects_mapped(
 +                    tex_id,
@@ -862,3 +860,43 @@ index bad15a2..ee30d4f 100644
                      cleanup_new_tex();
                      return Err(err);
                  }
+diff --git a/hosts/cli/tests/wayland.rs b/hosts/cli/tests/wayland.rs
+index 5eb2fa2..043ee30 100644
+--- a/hosts/cli/tests/wayland.rs
++++ b/hosts/cli/tests/wayland.rs
+@@ -203,14 +203,17 @@ fn wayland_shm_guest_end_to_end() {
+         let snap1 = comp.snapshot();
+         assert_eq!(snap1.layers.len(), 1);
+         assert!(
+-            snap1.layers[0].buffer.as_shm().is_zero_copy(),
++            snap1.layers[0]
++                .buffer
++                .as_shm()
++                .is_some_and(|shm| shm.is_zero_copy()),
+             "tier {tier:?}: guest memfd wl_shm pool must use kernel-guarded zero-copy MAP_SHARED"
+         );
+         assert_eq!(
+             snap1.layers[0]
+                 .buffer
+                 .as_shm()
+-                .try_with_mapped_bytes(|b| b.len()),
++                .and_then(|shm| shm.try_with_mapped_bytes(|b| b.len())),
+             Some(Ok(120 * 80 * 4)),
+             "tier {tier:?}: try_with_mapped_bytes must expose full mapped buffer slice"
+         );
+diff --git a/hosts/cli/tests/wayland_apps.rs b/hosts/cli/tests/wayland_apps.rs
+index 9aa61fd..97a922e 100644
+--- a/hosts/cli/tests/wayland_apps.rs
++++ b/hosts/cli/tests/wayland_apps.rs
+@@ -582,7 +582,10 @@ fn weston_simple_shm_renders_and_animates() {
+         let snap1 = session.comp.snapshot();
+         assert_eq!(snap1.layers.len(), 1, "tier {tier:?}: expected 1 layer");
+         assert!(
+-            snap1.layers[0].buffer.as_shm().is_zero_copy(),
++            snap1.layers[0]
++                .buffer
++                .as_shm()
++                .is_some_and(|shm| shm.is_zero_copy()),
+             "tier {tier:?}: weston-simple-shm wl_shm pool should use zero-copy MAP_SHARED"
+         );
+         let mut last_gen = snap1.layers[0].buffer_generation;
