@@ -1444,8 +1444,8 @@ def test_the_list_forget_and_grants_from_the_page(home):
 
 
 def test_the_page_names_the_phone_as_the_computers_do():
-    """pairing_page.shown_name keeps phoneName()'s rule (apps/rungic_link_desktop/lib/src/ui/app.dart)."""
-    dart = (ROOT / 'apps/rungic_link_desktop/lib/src/ui/app.dart').read_text()
+    """pairing_page.shown_name keeps phoneName()'s rule (apps/rungic_link_desktop/lib/src/app/phones.dart)."""
+    dart = (ROOT / 'apps/rungic_link_desktop/lib/src/app/phones.dart').read_text()
     assert "n.isEmpty || n == 'localhost' || RegExp(r'^[0-9a-fA-F]{8,64}$').hasMatch(n)) return '我的手机'" in dart
     for name, shown in (('875835dc9f84', '我的手机'), ('', '我的手机'), (None, '我的手机'), ('localhost', '我的手机'),
                         ('abc1234', 'abc1234'), ('G100', 'G100'), (' G100 ', 'G100'), ('f' * 65, 'f' * 65)):

@@ -86,7 +86,7 @@ def checked(reply):
 def shown_name(name):
     """The phone's name as the computers show it: the gateway's name (config.json `name`, else the
     host name), except that a bare hex host name (the Linux container's), `localhost` or nothing
-    reads 我的手机. The same rule as phoneName() in apps/rungic_link_desktop/lib/src/ui/app.dart, so
+    reads 我的手机. The same rule as phoneName() in apps/rungic_link_desktop/lib/src/app/phones.dart, so
     the page names the phone as the computer's list does."""
     n = (name or '').strip()
     if not n or n == 'localhost' or (8 <= len(n) <= 64 and all(c in '0123456789abcdefABCDEF' for c in n)):
