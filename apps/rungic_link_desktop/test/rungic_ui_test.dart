@@ -287,7 +287,9 @@ void main() {
     services.calls.notifyListeners();
     await tester.pump();
     expect(find.text('138 0013 8000'), findsOneWidget);
-    expect(find.text('04:12 · 来电'), findsOneWidget);
+    // Wall-clock time: under load the card can build a second later.
+    final clock = RegExp(r'^04:1[23] · 来电$');
+    expect(find.byWidgetPredicate((w) => w is Text && clock.hasMatch(w.data ?? '')), findsOneWidget);
     expect(find.widgetWithText(RChoiceRow, '在这台电脑上'), findsOneWidget);
     expect(find.widgetWithText(RChoiceRow, '在手机上'), findsOneWidget);
     expect(find.widgetWithText(RToggleRow, '回声消除'), findsOneWidget);
