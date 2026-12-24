@@ -6,16 +6,13 @@ import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.*;
 import android.net.*;
-import android.net.wifi.*;
 import android.os.*;
 import android.provider.Settings;
 import android.view.WindowManager;
 import android.util.Log;
 import org.json.*;
 import java.io.*;
-import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.TimeZone;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -264,28 +261,10 @@ final class PlatformBridge implements Closeable {
         return new JSONObject().put("level",level).put("followAndroid",window<0);
     }
     private JSONObject status() throws Exception {
-        JSONObject out=new JSONObject().put("version",1).put("model",Build.MODEL).put("manufacturer",Build.MANUFACTURER)
-            .put("android",Build.VERSION.RELEASE).put("sdk",Build.VERSION.SDK_INT).put("timezone",TimeZone.getDefault().getID())
+        JSONObject out=new JSONObject()
             .put("orientation",activity.getPreferences(Activity.MODE_PRIVATE).getString("orientation","portrait"))
             .put("foreground",activity.hasWindowFocus()).put("keepAwake",(activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)!=0).put("windowBrightness",activity.getWindow().getAttributes().screenBrightness);
-        ConnectivityManager cm=activity.getSystemService(ConnectivityManager.class);
-        Network network=cm.getActiveNetwork(); NetworkCapabilities nc=network==null?null:cm.getNetworkCapabilities(network);
-        JSONObject net=new JSONObject().put("connected",network!=null);
-        if(nc!=null) {
-            net.put("transport",nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)?"Wi-Fi":nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)?"移动网络":nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)?"以太网":"其他")
-                .put("validated",nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)).put("metered",cm.isActiveNetworkMetered());
-            LinkProperties lp=cm.getLinkProperties(network);
-            if(lp!=null) { JSONArray ips=new JSONArray(),dns=new JSONArray();for(LinkAddress a:lp.getLinkAddresses())ips.put(a.toString());for(InetAddress a:lp.getDnsServers())dns.put(a.getHostAddress());net.put("addresses",ips).put("dns",dns).put("interface",lp.getInterfaceName()); }
-            if(nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                WifiInfo wifi=activity.getApplicationContext().getSystemService(WifiManager.class).getConnectionInfo();
-                if(wifi!=null)net.put("ssid",wifi.getSSID()).put("rssi",wifi.getRssi()).put("frequency",wifi.getFrequency()).put("linkMbps",wifi.getLinkSpeed());
-            }
-        }
-        out.put("network",net);
-        Intent battery=activity.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        if(battery!=null)out.put("battery",new JSONObject().put("percent",100*battery.getIntExtra(BatteryManager.EXTRA_LEVEL,0)/Math.max(1,battery.getIntExtra(BatteryManager.EXTRA_SCALE,100)))
-            .put("temperature",battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,0)/10.0).put("status",battery.getIntExtra(BatteryManager.EXTRA_STATUS,1)).put("plugged",battery.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)));
-        return out;
+        return DeviceStatus.put(activity,out);
     }
     @Override public void close() throws IOException {
         running=false;

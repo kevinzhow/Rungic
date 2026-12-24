@@ -122,14 +122,16 @@ final class AndroidNetworkBridge implements Closeable {
     private String wifiCommand(String operation,long timeoutMs) throws Exception {
         return rootShell("/system/bin/cmd wifi "+operation,timeoutMs);
     }
-    // One bounded command session for the device backend, also used by Bluetooth.
+    // One bounded command session for the device backend, also used by Bluetooth. As Android shell
+    // (no root, docs/126) it is a shell session of that identity: the same commands, shell's rights.
     synchronized String rootShell(String command,long timeoutMs) throws Exception {
         // One private root session avoids a Magisk grant toast/process launch
         // on every status refresh.
         try {
             if(rootProcess==null || !rootProcess.isAlive()) {
                 closeRoot();
-                ProcessBuilder builder=android.os.Process.myUid()==0
+                int uid=android.os.Process.myUid();
+                ProcessBuilder builder=uid==0 || uid==com.rungic.services.ServiceMode.SHELL_UID
                     ?new ProcessBuilder("/system/bin/sh")
                     :new ProcessBuilder(RootShell.su(),"--mount-master","-c","/system/bin/sh");
                 builder.environment().remove("LD_PRELOAD");builder.environment().remove("LD_LIBRARY_PATH");

@@ -11,6 +11,8 @@ import android.media.AudioManager;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.Display;
+import com.rungic.services.Endpoint;
+import com.rungic.services.ServiceMode;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
@@ -22,13 +24,15 @@ import java.util.function.Consumer;
 
 /** Android's own screen for a paired computer (docs/124): scrcpy's server (packages/scrcpy-server, an
  * extra dex of this APK) captures display 0 with the hardware encoder and injects the computer's
- * input. The device backend (root) starts it as Android shell, the identity it is made for, out of
- * the APK's cgroup, with fixed arguments: a profile, never a command line. It serves one viewer
- * (video and control connection on the abstract socket SOCKET, only from root and uid 1000, the
- * Linux side) and exits when that viewer goes; its cleanup process restores the screen power. */
-final class AndroidScreen {
+ * input. The device backend (root, or itself shell without root: docs/126) starts it as Android
+ * shell, the identity it is made for, out of the APK's cgroup, with fixed arguments: a profile,
+ * never a command line. It serves one viewer (video and control connection on the abstract socket
+ * SOCKET, only from root and uid 1000, the Linux side, and without root also shell, the device backend's
+ * forward: ServiceMode.viewers)
+ * and exits when that viewer goes; its cleanup process restores the screen power. */
+public final class AndroidScreen {
     static final int SCID=0x72756e67;                       // "rung"
-    static final String SOCKET=String.format("scrcpy_%08x",SCID);
+    public static final String SOCKET=String.format("scrcpy_%08x",SCID);
     private static final String SERVER="com.genymobile.scrcpy.Server";
     private static final long START_WAIT_MS=5000;
     private static final long KEEP_PERIOD_MS=1000;       // display 0 checked this often while a server runs
@@ -72,7 +76,7 @@ final class AndroidScreen {
             default: throw new IllegalArgumentException("Unknown screen profile");
         }
         if(!version.matches("[0-9.]+"))throw new IllegalStateException("Bad screen server version");
-        return version+" scid="+String.format("%08x",SCID)+" log_level=info tunnel_forward=true peer_uids=0:1000"
+        return version+" scid="+String.format("%08x",SCID)+" log_level=info tunnel_forward=true peer_uids="+ServiceMode.viewers(Endpoint.loopback())
                 +" audio=false control=true video_codec=h264 max_size="+size+" max_fps="+fps+" video_bit_rate="+rate
                 +" video_codec_options=operating-rate:int=240,color-standard:int=4"+mirrorRate
                 +" send_dummy_byte=true send_device_meta=false cleanup=true power_on=true stay_awake=false";
@@ -94,7 +98,8 @@ final class AndroidScreen {
             restoreRefreshRateQuietly();
         }
         String command="CLASSPATH='"+apk.replace("'","")+"' exec app_process / "+SERVER+" "+args;
-        ProcessBuilder builder=new ProcessBuilder(RootShell.su(),"2000","-c",command);
+        ProcessBuilder builder=android.os.Process.myUid()==ServiceMode.SHELL_UID
+                ?new ProcessBuilder("/system/bin/sh","-c",command):new ProcessBuilder(RootShell.su(),"2000","-c",command);
         builder.environment().remove("LD_PRELOAD");builder.environment().remove("LD_LIBRARY_PATH");
         // cwd: the device backend's state directory. The server logs device and encoder facts and errors,
         // never what the screen shows; one log per start.

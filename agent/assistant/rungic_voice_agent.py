@@ -42,10 +42,12 @@ gi.require_version('Gst', '1.0')
 from gi.repository import Gio, GLib, Gst
 
 # The call proxy (docs/63) lives next to this script's shared files; the key-file
-# module (docs/87) comes with rungic-cua.
+# module (docs/87) comes with rungic-cua; Rungic Link's gateway (the 连接电脑 page, docs/123) with
+# rungic-agent-screen.
 import sys
 sys.path.insert(0, '/usr/lib/rungic-voice-agent')
 sys.path.insert(1, '/usr/lib/rungic-cua')
+sys.path.append('/usr/lib/rungic-link')
 import shutil
 import socket
 import task_control
@@ -179,6 +181,12 @@ INTERFACE = '''
     <method name="SteerScreen"><arg type="i" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
     <method name="StopScreen"><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
     <method name="HoldScreen"><arg type="i" direction="in"/><arg type="b" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
+    <method name="LinkPeers"><arg type="s" direction="out"/></method>
+    <method name="LinkOpen"><arg type="s" direction="out"/></method>
+    <method name="LinkAnswer"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
+    <method name="LinkClose"><arg type="s" direction="out"/></method>
+    <method name="LinkForget"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
+    <method name="LinkGrant"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
     <signal name="Event"><arg type="s"/></signal>
   </interface>
 </node>
@@ -3457,10 +3465,24 @@ def luna_goal(goal: str, timeout: float = 120, stop_when=None, window: str | Non
     return result
 
 
+def link_page():
+    """Rungic Link's 连接电脑 page (rungic_link/pairing_page.py, installed with the gateway by
+    rungic-agent-screen), or None when it is not installed."""
+    try:
+        from rungic_link import pairing_page
+    except ImportError:
+        return None
+    return pairing_page
+
+
 class Service:
     def __init__(self):
         self.connection = None
         self.watched = {}            # D-Bus sender -> name watch (SetWatching)
+        self.link = None             # the open 连接电脑 page's PairingMode (link_call)
+        self.link_watch = 0
+        self.link_lock = threading.Lock()
+        self.link_closes = 0         # LinkClose calls so far, counted as they arrive (link_call)
         self.agent = VoiceAgent(self.emit_signal)
         info = Gio.DBusNodeInfo.new_for_xml(INTERFACE)
         self.interface = info.interfaces[0]
@@ -3496,6 +3518,11 @@ class Service:
     def call(self, connection, sender, path, interface, method, params, invocation):
         args = params.unpack()
         agent = self.agent
+        # Calls run on threads of their own: a LinkClose that arrives after a LinkOpen may run first.
+        # Counted here, in arrival order, so that LinkOpen can tell it was closed meanwhile.
+        if method == 'LinkClose':
+            self.link_closes = getattr(self, 'link_closes', 0) + 1
+        link_ticket = getattr(self, 'link_closes', 0)
 
         def run():
             try:
@@ -3617,12 +3644,85 @@ class Service:
                     result = json.dumps(agent.set_agent_model(json.loads(args[0])), ensure_ascii=False)
                 elif method == 'SetDesktopMode':
                     result = json.dumps(agent.set_desktop_mode(args[0]), ensure_ascii=False)
+                elif method.startswith('Link'):
+                    result = json.dumps(self.link_call(connection, sender, method, args, link_ticket), ensure_ascii=False)
                 invocation.return_value(GLib.Variant('(s)', (result,)) if result is not None else None)
             except Exception as error:
                 log('call failed', method, error)
                 invocation.return_dbus_error('com.rungic.VoiceAgent.Error', str(error))
         # Codex calls block; keep the main loop (audio, D-Bus) responsive.
         threading.Thread(target=run, daemon=True).start()
+
+    def link_call(self, connection, sender, method, args, ticket=0):
+        """The 连接电脑 page of the app's settings (docs/123 §4): LinkPeers (the paired computers,
+        without starting Rungic Link), LinkOpen (Rungic Link on, pairing mode on; requests and their
+        ends come as `link-pairing` events), LinkAnswer ({"request", "accept", "grants"}), LinkClose,
+        LinkForget (a computer's id), LinkGrant ({"peer", "grant", "allow"}). Pairing mode is the
+        page's: it ends with LinkClose (also one that arrived while LinkOpen was still starting
+        Rungic Link: `ticket`), a newer LinkOpen, or when the app that opened it leaves the bus.
+        Failures come back as {"error": {"code", "message"}}."""
+        page = link_page()
+        if page is None:
+            # An older rungic-agent-screen has the gateway but not the page's module.
+            import importlib.util
+            if importlib.util.find_spec('rungic_link') is not None:
+                return {'error': {'code': 'outdated', 'message': 'Rungic Link is older than this page'}}
+            return {'error': {'code': 'not_installed', 'message': 'Rungic Link is not installed'}}
+        paths = page.Paths.from_env()
+        try:
+            if method == 'LinkPeers':
+                return page.overview(paths)
+            if method == 'LinkOpen':
+                with self.link_lock:
+                    self.link_close()
+                    mode = page.PairingMode(paths, lambda e: self.emit_signal({**e, 'type': 'link-pairing'}))
+                    opened = mode.open()
+                    if getattr(self, 'link_closes', 0) != ticket:      # the page left meanwhile
+                        mode.close()
+                        raise page.PageError('closed', 'the page was closed while it opened')
+                    self.link = mode
+                self.link_follow(connection, sender, mode)
+                return opened
+            if method == 'LinkAnswer':
+                answer = json.loads(args[0] or '{}')
+                mode = self.link
+                if mode is None:
+                    raise page.PageError('closed', 'pairing mode is not on')
+                return mode.answer(answer.get('request'), answer.get('accept') is True, answer.get('grants'))
+            if method == 'LinkClose':
+                with self.link_lock:
+                    self.link_close()
+                return {}
+            if method == 'LinkForget':
+                return page.forget(paths, args[0])
+            if method == 'LinkGrant':
+                change = json.loads(args[0] or '{}')
+                return page.grant(paths, str(change.get('peer') or ''), change.get('grant'), change.get('allow') is True)
+            raise page.PageError('invalid', f'unknown method {method}')
+        except page.PageError as error:
+            return error.reply()
+
+    def link_close(self):
+        mode, self.link = self.link, None
+        if mode is not None:
+            mode.close()
+
+    def link_follow(self, connection, sender, mode):
+        """Pairing mode ends when the app that opened the page leaves the bus (quit or crashed)."""
+        if connection is None:
+            return
+
+        def gone(conn, name):
+            with self.link_lock:
+                if self.link is mode:
+                    self.link_close()
+
+        def watch():
+            if self.link_watch:
+                Gio.bus_unwatch_name(self.link_watch)
+            self.link_watch = Gio.bus_watch_name_on_connection(connection, sender, Gio.BusNameWatcherFlags.NONE, None, gone)
+            return False
+        GLib.idle_add(watch)
 
 
 def mark_agent_busy(busy):

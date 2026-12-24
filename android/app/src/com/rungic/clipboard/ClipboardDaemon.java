@@ -11,7 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.concurrent.*;
 
-/** Container-lifetime Android clipboard backend, run by Magisk as Shell (not as an Activity).
+/** Container-lifetime Android clipboard backend, run by Magisk as Shell (not as an Activity), or
+ * without root by the launcher (com.rungic.services.Launcher, docs/126), as Shell too.
  * Uses the device's framework ClipboardManager rather than vendor-specific Binder signatures.
  * See docs/research/clipboard-background.md. Never logs clipboard contents. */
 public final class ClipboardDaemon {
@@ -93,10 +94,8 @@ public final class ClipboardDaemon {
             default:throw new IllegalArgumentException();
         }
     }
-    private void answer(LocalSocket socket){
-        try(LocalSocket c=socket){
-            int uid=c.getPeerCredentials().getUid();
-            if(uid!=0 && uid!=1000 && uid!=appUid)return;
+    private void answer(com.rungic.services.Endpoint.Client socket){
+        try(com.rungic.services.Endpoint.Client c=socket){
             c.setSoTimeout(3000);
             ByteArrayOutputStream data=new ByteArrayOutputStream();int b;
             while((b=c.getInputStream().read())!=-1 && b!='\n'){
@@ -120,15 +119,17 @@ public final class ClipboardDaemon {
                 @Override public String getOpPackageName(){return "com.android.shell";}
                 @Override public AttributionSource getAttributionSource(){return new AttributionSource.Builder(2000).setPackageName("com.android.shell").build();}
             };
+            if(com.rungic.services.Endpoint.loopback())
+                com.rungic.plasma.DeviceContext.primeWindowManager();   // KeyguardManager's, on Android 17
             ClipboardDaemon daemon=new ClipboardDaemon(context,Integer.parseInt(args[0]));
-            LocalServerSocket server=new LocalServerSocket(SOCKET);
+            com.rungic.services.Endpoint server=com.rungic.services.Endpoint.listen(SOCKET,daemon.appUid);
             // A replaced APK (system/android-clipboard sets CLASSPATH to it): end between requests;
             // the supervisor starts this backend again from the new path.
             com.rungic.plasma.ApkWatch.start(System.getenv("CLASSPATH"),()->daemon.clients.getActiveCount()==0,
                     line->System.err.println(line));
             new Thread(()->{
                 for(;;)try{
-                    LocalSocket client=server.accept();
+                    com.rungic.services.Endpoint.Client client=server.accept();
                     try{daemon.clients.execute(()->daemon.answer(client));}
                     catch(RejectedExecutionException e){client.close();}
                 }catch(IOException e){System.exit(1);}

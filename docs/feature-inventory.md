@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 170 条功能、781 条体验，其中 724 条有检查。
+共 173 条功能、800 条体验，其中 742 条有检查。
 
 ## Agent 能力
 
@@ -2553,11 +2553,12 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - **E8** 局域网：Linux 用独立网络时，电脑在局域网里按 `_rungic-link._tcp` 找到手机（TXT v=1、手机 id 前 16 位、名称），经安卓侧 pasta 转发的网关端口连上。转发的端口就是网关配置的端口（1024–65535，否则 47390），pasta 下次启动时生效；网关停止时注销，平台桥不在时网关照常运行、只是不能被发现。共享安卓网络时网关只听 127.0.0.1，不注册也不能从局域网连。（单元测试；只能在手机上看：NSD 由 Rungic 应用的 NsdManager 在安卓网络上注册，pasta 的转发在安卓网络命名空间里监听；电脑能否发现、能否连上只能在手机和局域网上看。）
 - **E9** SwiftWire 组网：rungic-link-mesh（root 服务，默认不启用）按设备实际情况三选一：Agent 在自己的网络命名空间里有 sw0 时进入该命名空间监听网关端口、把字节原样转到该命名空间的网关地址（pasta 映射到容器）；Agent 在容器网络里有 sw0 时不转发；没有 Agent（安卓 VPN 应用）时不转发并记一条日志。Agent 重启（新 PID、新命名空间）或端口改变后自动换掉转发；网关不在监听时不转发；转发进程监听后降为 nobody，TLS 端到端不变。（单元测试；只能在手机上看：Agent 所在命名空间、sw0、pasta 的网关映射和组网入站只在 G100 / G100 S 上存在，替身用假的 /proc 和本机回环测判断与转发。）
 - **E10** 电脑接管通话声音后，电脑说的话在手机上排队的时间有上限，通话再长、Wi-Fi 卡顿后也不累积：CallDaemon 随到随读，上行只在有界队列里等，持续排队超过 40 ms 的部分在 1 秒窗口末丢掉，任何时刻超过 160 ms 立刻砍回 40 ms（丢最旧的，按整样本），丢弃计数可查；AudioTrack 自身缓冲按 40 ms 申请。`rungic-link status` 列出每路通话音频两个方向的字节数和此刻各处排队（TCP 未读、网关缓冲、unix socket），每 30 秒和结束时记一行日志。见 docs/123“通话延迟”。（单元测试、人工；只能在手机上看：真实的排队、AudioTrack 实际缓冲与输出延迟、对方实际听到的延迟只能在通话中的 G100 上量。）
+- **E11** 手机上配对不用终端：Agent 应用 设置 › 电脑 › 连接电脑。打开这一页就是允许电脑配对（Rungic Link 没开时先打开并设为开机启动），离开这一页就不能再配对；终端里已有 `rungic-link pair` 等配对时不抢，说明原因。电脑发起后页面显示电脑名、6 位数字和可勾选的能力（短信、电话、远程桌面默认勾，Android 画面不勾），点“一致”或“不一致”；数字不一致、2 分钟没人确认、电脑那边取消或断开各有说明，同一台电脑重新发起时旧的数字撤下。已连接的电脑列在下面（在线、上次连接、允许什么），点进去开关单项能力或移除（移除前先问一次）。（单元测试；只能在手机上看：页面经语音服务的 Link* 方法和网关控制 socket 工作；手机上实际打开服务、systemd 启用、电脑配对成功只能在手机上看。）
 
 注意：
 - 推送是临时的轮询（短信每 3 秒按时间水位、通话每 1 秒、设备状态每 10 秒），只在有电脑连着时运行。安卓侧 ContentObserver 与 InCallBridge 回调写好后，换掉 events.py 里的轮询器即可，协议层不动。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - 平台桥的短信列表每次最多 100 条、没有 before：会话列表和翻页只在最近 100 条里，超出时 truncated。device.status 暂无 sims；desktop.session 暂无 width/height；call.mute 回 unavailable（CallDaemon 不转发 mute）。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
-- 手机端“连接电脑”确认界面还没有，第一片用命令行 `rungic-link pair` 确认（Confirmer 接口可换成安卓或 Plasma 对话框）。服务默认不启用。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
+- 手机端确认在 Agent 应用的设置里（Plasma 一侧）；安卓应用里没有，手机在安卓界面时要先回到 Plasma 打开 Agent 应用。服务默认不启用，第一次打开“连接电脑”时启用。命令行 `rungic-link pair` 仍可用，和页面同一时间只能有一个。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - pasta 的端口转发在启动时固定：网关端口改了，局域网要等 pasta 下次启动（重启 Linux，或在 Linux 里以 root 结束 /run/rungic-own-network/status.json 记的 pasta，所有 Linux 连接会断一下）。转发进 Linux 的端口在网关没开时也在，连上即断。 [docs/123-rungic-link.md](../docs/123-rungic-link.md) [docs/116-own-network.md](../docs/116-own-network.md)
 - 组网转发进来的连接在网关看来都来自 127.0.0.1（pasta 把网关地址映射到容器回环），配对失败的锁定对所有组网来源共用一个计数。若 SwiftWire 那层 pasta 开着 `-t auto`，它会把该命名空间里监听的端口反向转回容器；rungic-link-mesh 只在网关已占住端口时才监听，避免被抢，实机要核对那层 pasta 的参数。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
 - 安卓 NSD 的平台桥操作（AndroidNsdBridge）已编译（javac + d8），未打进 APK、未在手机上运行；Android 16 的本地网络权限等是否影响 NsdManager 注册未核。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
@@ -2585,6 +2586,61 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - 经转发连 scrcpy 时 connect 在服务端 accept 之前就成功，两条连接的先后不保证；要先在视频 socket 上读到服务端的第一个字节（send_dummy_byte=true）再连控制 socket，否则控制连接可能被当成视频连接，服务端几秒后「Video socket send timeout」退出（2026-12-21 G100 上实际发生）。 [docs/124-android-screen.md](../docs/124-android-screen.md)
 
 文档：[docs/124-android-screen.md](../docs/124-android-screen.md)、[docs/research/android-screen-share-probe.md](../docs/research/android-screen-share-probe.md)
+
+#### 有线授权（手机插在电脑上，由电脑启动本机服务）（实验）
+
+`desktop.wired-authorization` · 依赖安卓 — 授权方式之一（另外两种是无线授权和 root 授权）。手机一直插在一台电脑上时，tools/rungic_wired.py 用这台电脑自己的 adb 启动、重启手机上的本机服务（com.rungic.services.Launcher）。它只管授权：Rungic Link 和网关之间的配对连接照旧走网络，数据线不承载它。
+
+- **E1** 跟着 `adb track-devices -l` 走：每次变化都是 4 位十六进制长度加整张设备表，一次读到几张或半张都按长度切开；状态可以带空格（no permissions (…)），transport_id 在最后。（单元测试）
+- **E2** 登记是主机上的一条命令（`rungic_wired.py register 序列号`，取消登记 `unregister`，写 ~/.config/rungic/wired.json）；只对登记过的手机动手，插上不等于授权。登记过的手机变成 device（插上、USB 重新枚举、重启后回来）时开始一次，另外每 recheck_seconds 再查一次。（单元测试）
+- **E3** 开始一次：等 sys.boot_completed；APK 的 SHA-256 和手机上的不同就推到旁边再改名盖过去；启动器 status 里每个服务都在回答就不动（也包括别的一方从它自己的 APK 路径起的：从我们的路径 start 会先把它们停掉）；否则（换了 APK 先 stop）`start wired <主机名>`，要在 start_timeout 内返回，再 status 直到每个服务都回答（answer_timeout）。谁起的服务看启动器 status 的 grant、starter、since；结果也写进这台主机的状态文件。（单元测试；只能在手机上看：插拔、重启和服务在断线后是否还在，只能在插着线的真手机上看；离线测试用假 adb。）
+- **E4** 装了 Rungic 助手时经它的 provider（content://com.rungic.helper.grant，adb 的 content call）：每次先 state，用户在助手里点了「停止」（stopped_by_user）就由主机自己 stop 本机服务；启动方式是只用无线授权或这台主机被取消时不启动（在跑的不动）；要启动前 wired_start（第一次即登记主机名，allowed 才起），起好后 wired_started，再 pm grant 助手 WRITE_SECURE_SETTINGS。没装助手（或助手没有这个 provider）时，登记过的手机照样启动：在主机上登记就是授权。（单元测试）
+- **E5** 不停这台电脑的 adb 服务端：先用 host:version 问服务端的版本，和这个 adb 不同就拒绝（那个 adb 会杀掉服务端）；没有服务端时由 adb 自己起。服务端没了或被别人重启时 track-devices 会结束：记一行，等到一个版本相同的服务端回答再跟上它。主机被 SIGTERM 时它的 track-devices 子进程一起结束。（单元测试）
+- **E6** 线插着但 adb 够不着时要让人看得见：adb 列为 device 的登记手机每 60 秒收到一次 wired_heartbeat（content call --arg 主机名），心跳停了由 Rungic 助手在有线授权那一行显示问题；主机这边，登记手机在 USB 上（/sys/bus/usb/devices/*/serial）而 adb 60 秒没把它列为 device，就记一次日志并在状态文件里标 usb-without-adb，直到 adb 又有它或它离开 USB。（单元测试）
+
+注意：
+- 经 adb shell 在后台起常驻进程时，`cd … && 程序 … &` 让子 shell 拿着 adb shell 的输出，adb shell 要等程序结束才返回；要写成一条简单命令并把三个标准流都重定向。
+- `adb reconnect` 会让手机在 USB 上重新枚举（设备节点号变了），transport_id 也变。
+
+#### 没有 root 的手机上的本机服务（有线授权、无线授权）（实验）
+
+`desktop.rungic-link-nonroot` · 依赖安卓 — 通话、设备和剪贴板后端（本机服务）在未 root 的手机上以 Android Shell（uid 2000）经 app_process 运行；有线授权（电脑经 USB 的 adb）和无线授权（Rungic 助手经自己的无线调试）用同一条命令（com.rungic.services.Launcher start wired|wireless 起的一方 | status | stop | token）启动和监督。请求与回答和 root 授权时相同；网关怎样连收在 Endpoint：root 授权照旧是抽象 Unix socket 按 uid 放行，有线、无线授权是 127.0.0.1 的固定端口加令牌行，给 Appine 里的网关。见 docs/126。
+
+经由接口：`device-backend`、`telephony`、`clipboard`
+
+- **E1** 以 Shell 运行 `CLASSPATH=<APK> app_process / com.rungic.services.Launcher start wired|wireless 起的一方` 起监督进程（setsid，标准输入输出不连 adb，adb 断开不影响）和三个服务，监督进程拿到锁就返回、不等服务；再跑一次不另起，也不改起的一方；status 报授权方式、起的一方、起始时间、各服务的端口和回答；stop 先停屏幕服务端、放开通话音频，再停各服务和监督进程；token 打出令牌。服务结束后按 3、12、27、30 秒再起，跑满一分钟重新计数，连续五次很快结束就等下一次 start。退出码见 docs/126 §4。（单元测试、人工；只能在手机上看：setsid 与 adb 断开、重连只在手机上有；离线只测重启间隔。）
+- **E2** 服务以 root（uid 0，root 授权）或 Shell（uid 2000，由启动器起）运行，别的都不起；root 授权下和 main 一样：能连的是 root、uid 1000 和启动命令给出的 App，屏幕服务端的 peer_uids 是 0:1000，status 里没有 mode；只在有线、无线授权下屏幕服务端加 Shell（设备后端的转发）。有 root 的手机上 Magisk 的服务在跑时启动器的 start 什么也不写，回 5。（单元测试）
+- **E3** Shell 下的通话后端回答和 InCallBridge 同样的请求：通话列表来自每张 SIM 的精确通话状态（接听、保持、恢复时 id 不变，号码来自通话状态广播或这里的拨号），接听、挂断经 TelecomManager，只有一通电话（接听：只有一通在响）时才做，否则回 multiple-calls；麦克风租约用 AudioManager 静音，后端死了下次起来恢复；DTMF 做 InCallBridge 的同样检查，再把这个键的双音（Q.23）放进通话上行 180 毫秒，一次一个键；放音时音频会话的上行话音换成静音（前后各留一点），按键音不和话音混在一起。（单元测试、人工；只能在手机上看：真实通话、通话音频和静音只在手机上有；离线只测通话列表。）
+- **E4** Shell 下的设备后端：短信经外部 provider 和 SmsManager，屏幕服务端用 sh 起，文件经 /storage/emulated/0，`status` 回答手机本身（电池读 dumpsys battery，percent、temperature、status、plugged 和 root 时同样）；Linux 桌面的 desktop-boost、desktop-show、container-memory 回错误“Needs root”加操作名。剪贴板后端是同一个类。（单元测试、人工；只能在手机上看：全部在手机上核对。）
+- **E5** 有线、无线授权下的本机服务只在 127.0.0.1 的固定端口（电话 24860、设备 24861、剪贴板 24862、屏幕 24863）收连接，先握手：客户端发随机数，服务回随机数和自己的 HMAC 证明，客户端验过才发自己的证明，服务验过才开始原来的协议；任何一步不对就关掉，不回答。冒充者占了端口只拿到客户端的随机数；证明里有服务名和方向，不能挪到别的服务或反过来用。令牌第一次 start 时生成（32 字节随机数，0600），stop、再 start 都不换；每次成功的 start 后以 Bundle 交给 Rungic 助手的 provider（com.rungic.helper.grant 的 set_services_token，最多等 3 秒），没交到只记日志、不带令牌，服务照跑。网关一侧（电话、设备、剪贴板、屏幕的客户端）都经 rungic_services：配了令牌走 127.0.0.1 和握手，没配照旧是抽象 socket 和 uid 检查。屏幕端口握手过了按到达顺序接到 scrcpy 服务端的抽象 socket。（单元测试、人工；只能在手机上看：端口、监听地址和经 TCP 的服务只在手机上核对；离线测令牌、两边的握手（同一组向量）和冒充者。）
+
+注意：
+- app_process 里的 Context 要先报 com.android.shell 再建，要是 com.android.shell 的应用 Context（从系统 Context 派生的留着包名 android），要是系统线程（否则读不到 SystemFeaturesCache）；Android 17 还要先调一次 WindowManagerGlobal（应用共享内存）。 [docs/126-nonroot-services.md](../docs/126-nonroot-services.md)
+- ActivityManager 不给 app_process 登记广播接收器，连粘性广播也回 null（不带调用方也一样）：电池改读 dumpsys battery，剪贴板后端收不到解锁广播。 [docs/126-nonroot-services.md](../docs/126-nonroot-services.md)
+- 精确通话状态是系统 API：类型声明在 android/app/stubs，只给 javac（-sourcepath stubs -implicit:none），不进 APK。 [docs/126-nonroot-services.md](../docs/126-nonroot-services.md)
+
+文档：[docs/126-nonroot-services.md](../docs/126-nonroot-services.md)
+
+#### Rungic 助手（不 root 的 Android 手机）（实验）
+
+`desktop.rungic-helper` · Linux 系统功能 — 没有 root 的 Android 11+ 手机上的小应用（com.rungic.helper），管授权方式：无线授权（用手机自己的“无线调试”配对自己、连自己，以 shell 身份启动本机服务）和有线授权（插在一台 Linux 主机上，由主机的 adb 启动），按启动方式选；开机后自己恢复，不需要电脑。
+
+- **E1** 自配对：用户在“开发者选项 › 无线调试 › 输入配对码配对设备”打开配对弹框，把 6 位配对码填进助手的通知（通知的回复框，弹框不关）；助手用 mDNS（NsdManager）找这台手机自己的配对端口和连接端口，配对、经 TLS 连上自己，给自己 WRITE_SECURE_SETTINGS，再启动本机服务：手机上没有本机服务的 APK（/data/local/tmp/rungic/services.apk，所有启动方共用这一个路径），或那里只是助手自己以前推的旧版时，先经 adb 的 exec 服务把助手自带的那份推上去（有线主机或本机服务那边放的不动，可能更新）（按构建时定下的大小和 SHA-256 核对后才改名），再用本机服务的启动器 start wireless rungic-helper，查 status 直到每个服务都回答。adb 钥匙是软件 RSA 钥匙，用 Android Keystore 的 AES-GCM 钥匙封存，不进备份。（缺口：配对和自连只在真手机上看过，没有自动检查。；只能在手机上看：无线调试、配对弹框和 adbd 只在真手机上有；2026-12-23 在 moto X70 Air Pro（Android 17）上看过配对、自连、授权和启动服务。）
+- **E2** 助手的 adb 会话只跑固定的几条命令（本机服务 APK 的核对和推送、本机服务的启动、停止、状态、读令牌，给自己授权和撤销，关无线调试），命令行都在构建时定死，没有通用 shell，不开网络端口。（单元测试）
+- **E3** 前台服务（connectedDevice）和常驻通知；开机和应用更新后（被强行停止后打开助手的页面时也是，「停止」之后不）按启动方式恢复本机服务：自动（有线优先）时插在开了 USB 调试的主机上先等主机启动 60 秒，否则用无线授权：在 Wi-Fi 上用 WRITE_SECURE_SETTINGS 打开无线调试、经 mDNS 找到端口、用存下的钥匙连上自己、启动本机服务；不在 Wi-Fi 时等 Wi-Fi；网络没被允许无线调试时不代点“允许”，发通知请用户处理。本机服务都回答以后助手关掉无线调试，只在要启动、停止时再打开；另一种是本机服务在跑而助手没有它们的令牌（启动器在每次启动时交给助手，助手被强行停止时交不到）：启动方式允许无线授权、在 Wi-Fi 上时，为读令牌打开一次（每缺一次令牌最多一次），读到读不到都关回去；只用有线授权时要等下一次启动交令牌；关着时另一个线程每分钟看 127.0.0.1 上本机服务的端口有没有人听，页面和通知跟着它显示运行中或没在运行；助手启动的服务两次（隔 15 秒）都不在、用户没按停止、启动器的 enabled 文件还在（崩溃，不是谁用 stop 停的）时，才按上面的顺序重新启动。（单元测试；只能在手机上看：开机广播、厂商的自启管理和 adbd 只在真手机上有；2026-12-23 X70（Android 17）上重启后不接电脑恢复了服务（要先在“设置 › 应用 › 应用自启”里允许助手）。同一天 08:45–08:58Z（hlp-ev/20261223T084542Z-s3i-crash、20261223T085654Z-s3j-token）：杀掉监督进程和每个服务后，助手 70 秒后发现、等主机 60 秒、经无线授权重新启动；强行停止后打开页面，缺令牌时读了一次，无线调试开了约 1 秒又关；已试过一次时不再打开。）
+- **E4** 「只停止」停本机服务；「停止并撤销」还撤销 WRITE_SECURE_SETTINGS、关无线调试、忘掉钥匙。用户一选就记下（存在助手的设置里，应用重启、手机重启都还在），正在进行的启动看到就放弃；两种停止以后，主机和助手都不再自己启动本机服务，直到用户在助手里重新开。停止以启动器的回答为准（stop 退出 0，或回答丢了而 status 退出 4）；没停下时照旧显示运行中并写明原因，可以再按停止，权限和钥匙留着。（单元测试；只能在手机上看：2026-12-23 X70 上看过：服务停了、WRITE_SECURE_SETTINGS 撤销、无线调试关了、钥匙删了。同一天 07:02–07:06Z 旧版本在只停止后说没在运行而服务还在跑、之后又自己启动了（svc-ev/20261223T070030Z-x70-slot-dtmf-battery），改过的规则有 JVM 测试；08:38–08:44Z 新版本只停止后服务真停了（status 4），四分钟里没有谁再启动，按开始才又起来（hlp-ev/20261223T083834Z-s3d-stop、20261223T083939Z-s3e-stays-stopped、20261223T084436Z-s3h-start）。）
+- **E5** 启动方式三选一（自动（有线优先）/ 只用有线授权 / 只用无线授权）。有线主机经 adb 的 content call（content://com.rungic.helper.grant，要 DUMP 权限，只有 adb 的 shell 有）先问再启动：第一次问时报上自己的名字登记；助手按启动方式、「停止」和对这台主机的「取消」回答 allowed 和原因；启动后主机报 wired_started，助手记下是谁、几点启动的。只用有线授权时助手关掉手机的无线调试。（单元测试）
+- **E6** 助手的页面（Flutter，用 kevinzhow/rungic-link 的 packages/rungic_ui 的组件，设计第 4.1 版 31–39）：首次打开；首页的「授权方式」（启动方式三选一、有线授权和登记过的主机及其「取消」/「允许」、无线授权、本机服务和「停止」的两种）、助手借授权给自己开的一项、基本权限（通知、应用自启）；「开启无线授权」三步。每一行按助手真知道的状态写，不知道的不写（比如 Wi-Fi 名字、主机有没有被手机允许）。插着线、主机登记过、却超过 2 分钟没有主机的 wired_heartbeat 时，有线授权一行写主机没回应了。（单元测试）
+- **E7** 本机服务的启动器每次 start 时经 ContentResolver.call 把令牌交给助手（set_services_token，令牌在 Bundle 里，不上命令行）；助手只收 uid 2000（Shell）或 0（root）的，存在自己的私有存储里，不写日志；再经 content://com.rungic.helper.token 的 services_token 交给 Appine，只给持有签名级权限 com.rungic.helper.permission.SERVICES_TOKEN 的应用（和助手同一把签名）。（单元测试；只能在手机上看：2026-12-23 在 X70 上用 content call（Shell）设过一个假令牌（收下），不合格式的被拒。）
+
+注意：
+- libadb-android 默认经反射用系统自带的 Conscrypt 导出 TLS 密钥材料；Android 17（X70）上没有这个方法（NoSuchMethodException），配对失败。应用里带 org.conscrypt:conscrypt-android 后用它自己的。
+- 从设置上面打开助手会关掉配对弹框，配对失败；下拉通知栏不会。配对码要在通知里填。
+- 搜狗输入法第一次用时在回复框上弹隐私确认，确认之前打的字到不了助手。
+- libadb-android 3.1.1 的 open() 发出 OPEN 后只 wait() 一次，对方的 OKAY 先到就永远等下去（上游 PR 36 没合并）；X70 上开机后的启动有一次卡死、一次卡在状态查询。助手的每条命令最多等 10 秒，超时换一条新连接再试一次（命令都可以重复）。
+- libadb-android 3.1.1 在数据已读完、关闭才到时把关闭报成 IOException “Stream closed.”，不是读到末尾（上游 PR 35）；助手把流已关时的这个异常当作末尾。
+- moto X70 在“设置 › 应用 › 应用自启”里没允许的应用，开机广播一到就被强行停止（Force stopping … due to AutoRun），之后补发的 BOOT_COMPLETED 不再允许启动前台服务；这时助手发通知请用户点“连上”。
+- X70 的已配对设备列表把名字在空格处截断（“Rungic 助手”显示“Rungic”），配对名用不带空格的“Rungic助手”。
 
 ### 设置与管理手机里的电脑
 
@@ -2708,7 +2764,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 #### Rungic 应用的统一外观
 
-`desktop.design-system` · Linux 系统功能 — com.rungic.design 提供统一设计系统。深浅色跟随系统，各控件明确显示状态反馈。设计系统提供底部选择面板和页面横滑返回。
+`desktop.design-system` · Linux 系统功能 — com.rungic.design 提供统一设计系统。深浅色跟随系统，各控件明确显示状态反馈。设计系统提供底部选择面板和页面横滑返回。Flutter 应用（Rungic Link、Rungic 助手）用它的 Flutter 镜像，共享包在 kevinzhow/rungic-link 的 packages/rungic_ui（那边 docs/123“界面：Rungic 设计系统”）。
 
 - **E1** 应用和 Home 浮层的深浅色跟随系统配色变化，也可在应用里固定为浅色或深色，重启后保留。（系统测试、人工）
 - **E2** 点选项行、开关行、列表行时有按下反馈，快速一点也至少显示 150 ms。（单元测试、人工）
@@ -3228,13 +3284,13 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 | `audio` 扬声器与麦克风 | Android 扬声器和麦克风作为 PulseAudio 设备提供，包括 android、android_phone 输出和麦克风源。设备按需挂起，输出通过 Android 侧的 PulseAudio（system/android-audio）。 | `agent.voice`、`agent.call-proxy`、`apps.phone-audio`、`apps.virtual-audio`、`apps.firefox`、`delivery.acceptance`、`delivery.release-checklist`、`delivery.probes`、`desktop-mode.audio-follow`、`desktop.screen-recording`、`install.cold-start` | 5 | 3 |
 | `communication-audio` 通话音频 | $XDG_RUNTIME_DIR/rungic-communication.sock 为电话模式和通话提供双向通信音频，使用 android_communication 设备。 | `agent.phone-mode` | 1 | 2 |
 | `codec` 硬件编解码 | Android MediaCodec 通过 IPC 为 GStreamer、FFmpeg 和 Firefox 提供 H.264/HEVC/VP9 解码及 H.264 编码。 | `apps.snapshot`、`apps.hw-codec`、`apps.firefox-hw-video`、`delivery.acceptance`、`desktop.screen-recording` | 9 | 1 |
-| `clipboard` 剪贴板 | Android ClipboardDaemon 与 Wayland 剪贴板双向同步。 | `desktop-mode.clipboard`、`desktop.clipboard`、`desktop.clipboard-history` | 3 | 1 |
+| `clipboard` 剪贴板 | Android ClipboardDaemon 与 Wayland 剪贴板双向同步。 | `desktop-mode.clipboard`、`desktop.clipboard`、`desktop.clipboard-history`、`desktop.rungic-link-nonroot` | 3 | 1 |
 | `network` 网络 | Android 提供 Wi-Fi 和网络状态。Linux 通过 NetworkManager D-Bus 接口将这些能力提供给桌面。 | `desktop.network` | 4 | 2 |
 | `bluetooth` 蓝牙 | Android 提供蓝牙能力。Linux 通过 BlueZ D-Bus 接口将这些能力提供给桌面。 | `desktop.bluetooth` | 3 | 2 |
-| `telephony` 蜂窝与通话 | 接口提供 ModemManager 使用的蜂窝网络状态，以及来电、去电和通话控制。 | `agent.cellular-call`、`desktop.cellular`、`desktop.sms`、`desktop.rungic-link` | 11 | 2 |
+| `telephony` 蜂窝与通话 | 接口提供 ModemManager 使用的蜂窝网络状态，以及来电、去电和通话控制。 | `agent.cellular-call`、`desktop.cellular`、`desktop.sms`、`desktop.rungic-link`、`desktop.rungic-link-nonroot` | 11 | 2 |
 | `ocr` 文字识别 | PP-OCR 在手机 GPU 上识别文字，供目标式电脑操作使用。 | `agent.plan-two` | 2 | 1 |
 | `wifi-display` 无线投屏 | 接口通过 Android 的高通 Wi-Fi Display 栈将输出投到电视，支持扫描、连接、断开和重连。 | `desktop-mode.cast-connect`、`desktop-mode.tv-shows-linux`、`desktop-mode.cast-video-modes`、`desktop-mode.cast-install`、`desktop-mode.tv-director` | 4 | 1 |
 | `shared-storage` 共享存储 | Android 通过 MediaProvider FUSE 提供 /storage/emulated/0/Plasma。该目录挂载到容器的 /mnt/android-shared，承载用户目录和 ~/Shared。 | `desktop.screen-recording` | 3 | 1 |
 | `gpu-device` GPU 设备 | 内核提供 KGSL 节点 /dev/kgsl-3d0 和 dma-heap 节点 /dev/dma_heap/system。Mesa、Xwayland、Flatpak 和系统监视器通过这些节点使用 Adreno。PC 使用 DRM。 | `desktop.host-display` | — | 1 |
 | `host-controller` 宿主控制器 | Rungic 应用通过 Magisk su 调用 rungic-plasma，查询和设置账户、安装发布、启停会话及管理内存上限。安装状态记录在应用私有的 rungic-install.properties。 | `desktop.session`、`desktop.edge-back`、`desktop.host-display` | 3 | 1 |
-| `device-backend` 独立硬件后端 | Linux 客户端直连独立端点（当前 Android root com.rungic.device.v1）。网络、蓝牙、SIM、短信和事件不跟随显示 APK。显示/相机/编解码仍走各自接口，替换后端不重放提交。 | `desktop.sms`、`desktop.host-bridges`、`desktop.rungic-link`、`desktop.rungic-link-android` | 1 | 1 |
+| `device-backend` 独立硬件后端 | Linux 客户端直连独立端点（当前 Android root com.rungic.device.v1）。网络、蓝牙、SIM、短信和事件不跟随显示 APK。显示/相机/编解码仍走各自接口，替换后端不重放提交。 | `desktop.sms`、`desktop.host-bridges`、`desktop.rungic-link`、`desktop.rungic-link-android`、`desktop.rungic-link-nonroot` | 1 | 1 |

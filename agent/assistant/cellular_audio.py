@@ -7,6 +7,7 @@ No PulseAudio routing or vendor mixer configuration lives here. The negotiated
 from __future__ import annotations
 
 import json
+import os
 import socket
 import struct
 import threading
@@ -17,6 +18,10 @@ FRAME_BYTES = 960                         # 20 ms, 24 kHz, mono PCM16
 
 
 def connect():
+    if os.environ.get('RUNGIC_SERVICES_TOKEN_FILE'):
+        # 有线/无线授权: 127.0.0.1 and the token's handshake (rungic-plasma-bridges' rungic_services, docs/126 §3)
+        import rungic_services
+        return rungic_services.connect(ADDRESS[1:], 4, uid=0, refused='untrusted cellular backend')
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         sock.settimeout(4)

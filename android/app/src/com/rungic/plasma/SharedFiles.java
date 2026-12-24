@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 package com.rungic.plasma;
 
-import android.net.LocalSocket;
+import com.rungic.services.Endpoint;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
@@ -19,8 +19,11 @@ import java.util.concurrent.TimeUnit;
  * get wrong. Writing is Android shell (su 2000, as the screen server runs) through
  * /storage/emulated/0, so MediaProvider sees a normal file: `cat >` into Download, or `pm install
  * -S` reading the APK from its standard input. That is what adb push and adb install do. Never logs
- * a name, path or content. */
+ * a name, path or content. A backend that is shell itself (no root, docs/126) does both as shell. */
 final class SharedFiles {
+    private static final boolean AS_SHELL=android.os.Process.myUid()==com.rungic.services.ServiceMode.SHELL_UID;
+    /** Where reads go: the backing directory as root, shell's view of it as shell. */
+    private static final String READ_BASE=AS_SHELL?SharedPaths.SHELL:SharedPaths.BACKING;
     static final int LIST_MAX=2000;
     static final long SIZE_MAX=16L<<30;
     private static final long INSTALL_WAIT_S=300,WRITE_WAIT_S=60;
@@ -28,7 +31,7 @@ final class SharedFiles {
     /** files-list {path}: one level, directories first, then by name. */
     JSONObject list(JSONObject request) throws Exception {
         String relative=SharedPaths.relative(request.optString("path",""));
-        File dir=SharedPaths.backing(relative,SharedPaths.BACKING);
+        File dir=SharedPaths.backing(relative,READ_BASE);
         File[] found=dir.listFiles();
         if(!dir.isDirectory() || found==null)throw new IllegalArgumentException("not_found: no such folder");
         Arrays.sort(found,(a,b)->a.isDirectory()!=b.isDirectory()?(a.isDirectory()?-1:1)
@@ -44,13 +47,13 @@ final class SharedFiles {
     }
 
     /** files-read {path}: a header line {ok, name, size}, then exactly size bytes. */
-    void read(LocalSocket socket,JSONObject request) throws Exception {
+    void read(Endpoint.Client socket,JSONObject request) throws Exception {
         OutputStream out=socket.getOutputStream();
         File file;
         try {
             String relative=SharedPaths.relative(request.optString("path",""));
             if(relative.isEmpty())throw new IllegalArgumentException("invalid: a file path is needed");
-            file=SharedPaths.backing(relative,SharedPaths.BACKING);
+            file=SharedPaths.backing(relative,READ_BASE);
             if(!file.isFile())throw new IllegalArgumentException("not_found: no such file");
         } catch(IllegalArgumentException e) {
             reply(out,new JSONObject().put("error",e.getMessage()));
@@ -72,7 +75,7 @@ final class SharedFiles {
 
     /** files-write {name, size, target}: `size` bytes follow the request. target download: a new
      * file in Download (never overwriting); install: an APK through pm. Then one result line. */
-    void write(LocalSocket socket,JSONObject request) throws Exception {
+    void write(Endpoint.Client socket,JSONObject request) throws Exception {
         OutputStream out=socket.getOutputStream();
         String target=request.optString("target","download");
         long size=request.optLong("size",-1);
@@ -86,7 +89,7 @@ final class SharedFiles {
         if(target.equals("install")) {
             command="pm install -r -t -S "+size;
         } else {
-            File folder=SharedPaths.backing("Download",SharedPaths.BACKING);
+            File folder=SharedPaths.backing("Download",READ_BASE);
             name=SharedPaths.unique(folder,name);
             destination=SharedPaths.SHELL+"/Download/"+name;
             command="mkdir -p "+SharedPaths.quote(SharedPaths.SHELL+"/Download")+" && cat > "+SharedPaths.quote(destination);
@@ -139,7 +142,7 @@ final class SharedFiles {
     }
 
     private static Process shell(String command) throws IOException {
-        ProcessBuilder builder=new ProcessBuilder(RootShell.su(),"2000","-c",command);
+        ProcessBuilder builder=AS_SHELL?new ProcessBuilder("/system/bin/sh","-c",command):new ProcessBuilder(RootShell.su(),"2000","-c",command);
         builder.environment().remove("LD_PRELOAD");builder.environment().remove("LD_LIBRARY_PATH");
         return builder.redirectErrorStream(true).start();
     }

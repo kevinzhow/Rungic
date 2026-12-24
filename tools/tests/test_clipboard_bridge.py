@@ -42,6 +42,7 @@ BOOT = textwrap.dedent('''
         return value
     socket.socket.connect, socket.socket.getsockopt = mapped_connect, mapped_getsockopt
     sys.argv = [script]
+    sys.path.insert(0, os.path.dirname(script))     # as `python3 script` puts it
     runpy.run_path(script, run_name='__main__')
 ''')
 

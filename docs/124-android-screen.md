@@ -26,7 +26,7 @@ scrcpy 服务端（Shell 身份，APK 里的另一个 dex）◄─────�
 ```
 
 - **scrcpy 服务端**（`packages/scrcpy-server`）：上游 Genymobile/scrcpy v5.1 的 `server/` 子树，固定提交和树哈希，
-  补丁队列四条：按 SDK 36 编译；`peer_uids` 选项（只接受这些 uid 的连接，我们给 `0:1000`）；类路径不是 `.jar` 时
+  补丁队列四条：按 SDK 36 编译；`peer_uids` 选项（只接受这些 uid 的连接，我们给 `0:1000`；没有 root 时另加 Shell，docs/126）；类路径不是 `.jar` 时
   cleanup 不删它（我们从已安装的 APK 运行）；`mirror_refresh_rate` 选项（镜像期间锁定 `peak_refresh_rate` /
   `min_refresh_rate`，由独立的 `CleanUp` 看门狗在正常退出、`SIGTERM` 或 `SIGKILL` 时毫秒级恢复）。
   `android/build-apk.sh` 用 `pq.py source` 取补丁后的源码，照上游
@@ -91,7 +91,8 @@ scrcpy 服务端（Shell 身份，APK 里的另一个 dex）◄─────�
 - 服务端的抽象 socket 对同一网络命名空间的所有进程可见（包括每个 Android 应用）：`peer_uids` 只放 root（独立网络时的
   转发进程、设备后端）和 uid 1000（共享网络时 Linux 的 tester），别的连接关掉、记一条警告，不算作观看者。
 - 服务端只在网关为一条已允许 `android` 的 rl-rdp 流请它时才启动，服务一位观看者后退出。
-- `screen-start` 只收固定的两档 profile；设备后端只接受 root、uid 1000 和 Rungic 应用的连接（不变）。
+- `screen-start` 只收固定的两档 profile；设备后端只接受 root、uid 1000 和 Rungic 应用的连接（不变；没有 root 时的
+  连接方式见 docs/126）。
 - 安全窗口（FLAG_SECURE）保持黑色，不绕过（Shell 身份本来也建不了安全显示）。
 
 ## 6. 还没做（第 1 阶段之内）

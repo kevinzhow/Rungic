@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Settings (docs/87): Codex and the OpenAI API key, voice, appearance, about.
+// Settings (docs/87): Codex and the OpenAI API key, computers (连接电脑, docs/123), voice,
+// appearance, about.
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
@@ -23,7 +24,9 @@ SettingsFrame {
     readonly property var agentModel: models.effective || ({})
     readonly property string modelLabel: !models.known ? "" : [agentModel.name || i18nc("@item the model", "Account default"),
         agentModel.effort ? Efforts.name(page.tr, agentModel.effort) : ""].filter(Boolean).join(" · ")
-    function refresh() { AgentClient.request("Setup"); AgentClient.request("Models", ["{}"]) }
+    // The computers paired with Rungic Link (LinkPeers; it does not start Rungic Link).
+    property var computers: null
+    function refresh() { AgentClient.request("Setup"); AgentClient.request("Models", ["{}"]); AgentClient.request("LinkPeers") }
     Component.onCompleted: refresh()
     onVisibleChanged: if (visible) refresh()
     Connections {
@@ -31,6 +34,7 @@ SettingsFrame {
         function onReplied(method, json) {
             if (method === "Setup") page.setup = JSON.parse(json)
             else if (method === "Models" || method === "SetAgentModel") { const r = JSON.parse(json); if (r.models !== undefined) page.models = r }
+            else if (method === "LinkPeers") { const r = JSON.parse(json); page.computers = r.peers || null }
         }
         function onEvent(json) {
             const e = JSON.parse(json)
@@ -104,6 +108,20 @@ SettingsFrame {
             dot: page.setup.key && !page.key.set ? "negative" : ""
             accessory: "chevron"
             onClicked: page.push("KeyPage.qml")
+        }
+    }
+    SectionLabel { Layout.fillWidth: true; text: i18nc("@title:group", "Computers") }
+    ListGroup {
+        Layout.fillWidth: true
+        Layout.leftMargin: Theme.groupMargin
+        Layout.rightMargin: Theme.groupMargin
+        // Opening it lets computers pair with the phone (Rungic Link, docs/123 §4).
+        ListRow {
+            text: i18nc("@title", "Connect a computer")
+            value: page.computers && page.computers.length > 0
+                ? i18ncp("@info how many computers are paired", "%1 computer", "%1 computers", page.computers.length) : ""
+            accessory: "chevron"
+            onClicked: page.push("LinkPairPage.qml")
         }
     }
     SectionLabel { Layout.fillWidth: true; text: i18nc("@title:group", "Voice") }

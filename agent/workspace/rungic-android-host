@@ -523,6 +523,11 @@ class Scrcpy:
 
     @staticmethod
     def connect():
+        if os.environ.get('RUNGIC_SERVICES_TOKEN_FILE'):
+            # 有线/无线授权: 127.0.0.1 and the token's handshake, the device backend joins it to scrcpy
+            # (rungic-plasma-bridges' rungic_services, docs/126 §3)
+            import rungic_services
+            return rungic_services.connect(SOCKET, 15)
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(15)
         try:
