@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Fast explicit-FD render-node probe for Appine Venus/Zink GLES2 readiness.
+
+Opens /dev/dri/renderD128 (or --device) explicitly, verifies libGLESv2.so.2,
+GBM BO allocation + dma-buf export, and EGL surfaceless GLES2 context creation
+matching KWin's nested path. Rejects software renderers (llvmpipe/softpipe/swrast).
+"""
+import argparse
+import ctypes
+import os
+import sys
+
+GBM_FORMAT_XRGB8888 = 0x34325258
+GBM_BO_USE_RENDERING = 4
+
+EGL_PLATFORM_GBM_KHR = 0x31D7
+EGL_OPENGL_ES_API = 0x30A0
+EGL_RENDERABLE_TYPE = 0x3040
+EGL_OPENGL_ES2_BIT = 0x0004
+EGL_CONTEXT_CLIENT_VERSION = 0x3098
+EGL_NONE = 0x3038
+
+GL_RENDERER = 0x1F01
+SOFTWARE_RENDERERS = ("llvmpipe", "softpipe", "swrast")
+
+
+class ProbeError(Exception):
+    def __init__(self, step: str, reason: str) -> None:
+        super().__init__(f"{step}: {reason}")
+        self.step = step
+        self.reason = reason
+
+
+def _errno_str(err: int) -> str:
+    return os.strerror(err) if err else "none"
+
+
+def is_software_renderer(renderer: str) -> bool:
+    low = renderer.strip().lower()
+    return not low or any(token in low for token in SOFTWARE_RENDERERS)
+
+
+def _bind_gbm(libgbm: ctypes.CDLL) -> None:
+    libgbm.gbm_create_device.argtypes = [ctypes.c_int]
+    libgbm.gbm_create_device.restype = ctypes.c_void_p
+    libgbm.gbm_device_destroy.argtypes = [ctypes.c_void_p]
+    libgbm.gbm_device_destroy.restype = None
+    libgbm.gbm_bo_create.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    libgbm.gbm_bo_create.restype = ctypes.c_void_p
+    libgbm.gbm_bo_get_fd.argtypes = [ctypes.c_void_p]
+    libgbm.gbm_bo_get_fd.restype = ctypes.c_int
+    libgbm.gbm_bo_destroy.argtypes = [ctypes.c_void_p]
+    libgbm.gbm_bo_destroy.restype = None
+
+
+def _bind_egl(libegl: ctypes.CDLL) -> None:
+    libegl.eglGetError.argtypes = []
+    libegl.eglGetError.restype = ctypes.c_int
+    libegl.eglGetPlatformDisplay.argtypes = [
+        ctypes.c_uint,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    libegl.eglGetPlatformDisplay.restype = ctypes.c_void_p
+    libegl.eglInitialize.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    libegl.eglInitialize.restype = ctypes.c_uint
+    libegl.eglTerminate.argtypes = [ctypes.c_void_p]
+    libegl.eglTerminate.restype = ctypes.c_uint
+    libegl.eglBindAPI.argtypes = [ctypes.c_uint]
+    libegl.eglBindAPI.restype = ctypes.c_uint
+    libegl.eglChooseConfig.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    libegl.eglChooseConfig.restype = ctypes.c_uint
+    libegl.eglCreateContext.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    libegl.eglCreateContext.restype = ctypes.c_void_p
+    libegl.eglMakeCurrent.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    libegl.eglMakeCurrent.restype = ctypes.c_uint
+    libegl.eglDestroyContext.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    libegl.eglDestroyContext.restype = ctypes.c_uint
+    libegl.eglGetProcAddress.argtypes = [ctypes.c_char_p]
+    libegl.eglGetProcAddress.restype = ctypes.c_void_p
+
+
+def probe_device(device: str) -> str:
+    try:
+        fd = os.open(device, os.O_RDWR | os.O_CLOEXEC)
+    except OSError as exc:
+        raise ProbeError("open", f"{device} errno={exc.errno} ({exc.strerror})") from exc
+
+    libgbm = None
+    libegl = None
+    gbm = None
+    dpy = None
+    dpy_initialized = False
+    ctx = None
+    made_current = False
+
+    try:
+        try:
+            libgles2 = ctypes.CDLL("libGLESv2.so.2", use_errno=True)
+        except OSError as exc:
+            raise ProbeError("dlopen", f"libGLESv2.so.2 ({exc})") from exc
+
+        try:
+            libgbm = ctypes.CDLL("libgbm.so.1", use_errno=True)
+        except OSError as exc:
+            raise ProbeError("dlopen", f"libgbm.so.1 ({exc})") from exc
+
+        try:
+            libegl = ctypes.CDLL("libEGL.so.1", use_errno=True)
+        except OSError as exc:
+            raise ProbeError("dlopen", f"libEGL.so.1 ({exc})") from exc
+
+        _bind_gbm(libgbm)
+        _bind_egl(libegl)
+
+        ctypes.set_errno(0)
+        gbm = libgbm.gbm_create_device(fd)
+        if not gbm:
+            err = ctypes.get_errno()
+            raise ProbeError("gbm_create_device", f"NULL errno={err} ({_errno_str(err)})")
+
+        ctypes.set_errno(0)
+        bo = libgbm.gbm_bo_create(gbm, 256, 256, GBM_FORMAT_XRGB8888, GBM_BO_USE_RENDERING)
+        if not bo:
+            err = ctypes.get_errno()
+            raise ProbeError("gbm_bo_create", f"NULL errno={err} ({_errno_str(err)})")
+        try:
+            ctypes.set_errno(0)
+            bo_fd = libgbm.gbm_bo_get_fd(bo)
+            if bo_fd < 0:
+                err = ctypes.get_errno()
+                raise ProbeError("gbm_bo_get_fd", f"rc={bo_fd} errno={err} ({_errno_str(err)})")
+            os.close(bo_fd)
+        finally:
+            libgbm.gbm_bo_destroy(bo)
+
+        dpy = libegl.eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, gbm, None)
+        if not dpy:
+            raise ProbeError("eglGetPlatformDisplay", f"eglError=0x{libegl.eglGetError():x}")
+
+        major = ctypes.c_int(0)
+        minor = ctypes.c_int(0)
+        if not libegl.eglInitialize(dpy, ctypes.byref(major), ctypes.byref(minor)):
+            raise ProbeError("eglInitialize", f"eglError=0x{libegl.eglGetError():x}")
+        dpy_initialized = True
+
+        if not libegl.eglBindAPI(EGL_OPENGL_ES_API):
+            raise ProbeError("eglBindAPI", f"eglError=0x{libegl.eglGetError():x}")
+
+        cfg = ctypes.c_void_p(None)
+        num_cfg = ctypes.c_int(0)
+        cfg_attrs = (ctypes.c_int * 3)(EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE)
+        if not libegl.eglChooseConfig(dpy, cfg_attrs, ctypes.byref(cfg), 1, ctypes.byref(num_cfg)):
+            raise ProbeError("eglChooseConfig", f"eglError=0x{libegl.eglGetError():x}")
+
+        ctx_attrs = (ctypes.c_int * 3)(EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE)
+        ctx = libegl.eglCreateContext(dpy, cfg if num_cfg.value > 0 else None, None, ctx_attrs)
+        if not ctx:
+            raise ProbeError("eglCreateContext", f"eglError=0x{libegl.eglGetError():x}")
+
+        if not libegl.eglMakeCurrent(dpy, None, None, ctx):
+            raise ProbeError("eglMakeCurrent", f"eglError=0x{libegl.eglGetError():x}")
+        made_current = True
+
+        gl_get_string_ptr = libegl.eglGetProcAddress(b"glGetString")
+        if gl_get_string_ptr:
+            gl_get_string = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_uint)(gl_get_string_ptr)
+        else:
+            gl_get_string = libgles2.glGetString
+            gl_get_string.argtypes = [ctypes.c_uint]
+            gl_get_string.restype = ctypes.c_char_p
+
+        raw_renderer = gl_get_string(GL_RENDERER)
+        renderer = raw_renderer.decode("utf-8", "replace") if raw_renderer else ""
+        if is_software_renderer(renderer):
+            raise ProbeError("glGetString", f"software or empty renderer={renderer!r}")
+
+        return renderer
+    finally:
+        if made_current and libegl is not None:
+            libegl.eglMakeCurrent(dpy, None, None, None)
+        if ctx and libegl is not None:
+            libegl.eglDestroyContext(dpy, ctx)
+        if dpy_initialized and libegl is not None:
+            libegl.eglTerminate(dpy)
+        if gbm and libgbm is not None:
+            libgbm.gbm_device_destroy(gbm)
+        os.close(fd)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Probe Appine render node for hardware GLES2")
+    parser.add_argument("--device", default="/dev/dri/renderD128", help="DRM render node path")
+    args = parser.parse_args(argv)
+
+    try:
+        renderer = probe_device(args.device)
+    except ProbeError as exc:
+        print(f"rap-gpu-probe: FAIL {exc.step}: {exc.reason}", flush=True)
+        return 1
+
+    print(f"rap-gpu-probe: ok renderer={renderer}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
