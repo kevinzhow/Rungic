@@ -11,3 +11,4 @@ rungic/14-drm-ioctl-size.patch
 rungic/15-blob-size-roundup.patch
 rungic/16-create-blob-cmd.patch
 rungic/17-dmabuf-default-on.patch
+rungic/18-android-blob-ahb-memory-types.patch
