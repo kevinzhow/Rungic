@@ -938,7 +938,10 @@ features:
     code:
       - packages/appine/
       - tools/tests/test_appine_isolation.py
-    docs: [docs/127-appine.md]
+      - tools/tests/test_appine_container.py
+    docs:
+      - docs/127-appine.md
+      - docs/128-appine-experimental-deployment.md
 
   # ------------------------------------------------------------------ 旧整包与 ROM 路线（已退役）
   - id: install.legacy-full-bundle

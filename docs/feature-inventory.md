@@ -3141,7 +3141,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - bindfs 以 shell 的 uid 2000 运行，充当安卓共享存储的目录要让 uid 2000 可写，否则 rungic-user-dirs 失败，会话 4 次重启后停下。 [docs/127-appine.md](../docs/127-appine.md)
 - 需要 root 的功能（锁屏、投屏、通话音频、DeviceDaemon）在 Appine 版里关闭。和 Appine 一起编进 APK 的 Rungic 代码要用与 AGPL 兼容的许可证。 [docs/127-appine.md](../docs/127-appine.md)
 
-文档：[docs/127-appine.md](../docs/127-appine.md)
+文档：[docs/127-appine.md](../docs/127-appine.md)、[docs/128-appine-experimental-deployment.md](../docs/128-appine-experimental-deployment.md)
 
 ### 旧整包与 ROM 路线（历史）
 

@@ -149,4 +149,5 @@
 - {path: docs/123-rungic-link.md, kind: reference, note: Rungic Link 电脑端与手机网关的协议契约 v1，及手机网关第一片（网关）、第二片（局域网发现与转发、SwiftWire 组网入站）的实现与离线测试；实机验收另记}
 - {path: docs/124-android-screen.md, kind: reference, note: Rungic Link 的 Android 画面：设备后端以 Shell 启动 scrcpy 服务端（APK 里的 dex，补丁队列），android 能力、屏幕状态与推送、过渡期的 Android 屏 Host}
 - {path: docs/127-appine.md, kind: journal, note: 在 Appine（非 root 的 Linux 用户态应用）上跑 Rungic Plasma：上游（master db6f52ca）与补丁队列（PR 33 的 09–13，加 04–07）、构建、Rungic 移动壳容器、X70 实测（画面、输入、声音、journald、帧时间），硬件渲染的探测与剩下的路}
+- {path: docs/128-appine-experimental-deployment.md, kind: reference, note: 实验性 Appine GPU 部署与运维指南：非 root Appine + Virtio-GPU Venus + 嵌套 KWin（3.5x 手机缩放、watchdog）的边界、补丁队列（04–19）、APK 与 arm64 容器构建部署、验证回退与 X70 实测数据}
 - {path: docs/research/termux-prefix-build.md, kind: reference, note: 固定 APK 与认证仓库的 Termux 前缀构建及重放；Android 配置待验}
