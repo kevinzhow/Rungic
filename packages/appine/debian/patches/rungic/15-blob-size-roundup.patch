@@ -1,0 +1,205 @@
+From: clawd20130 <clawd20130@gmail.com>
+Date: Thu, 24 Dec 2026 11:37:25 +0900
+Subject: fix(kernel): round render-node blob sizes up to whole pages,
+ as Linux does
+
+Upstream branch fix/blob-size-roundup of clawd20130/appine, commit
+16516f2677f6d999cdc15d2294992a60354bb584 on master db6f52ca (the PR is
+not opened yet), rebased onto 09-14: in #33's create the size is
+rounded before the flag and size checks as upstream, and the two tests
+use #33's harness in gpu_tests.rs (its fake host also records sizes).
+Upstream the fix does not depend on 14; here it comes after it. Drop
+this patch when the fix is merged upstream. The upstream commit message
+follows, without its test list and decisions.
+
+Mesa 26.2's Venus driver cannot create its instance ring on the render
+node. Venus stopped rounding blob sizes to 4096 itself (Mesa a929ce62
+"venus/virtgpu: drop obsolete SIMULATE_BO_SIZE_FIX") and rounds only to
+the alignment VIRTGPU_PARAM_BLOB_ALIGNMENT reports (d546dcb2 "venus:
+honor the virtio-gpu blob alignment"), 1 when the query fails or
+reports 0. Its instance ring is 192 + 128 KiB + 4 = 131268 bytes
+(vn_ring_get_layout), so RESOURCE_CREATE_BLOB asks for 131268 bytes.
+The render node required a multiple of 4096 and answered EINVAL. On a
+device with the drm_ioctl size fix, Mesa 26.2.4's vkCreateInstance
+still fails with VK_ERROR_OUT_OF_HOST_MEMORY, which is what
+vn_instance_init_ring returns when the ring's shared memory cannot be
+created (read from the code; the failing ioctl was not traced there).
+
+Linux accepts any size: virtio_gpu_vram_create rounds a host-3D blob up
+with PAGE_ALIGN, the host is asked for the rounded size, RESOURCE_INFO
+reports the GEM object's (rounded) size, and mmap is bounded by it.
+Only a device that reports a blob alignment makes verify_blob reject an
+unaligned size.
+
+- create rounds the size up to whole pages before its checks, so size 0
+  and a rounded size past the u32 limit (or one whose rounding
+  overflows) are still EINVAL. The caller's struct keeps its own size,
+  as on Linux.
+- VIRTGPU_PARAM_BLOB_ALIGNMENT (9) keeps returning 0: Venus treats 0
+  and a failed query alike (alignment 1), and 9 is also the downstream
+  VIRTGPU_PARAM_GUEST_VRAM, for which 0 still means none.
+- The kernel/files map notes the rounding.
+
+Tested on this queue (09-13, 04-07, 14, 15 on db6f52ca; K8, x86_64):
+- cargo test -p appine-kernel --lib: 989 passed, 2 failed
+  (dbt_cache::tests::mremap_dontunmap_unchanged_exec_preserves_ro_immutable_without_flush,
+  which also fails without 14 and 15, and
+  vfs::store::tests::checkpoints_run_in_the_background, a 10 s timing
+  check that fails now and then on this machine, on master too). With
+  14's gpu.rs, create_blob_rounds_the_size_up_to_whole_pages fails with
+  EINVAL and the other new test passes.
+- cargo fmt --all --check; cargo clippy -p appine-kernel --all-targets
+  -- -D warnings -A dead_code; cargo ndk -t arm64-v8a --platform 30
+  clippy --release -p appine-kernel -- -D warnings: clean.
+Not run: a device with this patch.
+
+Origin: vendor, https://github.com/clawd20130/appine/commit/16516f2677f6d999cdc15d2294992a60354bb584
+Forwarded: no
+Last-Update: 2026-12-24
+X-Rungic-Status: Pending [upstream branch clawd20130/appine fix/blob-size-roundup, PR not opened yet; drop when merged]
+X-Rungic-Tests: L1: cargo test -p appine-kernel syscall::gpu_tests (create_blob_rounds_the_size_up_to_whole_pages, create_blob_rejects_empty_and_oversized_blobs); runtime: none yet (Mesa 26.2.4 Venus vkCreateInstance on the X70, docs/127)
+X-Rungic-Docs: docs/127
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .agents/maps/kernel/files.md         |  4 +--
+ core/kernel/src/syscall/gpu.rs       |  9 ++++--
+ core/kernel/src/syscall/gpu_tests.rs | 56 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 65 insertions(+), 4 deletions(-)
+
+diff --git a/.agents/maps/kernel/files.md b/.agents/maps/kernel/files.md
+index 16a9b01..8164cc4 100644
+--- a/.agents/maps/kernel/files.md
++++ b/.agents/maps/kernel/files.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-12-16 (full mapping, 12 claims independently verified; 7 confirmed, 3 partial + 2 refuted counts/rules patched, 1 open question)
+ >
+-> Maintained: 2026-12-24 (targeted verification only since the full mapping; latest change: render-node ioctls are found by type and number, and their arguments copied by the caller's size, as in `drm_ioctl`)
++> Maintained: 2026-12-24 (targeted verification only since the full mapping; latest change: a render-node blob's size is rounded up to whole pages, as Linux does)
+ 
+ ## Responsibilities
+ 
+@@ -45,7 +45,7 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
+ 
+ - `openat2` rejects `O_CREAT|O_DIRECTORY` (`openat` skips `validate_create_flags` when `O_PATH` is set; `openat2` `>= 24` B zero-tail `open_how`, `RESOLVE_CACHED` rejects `O_CREAT|O_TRUNC|O_TMPFILE` -> `EAGAIN`). Both `openat` and `openat2` record read-only (`readable && !writable`) non-pseudo `FileKind::Regular` opens in `Task::last_ro_regular_fd` after `install_fd`. `open_path_with` uses single-walk `O_CREAT` fast path, checks `may_create_in_sticky` on existing targets, and defers `display_path` until success. `open_create_target` creates in mqueue/FUSE/store/overlay (`MAX_SYMLINKS = 40`). `open_tmpfile` supports store/tmpfs (`EOPNOTSUPP` on overlay/FUSE/pseudo post-perms). `memfd_create` enforces `PidNs::memfd_noexec_scope()`, `<= 249` B name (excl. NUL), `Store::create_memfd` (ephemeral inode, `Kernel::seals` cleaned on `evict_unlinked_tmpfs_for_released` / thread-exit/execve `evict_unlinked_tmpfs`).
+ - `reopen` (`OpenFd`) / `reopen_exe` (`OpenExe`) reopen `MessageQueue`, `Regular` (`clone_or_reopen`), `Pipe`, `FuseSnapshot`, `Host`, `HostOwned` (`dup_owned`); `OpenFd` memfd reopens clear `pseudo = false`. `open_store_with` checks `ELOOP`/`EISDIR`/`EROFS`/`NODEV`/`open_permission`/`bpf::check_device`/`O_NOATIME`/`O_DIRECT`/`ETXTBSY`/`break_leases`/CoW and dispatches `S_IFCHR` to `open_char_device`. `name_to_handle_at`/`open_by_handle_at` use 8 B store handles (unique 64-bit mount ID optional; init `CAP_DAC_READ_SEARCH`).
+-- `open_char_device` routes `5:0..2` (`ctty`/`ptmx`), `136:*` (`pts`), `226:128` (`Render`), `116:0/16/24/33` (`Alsa*`), `10:229` (`FuseDev`), `1:*` & `10:237` (`Device::from_rdev`). `RenderFile` runs Venus `open`/`create`/`import`/`submit` off-BKL via `cx.unlocked` and installs CLOEXEC `GpuFence` fds. `AlsaPcmFile` (playback or capture by `Direction`) enforces `MAX_PLAYBACK_SUBSTREAMS = MAX_CAPTURE_SUBSTREAMS = 16`, asks `AudioBackend::capture_access` off-BKL before taking a capture slot (`EACCES` on Android without `RECORD_AUDIO`), serves capture through `READI_FRAMES`/`read(2)` (wrong direction `EINVAL`), `HwParams` refine/solve (6 formats, 1–2 ch, 8–192 kHz, 2–16 periods), mmap offset 0, off-BKL `AudioBackend` ops, and `mm::defer_audio_close` on `Drop`. `executing` scans `mm.exe`; `open_for_write` checks FUSE writable opens + non-pseudo writable files.
++- `open_char_device` routes `5:0..2` (`ctty`/`ptmx`), `136:*` (`pts`), `226:128` (`Render`), `116:0/16/24/33` (`Alsa*`), `10:229` (`FuseDev`), `1:*` & `10:237` (`Device::from_rdev`). `RenderFile` runs Venus `open`/`create`/`import`/`submit` off-BKL via `cx.unlocked` and installs CLOEXEC `GpuFence` fds; `create` rounds a blob's size up to whole pages as Linux's `virtio_gpu_vram_create` does (the host blob, `RESOURCE_INFO` and the mmap bound use the rounded size, which must fit a u32). `AlsaPcmFile` (playback or capture by `Direction`) enforces `MAX_PLAYBACK_SUBSTREAMS = MAX_CAPTURE_SUBSTREAMS = 16`, asks `AudioBackend::capture_access` off-BKL before taking a capture slot (`EACCES` on Android without `RECORD_AUDIO`), serves capture through `READI_FRAMES`/`read(2)` (wrong direction `EINVAL`), `HwParams` refine/solve (6 formats, 1–2 ch, 8–192 kHz, 2–16 periods), mmap offset 0, off-BKL `AudioBackend` ops, and `mm::defer_audio_close` on `Drop`. `executing` scans `mm.exe`; `open_for_write` checks FUSE writable opens + non-pseudo writable files.
+ 
+ ## Dependencies (inbound / outbound)
+ 
+diff --git a/core/kernel/src/syscall/gpu.rs b/core/kernel/src/syscall/gpu.rs
+index f0ce4f6..c62907a 100644
+--- a/core/kernel/src/syscall/gpu.rs
++++ b/core/kernel/src/syscall/gpu.rs
+@@ -7,6 +7,8 @@ use std::os::fd::{AsRawFd, OwnedFd};
+ use std::rc::Rc;
+ use std::sync::Arc;
+ 
++use appine_engine::PAGE_SIZE;
++
+ use super::{SysResult, get, put};
+ use crate::cell::RefCell;
+ use crate::dmabuf::{DmaBuf, NAME_LEN, host_errno};
+@@ -241,7 +243,11 @@ fn init(cx: &mut Cx<'_>, file: &RenderFile, arg: &Arg) -> SysResult {
+ fn create(cx: &mut Cx<'_>, file: &RenderFile, arg: &Arg) -> SysResult {
+     let mut req: [u8; 48] = arg.get(cx)?;
+     let flags = u32_at(&req, 4);
+-    let size = u64_at(&req, 16);
++    // Whole pages, as Linux's virtio_gpu_vram_create rounds the size: the host blob,
++    // RESOURCE_INFO and mmap see the rounded size, and the caller's struct keeps its own.
++    let size = u64_at(&req, 16)
++        .checked_next_multiple_of(PAGE_SIZE)
++        .ok_or(Errno::EINVAL)?;
+     let blob = u64_at(&req, 40);
+     // MAPPABLE alone unless the dma-buf switch is on; CROSS_DEVICE never.
+     let known = flags == BLOB_MAPPABLE || file.dmabuf && matches!(flags, BLOB_SHAREABLE | 3);
+@@ -249,7 +255,6 @@ fn create(cx: &mut Cx<'_>, file: &RenderFile, arg: &Arg) -> SysResult {
+         || !known
+         || size == 0
+         || size > u32::MAX as u64
+-        || size & 4095 != 0
+         || u64_at(&req, 24) != 0
+         || u64_at(&req, 32) != 0
+     {
+diff --git a/core/kernel/src/syscall/gpu_tests.rs b/core/kernel/src/syscall/gpu_tests.rs
+index e13b9ba..e69e0da 100644
+--- a/core/kernel/src/syscall/gpu_tests.rs
++++ b/core/kernel/src/syscall/gpu_tests.rs
+@@ -55,6 +55,8 @@ struct Log {
+     created: Mutex<Vec<u32>>,
+     /// The blob id of each create.
+     blobs: Mutex<Vec<u64>>,
++    /// The size of each create.
++    sizes: Mutex<Vec<u64>>,
+     imports: AtomicUsize,
+     live_resources: AtomicUsize,
+     live_buffers: AtomicUsize,
+@@ -165,6 +167,7 @@ impl Context for FakeContext {
+     fn create(&self, id: u32, blob: u64, size: u64, flags: u32) -> Result<Blob, Errno> {
+         self.log.created.lock().unwrap().push(flags);
+         self.log.blobs.lock().unwrap().push(blob);
++        self.log.sizes.lock().unwrap().push(size);
+         let memory = (flags & BLOB_MAPPABLE != 0).then(|| Memory::new(size as usize));
+         let share = flags & BLOB_SHAREABLE != 0 && !self.log.no_share.load(Ordering::SeqCst);
+         let shared = share.then(|| {
+@@ -1029,6 +1032,59 @@ fn unknown_types_and_numbers_stay_enotty() {
+     });
+ }
+ 
++/// Mesa 26.2's Venus no longer rounds blob sizes itself: it leaves that to the kernel unless
++/// VIRTGPU_PARAM_BLOB_ALIGNMENT names an alignment, and asks for its instance ring at the ring's
++/// own size, 192 + 128 KiB + 4 bytes. Linux rounds the blob up to whole pages: the host blob,
++/// RESOURCE_INFO and the bound on mmap use the rounded size, and the caller's struct keeps its
++/// own. Venus then maps the ring at its own size.
++#[test]
++fn create_blob_rounds_the_size_up_to_whole_pages() {
++    const RING: u64 = 192 + (128 << 10) + 4;
++    const ROUNDED: u64 = 33 * PAGE;
++    with_guest(false, |cx, io, guests| {
++        let render = open_render(cx, io);
++        let handle = create(cx, io, render, BLOB_MAPPABLE, RING).unwrap();
++        assert_eq!(
++            u64_at(cx, io + 16),
++            RING,
++            "the caller's struct keeps its size"
++        );
++        // res_handle, size, blob_mem (HOST3D)
++        assert_eq!(info(cx, io, render, handle), (handle, ROUNDED as u32, 2));
++
++        let offset = map_offset(cx, io, render, handle).unwrap();
++        let ring = mem::mmap(cx, 0, RING, READ | WRITE, MAP_SHARED, render, offset).unwrap();
++        // The ring's last word, the seqno Venus keeps after the buffer.
++        write(cx, ring + RING - 4, &[1, 2, 3, 4]);
++        assert_eq!(read::<4>(cx, ring + RING - 4), [1, 2, 3, 4]);
++        // Past the rounded size there is nothing to map.
++        let whole = mem::mmap(cx, 0, ROUNDED, READ, MAP_SHARED, render, offset);
++        assert!(whole.is_ok());
++        let more = mem::mmap(cx, 0, ROUNDED + 1, READ, MAP_SHARED, render, offset);
++        assert_eq!(more, Err(Errno::EINVAL));
++
++        // One byte is one page.
++        assert!(create(cx, io, render, BLOB_MAPPABLE, 1).is_ok());
++        assert_eq!(*guests.log().sizes.lock().unwrap(), [ROUNDED, PAGE]);
++    });
++}
++
++/// The size limits apply to the rounded size: an empty blob, one that only rounding takes past
++/// this kernel's u32 limit, a larger one, and one whose rounding overflows are EINVAL, and the
++/// host is asked for nothing.
++#[test]
++fn create_blob_rejects_empty_and_oversized_blobs() {
++    with_guest(false, |cx, io, guests| {
++        let render = open_render(cx, io);
++        for size in [0, u32::MAX as u64 - PAGE + 2, 1 << 40, u64::MAX] {
++            let created = create(cx, io, render, BLOB_MAPPABLE, size);
++            assert_eq!(created, Err(Errno::EINVAL), "{size:#x}");
++            assert_eq!(u64_at(cx, io + 8), 0, "{size:#x}: no handles written");
++        }
++        assert!(guests.log().created.lock().unwrap().is_empty());
++    });
++}
++
+ /// What a guest file shares with the display bridge: the buffer, not a host fd.
+ pub(super) fn dma_buf_file(buffer: Arc<dyn SharedBuffer>, flags: u32) -> crate::fd::FileRef {
+     OpenFile::new(FileKind::DmaBuf(crate::dmabuf::DmaBuf::new(buffer)), flags)
