@@ -1,0 +1,484 @@
+From: Alice <alice@raft.local>
+Date: Thu, 24 Dec 2026 05:48:06 +0900
+Subject: fix(android): import a guest dma-buf's AHB with an equivalent memory
+ type when the AHB refuses the guest's
+
+Upstream PR #33 (https://github.com/mthli/appine/pull/33), commit 5 of
+5, cabd324b7ef5210cb489221d3a047bf114446105, as it is there. The PR is
+not merged yet: drop this patch, with the rest of 09-13, when #33 is
+merged. The upstream commit message follows, without its conversation
+log and decisions.
+
+On the moto X70 (Adreno 829) a BLOB AHB allows memory types 1 and 4 only
+(memoryTypeBits 0x12), while the guest allocates its dma-buf buffers
+with type 0. The import then fails (VUID-VkMemoryAllocateInfo-
+memoryTypeIndex-02385). The previous commit's log line showed it:
+`memory 43 (export) failed at AHB import with -1000072003: size 4096
+type 0; AHB 4096x1 format 0x21 stride 4096 size 4096 types 0x12`, and
+with MESA_VK_WSI_DEBUG=buffer the swapchain's buffers failed the same
+way, so zink could not create a swapchain. Types 0 and 1 are the same
+memory to the guest and to the host: device-local only, heap 0.
+
+`vkr_appine_dmabuf_allocate` now asks for the AHB's memory types before
+the import. When they lack the guest's type, it imports with the lowest
+allowed type that has the same heap and the same property flags, both
+as the guest sees them and on the host (`appine_dmabuf_import_memory_type`
+in dmabuf.c), and logs one line:
+`appine dma-buf: memory N imports its AHB with type H, not the guest's
+G: flags F, heap I, AHB types M`. The memory keeps the host's type in
+`memory_type_index` (the blob's vulkan_info); its property flags are the
+guest type's, which are the same. Without such a type the import fails
+as before (`failed at AHB import`, VK_ERROR_INVALID_EXTERNAL_HANDLE in
+the log, the guest's vkAllocateMemory fails, the context stays). The
+memory types and requirements the decoder reports to the guest do not
+change.
+
+All of it runs only behind the decoder's switch, the Android property
+`debug.appine.venus.dmabuf` (default off; read once per machine start,
+so a change takes effect after Appine restarts), which gates the whole
+dma-buf emulation: with it off `vkr_appine_dmabuf_allocate` never runs.
+
+Tested:
+- `hosts/android/gpu/tests/run` at this commit, on x86_64 (gcc with
+  CFLAGS='-O1 -g' and '-O1 -g -fsanitize=address,undefined', and clang)
+  and natively on arm64 (gcc 12.2, 16 KiB pages, plain and sanitized):
+  exit 0; dmabuf_test 155 checks (10 new for
+  `appine_dmabuf_import_memory_type`: the phone's types, other flags,
+  flags that differ on the host only, another heap); decoder_test
+  switch-off output equal to the base build's (238 lines), switch on
+  passes its checks (differs in 340 lines); worker_test passes; no AHB
+  left
+- red: the same runs of the new decoder_test against the previous
+  commit's decoder (its dmabuf.patch, dmabuf.c, dmabuf.h and
+  dmabuf_test.c) exit 1 with 4 failed checks, all in the new remap case
+  (guest type 0, BLOB types 0x12: the allocation, host type 1,
+  `memory_type_index` 1, the blob); the two cases without an equivalent
+  type (0x10, 0x08) fail cleanly before and after
+- The whole series at this commit:
+  - `cargo fmt --all --check`
+  - natively on arm64 (16 KiB pages) in the `scripts/dev` image:
+    `cargo clippy --workspace --all-targets -- -D warnings` is clean, and
+    `cargo test --workspace --no-fail-fast` fails only the 9 tests that
+    fail on master there too (6 `mm::tests`,
+    `cachestat_validation_and_wrapping_ranges`, guest
+    `mm_gap_semantics_and_shared_futex_maps`, rootfs
+    `code_cache_pages_are_counted_once`); among the rest,
+    `hosts/cli/tests/gpu.rs` (both prime tests), `syscall::gpu_tests` and
+    the appine-wayland tests pass
+  - x86_64: `cargo clippy --workspace --all-targets -- -D warnings -A
+    dead_code` is clean (without `-A dead_code`, only the `vdso.rs`
+    dead-code errors master has there); `cargo test --workspace
+    --no-fail-fast` fails only
+    `dbt_cache::tests::mremap_dontunmap_unchanged_exec_preserves_ro_immutable_without_flush`,
+    which fails on master there too, and once, under load,
+    `vfs::store::tests::checkpoints_run_in_the_background`, which then
+    passed alone three times
+  - `cargo ndk -t arm64-v8a --platform 30 clippy --release -p appine-android
+    -p appine-kernel -- -D warnings` at every commit, and
+    `./gradlew assembleDebug lintDebug`
+- On the moto X70 (Adreno 829, Android 17) with the switch on, an APK of
+  this series built before its rebase onto the current master (with
+  `zwp_linux_dmabuf_v1` as global 12 then), plus the open microphone
+  change and downstream packaging patches: the remap line `memory 43
+  imports its AHB with type 1, not the guest's 0: flags 0x1, heap 0, AHB
+  types 0x12`; es2gears_wayland under zink at 120.1 fps, 1171 of 1171
+  frames in 10 s imported, none copied, no import failure; under
+  MESA_VK_WSI_DEBUG=buffer the swapchain is now created, but EGL refuses
+  its BLOB AHBs (`eglCreateImageKHR` 0x300c), so its 878 frames took the
+  CPU path (89.5 fps); a nested KWin compositing with zink (its
+  es2gears client on llvmpipe) at 60.2 fps, 597 of 598 frames imported.
+  Not checked: a guest buffer bound to remapped memory beyond these
+  clients (the decoder does not check the buffer's memoryTypeBits)
+
+Origin: vendor, https://github.com/mthli/appine/pull/33/commits/cabd324b7ef5210cb489221d3a047bf114446105
+Forwarded: https://github.com/mthli/appine/pull/33
+Last-Update: 2026-12-24
+X-Rungic-Status: Submitted [https://github.com/mthli/appine/pull/33; drop when merged]
+X-Rungic-Tests: L1: hosts/android/gpu/tests/run (dmabuf_test test_import_memory_type; decoder_test: the remap case and the cases without an equivalent type); runtime: es2gears_wayland under zink on the X70 with debug.appine.venus.dmabuf=1 (docs/127)
+X-Rungic-Docs: docs/127
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .agents/maps/android/native.md                 |  8 ++---
+ hosts/android/gpu/dmabuf.c                     | 21 ++++++++++++
+ hosts/android/gpu/dmabuf.h                     |  7 ++++
+ hosts/android/gpu/dmabuf.patch                 | 45 ++++++++++++++++++++------
+ hosts/android/gpu/tests/decoder/decoder_test.c | 23 +++++++++++++
+ hosts/android/gpu/tests/decoder/fake_host.c    | 34 ++++++++++++++++---
+ hosts/android/gpu/tests/decoder/fake_host.h    |  4 +++
+ hosts/android/gpu/tests/dmabuf_test.c          | 31 ++++++++++++++++++
+ 8 files changed, 155 insertions(+), 18 deletions(-)
+
+diff --git a/.agents/maps/android/native.md b/.agents/maps/android/native.md
+index 94bda5c..8baf291 100644
+--- a/.agents/maps/android/native.md
++++ b/.agents/maps/android/native.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-12-16 (full mapping, 15 claims independently verified; 3 confirmed bugs, 3 hardware/device residuals)
+ >
+-> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: with the dma-buf switch on, a failed guest dma-buf export keeps a memory object without host memory, so the guest's blob creation reports the failure and its `vkFreeMemory` no longer ends the context)
++> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: with the dma-buf switch on, an AHB that does not allow the guest's memory type is imported with an allowed type of the same flags and heap)
+ 
+ ## Responsibilities
+ 
+@@ -109,10 +109,10 @@ Browse opens a fresh `Store` per call (live kernels commit on open and suspend d
+ - Off by default. `Native.start` reads `debug.appine.venus.dmabuf` once per machine start (`gpu::dmabuf_switch`, on only for `"1"`) and stores it in `Service.dmabuf`; every context's `GPU_OPEN` carries it in `gpu_request.dmabuf` and `worker.c` copies it to `vkr_context.appine_dmabuf`, so a change (`adb shell setprop debug.appine.venus.dmabuf 1`) takes effect after Appine restarts. The worker reads no properties.
+ - `vkr_physical_device_init_extensions` sets `appine_dmabuf` when `vkr_context.appine_dmabuf == 1` and the host has `VK_ANDROID_external_memory_android_hardware_buffer` but neither `VK_EXT_external_memory_dma_buf` nor `VK_EXT_image_drm_format_modifier`, logs one `appine-venus` line with the received value and whether the host qualifies, then advertises those two (the guest also exposes `VK_KHR_external_memory_fd` once it sees dma-buf); `vkCreateDevice` drops them from the host's extension list again. Every other hook is keyed on `physical_dev->appine_dmabuf`, `image->appine_dmabuf`, `mem->appine_ahb` or `res->appine_ahb`, so with the switch off the decoder takes the same paths as without `dmabuf.patch`. Only `DRM_FORMAT_MOD_LINEAR` is offered, for six single-plane formats plus `R8G8B8A8_SRGB` and `B8G8R8A8_SRGB` on the UNORM AHB formats 1 and 5 (`appine_dmabuf_format`).
+ - `dmabuf.c` is plain C over the Vulkan headers: before a host call it turns DMA_BUF handle types into AHB and `DRM_FORMAT_MODIFIER` tiling into `OPTIMAL` (removing the modifier structs), restores the guest's chain after it, and translates image, format and external-buffer properties back. An SRGB image's host image takes the UNORM format (VUID-VkMemoryAllocateInfo-pNext-02387) with `MUTABLE_FORMAT` and a `VkImageFormatListCreateInfo` of UNORM, SRGB and the guest's view formats (`srgb_views`, at most 64; a mutable guest image without a list keeps none); image format queries ask the host about that image. `dmabuf_ahb.c` holds the NDK and AHB calls.
+-- `gpu/tests/run` (host `cc`; `android.yml` runs it) builds `dmabuf_test` against fake host functions, then builds the vkr sources twice against `decoder/fake_host.c` (an Adreno-like driver and fake AHBs): with the two base patches and with `dmabuf.patch` too. `decoder_test` drives both through the dispatch table like a guest; with `GPU_OPEN` `dmabuf` absent, 0 or 2 its output must equal the base build's, with 1 it must differ and pass its own checks (SRGB images, page-rounded export, blob flags, `vkr_context_import_android_resource`, and failed exports: `fake_host_fail_imports` / `fake_host_fail_allocations` make an image's AHB import or a BLOB allocation fail, the blob must fail, and a `vkFreeMemory` encoded as the guest sends it and run through `vkr_context_submit_cmd` must leave the context alive). Last, `worker/worker_test` runs `worker.c` and `client.c` over a socket pair against stubbed vkr entry points (compiled with `dmabuf.patch`'s headers) and fake AHBs: blob flags reach `vkr_context_create_resource` only with `dmabuf` 1 (else 1), `GPU_IMPORT` hands the received AHB to `vkr_context_import_android_resource` (refused, empty and switch-off imports fail with `EIO`), and an fd on any other request, or `GPU_IMPORT` without one, ends the connection.
++- `gpu/tests/run` (host `cc`; `android.yml` runs it) builds `dmabuf_test` against fake host functions, then builds the vkr sources twice against `decoder/fake_host.c` (an Adreno-like driver and fake AHBs): with the two base patches and with `dmabuf.patch` too. `decoder_test` drives both through the dispatch table like a guest; with `GPU_OPEN` `dmabuf` absent, 0 or 2 its output must equal the base build's, with 1 it must differ and pass its own checks (SRGB images, page-rounded export, blob flags, `vkr_context_import_android_resource`, and failed exports: `fake_host_fail_imports` / `fake_host_fail_allocations` make an image's AHB import or a BLOB allocation fail, the blob must fail, and a `vkFreeMemory` encoded as the guest sends it and run through `vkr_context_submit_cmd` must leave the context alive; `fake_host_blob_memory_types` narrows a BLOB's memory types, as on Adreno 829, and the fake driver refuses an AHB import with any other type: the guest's type 0 must be imported as type 1, and with no equivalent type the export must fail as before). Last, `worker/worker_test` runs `worker.c` and `client.c` over a socket pair against stubbed vkr entry points (compiled with `dmabuf.patch`'s headers) and fake AHBs: blob flags reach `vkr_context_create_resource` only with `dmabuf` 1 (else 1), `GPU_IMPORT` hands the received AHB to `vkr_context_import_android_resource` (refused, empty and switch-off imports fail with `EIO`), and an fd on any other request, or `GPU_IMPORT` without one, ends the connection.
+ - Kernel side (all of it only with the switch on, which reaches the kernel as `Renderer::dmabuf`): `GPU_CREATE` carries the guest's blob flags (`gpu_request.flags`); `worker.c` passes them to `vkr_context_create_resource` only when `vkr_context.appine_dmabuf == 1` and uses `MAPPABLE` otherwise. For a `SHAREABLE` blob `AndroidContext::create` requires a `VIRGL_RESOURCE_FD_OPAQUE` socket, receives its AHB once (`appine_gpu_receive_ahb`) into an `AhbBuffer`, and maps it only if the blob is also `MAPPABLE` (`appine_gpu_map_ahb`: coherent type, BLOB AHB, its own reference); any failure releases the resource (`EIO`). `Context::import` exports the `AhbBuffer`'s AHB to a socket (`appine_export_ahb`) and sends `GPU_IMPORT` with it attached (`appine_gpu_import`); the worker receives the AHB (2 s `SO_RCVTIMEO`), closes the socket and calls `vkr_context_import_android_resource`, refusing with the switch off (`ENOTSUP`, the guest sees `EIO`). Only `GPU_IMPORT` carries an fd: an fd on another request, or none on `GPU_IMPORT`, ends the connection.
+ - A modifier-list image gets a decoder-owned AHB in `vkCreateImage` (`appine_dmabuf_allocate_image`; usage always includes `GPU_SAMPLED_IMAGE | CPU_{READ,WRITE}_OFTEN`, plus framebuffer/data-buffer/cube/protected bits from the image's usage). Its memory requirements (dedicated, 4096 alignment, the AHB's `allocationSize` rounded up to 4096 because the kernel's `VIRTGPU_RESOURCE_CREATE_BLOB` refuses other sizes, its memory types minus host-visible ones while others remain), plane-0 `vkGetImageSubresourceLayout` (offset 0, `stride * bpp` pitch) and `vkGetImageDrmFormatModifierPropertiesEXT` (LINEAR) come from that AHB. An explicit-modifier image (import) has no AHB until memory is bound and answers from its plane layout; `vkGetDevice*` queries use a short-lived AHB.
+-- `vkr_appine_dmabuf_allocate` (`vkAllocateMemory`): a dedicated allocation for such an image imports the image's AHB; an exportable DMA_BUF allocation of a buffer gets a page-rounded BLOB AHB; `VkImportMemoryResourceInfoMESA` naming a resource that carries an AHB imports that AHB, after `AHardwareBuffer_describe` matches it against the image (or BLOB). All three go through `VkImportAndroidHardwareBufferInfoANDROID` at the AHB's own `allocationSize` (the guest's may be that rounded up to 4096); the memory keeps one reference (`mem->appine_ahb`). A failure (`vkr_appine_dmabuf_fail`) logs `appine dma-buf: memory N (export|no export) failed at STEP with VkResult: size S type T; AHB WxH format F stride P size A types M`; an allocation with `VkExportMemoryAllocateInfo` then still gets its object, with `VK_NULL_HANDLE` and `mem->appine_error` set, which `vkr_device_memory_export_blob` refuses and `vkFreeMemory` removes without calling the driver.
++- `vkr_appine_dmabuf_allocate` (`vkAllocateMemory`): a dedicated allocation for such an image imports the image's AHB; an exportable DMA_BUF allocation of a buffer gets a page-rounded BLOB AHB; `VkImportMemoryResourceInfoMESA` naming a resource that carries an AHB imports that AHB, after `AHardwareBuffer_describe` matches it against the image (or BLOB). All three go through `VkImportAndroidHardwareBufferInfoANDROID` at the AHB's own `allocationSize` (the guest's may be that rounded up to 4096); the memory keeps one reference (`mem->appine_ahb`). When the AHB's `memoryTypeBits` lack the guest's type (VUID-VkMemoryAllocateInfo-memoryTypeIndex-02385; an Adreno 829 BLOB allows types 1 and 4 only) the import uses the lowest allowed type with the same heap and the same flags, both as the guest sees them and on the host (`appine_dmabuf_import_memory_type`), logs `appine dma-buf: memory N imports its AHB with type H, not the guest's G: flags F, heap I, AHB types M`, and keeps the host type in `mem->memory_type_index` (the blob's `vulkan_info`); the memory types and requirements the guest sees do not change. Without such a type the import fails as before. A failure (`vkr_appine_dmabuf_fail`) logs `appine dma-buf: memory N (export|no export) failed at STEP with VkResult: size S type T; AHB WxH format F stride P size A types M`; an allocation with `VkExportMemoryAllocateInfo` then still gets its object, with `VK_NULL_HANDLE` and `mem->appine_error` set, which `vkr_device_memory_export_blob` refuses and `vkFreeMemory` removes without calling the driver.
+ - `vkr_device_memory_export_blob` exports such memory like a forward BLOB (`VIRGL_RESOURCE_FD_OPAQUE` socket plus `vulkan_info`), refusing `CROSS_DEVICE`, `MAPPABLE` on a non-coherent type and blobs larger than `allocation_size` rounded up to 4096; the new `vkr_resource` keeps its own reference (`res->appine_ahb`) for imports and `vkGetMemoryResourcePropertiesMESA`. `vkr_context_import_android_resource` adds such a resource for a dma-buf from another context: only a BLOB or a linear AHB in the format table (`appine_dmabuf_ahb_size` from `AHardwareBuffer_describe`, which also gives the resource size) whose size rounded up to 4096 covers the caller's; `GPU_IMPORT` calls it.
+ 
+ ### In-process AAudio playback (`audio.rs`)
+@@ -173,4 +173,4 @@ None.
+ - Packaged browser client on Debian and 16 KiB-page Android; AAudio route-change reconnect, background playback, and Debian audio on 16 KiB-page hardware.
+ - `AndroidDisplay` / `appine-gles` on Mali GPUs, physical 16 KiB-page devices, and physical-device scroll/fling feel.
+ - dma-buf presentation on Adreno: that `eglCreateImageKHR` takes the decoder's format-5 image AHBs and `glEGLImageTargetTexture2DOES` binds them as `GL_TEXTURE_2D` (else `EXTERNAL_OES`), that the image's row 0 is the guest's first row (the copy keeps memory row order), that `EGL_KHR_fence_sync` is present, the copy's cost per frame, and that Venus's sync files have signaled by commit (`fence_waits`).
+-- dma-buf emulation on Adreno: that gralloc gives a linear layout for the image usages plus `CPU_*_OFTEN`, that `vkGetAndroidHardwareBufferPropertiesANDROID` reports the image's format (including HAL BGRA `5`) and a memory type the guest picks, that the driver accepts mutable UNORM AHB images with SRGB views, that an untrusted app can read `debug.appine.venus.dmabuf`, that guest `vulkaninfo` lists the three extensions, and that a guest PRIME export, re-import and cross-context import (`GPU_IMPORT`) of an emulated dma-buf work against the real driver and gralloc. On an Adreno 829 phone a guest dma-buf export (memory 43 of es2gears under zink, 0.09 s after `GPU_OPEN`) failed in `vkr_appine_dmabuf_allocate` at a step the decoder did not log then; its log line now names it.
++- dma-buf emulation on Adreno: seen working on one Adreno 829 phone (Android 17) with the switch on: the app reads `debug.appine.venus.dmabuf`, guest `vulkaninfo` lists the three extensions, es2gears under zink on Venus and a nested KWin present through the EGL import, and the remap above imports the BLOB export that failed before it (guest type 0, AHB types 0x12) as type 1. Still open: other Adreno generations, drivers and gralloc versions; whether gralloc gives a linear layout for every image format and usage (only the formats those clients picked were seen); mutable UNORM AHB images with SRGB views; a guest PRIME re-import and a cross-context import (`GPU_IMPORT`) against the real driver and gralloc; and whether the driver accepts a buffer bound to remapped memory in every case (the decoder does not check the buffer's `memoryTypeBits`).
+diff --git a/hosts/android/gpu/dmabuf.c b/hosts/android/gpu/dmabuf.c
+index d870913..a63741d 100644
+--- a/hosts/android/gpu/dmabuf.c
++++ b/hosts/android/gpu/dmabuf.c
+@@ -397,6 +397,27 @@ uint32_t appine_dmabuf_image_memory_types(uint32_t types, const VkPhysicalDevice
+     return types & ~hidden ? types & ~hidden : types;
+ }
+ 
++static bool same_memory_type(const VkMemoryType *a, const VkMemoryType *b) {
++    return a->propertyFlags == b->propertyFlags && a->heapIndex == b->heapIndex;
++}
++
++uint32_t appine_dmabuf_import_memory_type(uint32_t index, uint32_t allowed,
++                                          const VkPhysicalDeviceMemoryProperties *guest,
++                                          const VkPhysicalDeviceMemoryProperties *host) {
++    uint32_t count = guest->memoryTypeCount < host->memoryTypeCount ? guest->memoryTypeCount : host->memoryTypeCount;
++    if (count > 32)
++        count = 32;
++    if (index >= count)
++        return UINT32_MAX;
++    if (allowed & (1u << index))
++        return index;
++    for (uint32_t i = 0; i < count; i++)
++        if ((allowed & (1u << i)) && same_memory_type(&guest->memoryTypes[i], &guest->memoryTypes[index]) &&
++            same_memory_type(&host->memoryTypes[i], &host->memoryTypes[index]))
++            return i;
++    return UINT32_MAX;
++}
++
+ void appine_dmabuf_image_requirements(const struct appine_dmabuf_image *img, VkMemoryRequirements2 *reqs) {
+     VkMemoryRequirements *r = &reqs->memoryRequirements;
+     if (img->explicit_layout) {
+diff --git a/hosts/android/gpu/dmabuf.h b/hosts/android/gpu/dmabuf.h
+index 7dddfa7..420f7dc 100644
+--- a/hosts/android/gpu/dmabuf.h
++++ b/hosts/android/gpu/dmabuf.h
+@@ -119,6 +119,13 @@ void appine_dmabuf_fix_external_properties(VkExternalMemoryProperties *props);
+ // Memory types for AHB-backed images: the guest cannot map them, so prefer the
+ // types it does not see as host-visible.
+ uint32_t appine_dmabuf_image_memory_types(uint32_t types, const VkPhysicalDeviceMemoryProperties *props);
++// The memory type to import an AHB with (VUID-VkMemoryAllocateInfo-memoryTypeIndex-02385): the
++// guest's type index if the AHB's types (allowed) include it, else the lowest allowed type with the
++// same heap and the same property flags, both as the guest sees them (guest) and on the host
++// (host); UINT32_MAX if there is none.
++uint32_t appine_dmabuf_import_memory_type(uint32_t index, uint32_t allowed,
++                                          const VkPhysicalDeviceMemoryProperties *guest,
++                                          const VkPhysicalDeviceMemoryProperties *host);
+ // Requires whole pages, so that the guest's allocation fits its blob.
+ void appine_dmabuf_image_requirements(const struct appine_dmabuf_image *img, VkMemoryRequirements2 *reqs);
+ // Plane 0 of a linear AHB, as AHardwareBuffer_describe reports it.
+diff --git a/hosts/android/gpu/dmabuf.patch b/hosts/android/gpu/dmabuf.patch
+index bd17333..4f46372 100644
+--- a/hosts/android/gpu/dmabuf.patch
++++ b/hosts/android/gpu/dmabuf.patch
+@@ -199,7 +199,7 @@
+  #include "vkr_physical_device.h"
+  
+  static bool
+-@@ -228,6 +230,146 @@ vkr_gbm_get_fd_info_from_allocation_info(UNUSED struct vkr_physical_device *phys
++@@ -228,6 +230,173 @@ vkr_gbm_get_fd_info_from_allocation_info(UNUSED struct vkr_physical_device *phys
+  
+  #endif /* ENABLE_GBM_ALLOCATION */
+  
+@@ -309,6 +309,32 @@
+ +      return vkr_appine_dmabuf_fail(ctx, dev, args, export, buffer,
+ +                                    VK_ERROR_INVALID_EXTERNAL_HANDLE, "AHB check");
+ +
+++   /* VUID-VkMemoryAllocateInfo-memoryTypeIndex-02385: the AHB may not allow the guest's
+++    * memory type (on Adreno 829 a BLOB allows types 1 and 4, not the guest's 0). Another
+++    * type with the same flags and heap stands in for it; without one the import fails.
+++    */
+++   uint32_t host_index = index;
+++   VkDeviceSize ahb_size;
+++   uint32_t ahb_types;
+++   if (appine_ahb_memory_properties(dev->base.handle.device, buffer, &ahb_size, &ahb_types) ==
+++          VK_SUCCESS &&
+++       !(ahb_types & (1u << index))) {
+++      struct vkr_physical_device *physical_dev = dev->physical_device;
+++      VkPhysicalDeviceMemoryProperties host;
+++      physical_dev->proc_table.GetPhysicalDeviceMemoryProperties(
+++         physical_dev->base.handle.physical_device, &host);
+++      const uint32_t other = appine_dmabuf_import_memory_type(
+++         index, ahb_types, &physical_dev->memory_properties, &host);
+++      if (other != UINT32_MAX) {
+++         vkr_log("appine dma-buf: memory %" PRIu64 " imports its AHB with type %u, not the "
+++                 "guest's %u: flags 0x%x, heap %u, AHB types 0x%x",
+++                 vkr_cs_handle_load_id((const void **)args->pMemory, VK_OBJECT_TYPE_DEVICE_MEMORY),
+++                 other, index, physical_dev->memory_properties.memoryTypes[index].propertyFlags,
+++                 physical_dev->memory_properties.memoryTypes[index].heapIndex, ahb_types);
+++         host_index = other;
+++      }
+++   }
+++
+ +   struct vkr_device_memory *mem =
+ +      vkr_context_alloc_object(ctx, sizeof(*mem), VK_OBJECT_TYPE_DEVICE_MEMORY, args->pMemory);
+ +   if (!mem) {
+@@ -319,7 +345,7 @@
+ +   appine_dmabuf_strip_allocate_info(alloc_info);
+ +   vn_replace_vkAllocateMemory_args_handle(args);
+ +   VkDeviceSize size;
+-+   const VkResult ret = appine_dmabuf_import(dev->base.handle.device, buffer, index, alloc_info,
+++   const VkResult ret = appine_dmabuf_import(dev->base.handle.device, buffer, host_index, alloc_info,
+ +                                             &mem->base.handle.device_memory, &size);
+ +   if (ret != VK_SUCCESS) {
+ +      free(mem);
+@@ -335,10 +361,11 @@
+ +
+ +   mem->device = dev;
+ +   mem->appine_ahb = buffer;
+++   /* The same flags as the guest's type; the blob's vulkan_info names the host's. */
+ +   mem->property_flags = dev->physical_device->memory_properties.memoryTypes[index].propertyFlags;
+ +   mem->udmabuf_fd = -1;
+ +   mem->allocation_size = size;
+-+   mem->memory_type_index = index;
+++   mem->memory_type_index = host_index;
+ +   vkr_device_add_object(ctx, dev, &mem->base);
+ +   return true;
+ +}
+@@ -346,7 +373,7 @@
+  static void
+  vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkAllocateMemory *args)
+-@@ -243,6 +385,8 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
++@@ -243,6 +412,8 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+        args->ret = VK_ERROR_UNKNOWN;
+        return;
+     }
+@@ -355,7 +382,7 @@
+  
+     /* translate VkImportMemoryResourceInfoMESA into VkImportMemoryFdInfoKHR in place */
+     VkImportMemoryFdInfoKHR local_import_info = { .fd = -1 };
+-@@ -447,6 +591,13 @@ vkr_dispatch_vkFreeMemory(struct vn_dispatch_context *dispatch,
++@@ -447,6 +618,13 @@ vkr_dispatch_vkFreeMemory(struct vn_dispatch_context *dispatch,
+                            struct vn_command_vkFreeMemory *args)
+  {
+     TRACE_FUNC();
+@@ -369,7 +396,7 @@
+     struct vkr_device_memory *mem = vkr_device_memory_from_handle(args->memory);
+     if (!mem)
+        return;
+-@@ -496,6 +647,20 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
++@@ -496,6 +674,20 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
+        return;
+     }
+  
+@@ -390,7 +417,7 @@
+     if (res->fd_type != VIRGL_RESOURCE_FD_DMABUF) {
+        args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        return;
+-@@ -548,6 +713,8 @@ vkr_device_memory_release(struct vkr_device_memory *mem)
++@@ -548,6 +740,8 @@ vkr_device_memory_release(struct vkr_device_memory *mem)
+  {
+     if (mem->appine_allocator)
+        appine_release_blob(mem->appine_allocator, mem->base.id);
+@@ -399,7 +426,7 @@
+     if (mem->gbm_bo)
+        vkr_gbm_bo_destroy(mem->gbm_bo);
+     if (mem->udmabuf_fd >= 0)
+-@@ -562,6 +729,12 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
++@@ -562,6 +756,12 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+  {
+     TRACE_FUNC();
+  
+@@ -412,7 +439,7 @@
+     /* a memory can only be exported once; we don't want two resources to point
+      * to the same storage.
+      */
+-@@ -585,6 +758,36 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
++@@ -585,6 +785,36 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+                                        : VIRGL_RENDERER_MAP_CACHE_WC;
+     }
+  
+diff --git a/hosts/android/gpu/tests/decoder/decoder_test.c b/hosts/android/gpu/tests/decoder/decoder_test.c
+index 360c546..203ed57 100644
+--- a/hosts/android/gpu/tests/decoder/decoder_test.c
++++ b/hosts/android/gpu/tests/decoder/decoder_test.c
+@@ -553,6 +553,29 @@ static void dmabuf_scenarios(vkr_object_id *id) {
+     fake_host_fail_imports(1);
+     EXPECT(!allocate(no_import, 4, 65536, 0, 530, true));
+     EXPECT(!vkr_context_get_object(ctx, no_import));
++
++    // A BLOB AHB that does not allow the guest's memory type, as on Adreno 829
++    // (guest type 0, AHB types 0x12): the host imports it with
++    // type 1, which has the same flags and heap, and the blob works.
++    fake_host_blob_memory_types(0x12);
++    const vkr_object_id remapped = (*id)++;
++    EXPECT(allocate(remapped, 0, 4096, DMA_BUF, 0, false));
++    EXPECT(fake_host_last_memory_type() == 1);
++    EXPECT(vkr_context_get_object(ctx, remapped) &&
++           ((struct vkr_device_memory *)object(remapped))->memory_type_index == 1);
++    EXPECT(export_blob(542, remapped, 4096, VIRGL_RENDERER_BLOB_FLAG_USE_SHAREABLE));
++    // No allowed type has the guest type's flags (type 4 is host-visible), or
++    // only as the guest sees them (type 3 is visible and cached on the host):
++    // the export fails as before and the context survives.
++    const uint32_t incompatible[] = {0x10, 0x08};
++    for (size_t i = 0; i < 2; i++) {
++        fake_host_blob_memory_types(incompatible[i]);
++        const vkr_object_id refused_type = (*id)++;
++        EXPECT(!allocate(refused_type, 0, 4096, DMA_BUF, 0, false));
++        EXPECT(!export_blob((uint32_t)(543 + i), refused_type, 4096, VIRGL_RENDERER_BLOB_FLAG_USE_SHAREABLE));
++        EXPECT(decode_free_memory(refused_type));
++    }
++    fake_host_blob_memory_types(0);
+     printf("== vkDestroyImage id=502\n");
+     DISPATCH_VOID(vkDestroyImage, .device = device, .image = (VkImage)object(502));
+ 
+diff --git a/hosts/android/gpu/tests/decoder/fake_host.c b/hosts/android/gpu/tests/decoder/fake_host.c
+index 4fba0aa..11adfea 100644
+--- a/hosts/android/gpu/tests/decoder/fake_host.c
++++ b/hosts/android/gpu/tests/decoder/fake_host.c
+@@ -98,11 +98,16 @@ static AHardwareBuffer *ahb_new(const AHardwareBuffer_Desc *desc) {
+ }
+ 
+ static int failing_allocations, failing_imports;
++static uint32_t blob_memory_types;
+ 
+ void fake_host_fail_allocations(int count) {
+     failing_allocations = count;
+ }
+ 
++void fake_host_blob_memory_types(uint32_t types) {
++    blob_memory_types = types;
++}
++
+ void fake_host_fail_imports(int count) {
+     failing_imports = count;
+ }
+@@ -480,6 +485,17 @@ static VkDeviceSize ahb_size(const AHardwareBuffer *b) {
+     return (VkDeviceSize)b->desc.stride * b->desc.height * 4 + 64;
+ }
+ 
++// BLOBs can be host-visible; images only device-local or visible+coherent.
++static uint32_t ahb_memory_types(const AHardwareBuffer *b) {
++    if (b->desc.format == AHARDWAREBUFFER_FORMAT_BLOB)
++        return blob_memory_types ? blob_memory_types : 0x3f8;
++    return 0x0f7;
++}
++
++uint32_t fake_host_last_memory_type(void) {
++    return memories[memory_count].type;
++}
++
+ VkResult VKAPI_CALL vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *alloc,
+                                      VkDeviceMemory *out) {
+     (void)d;
+@@ -489,10 +505,19 @@ VkResult VKAPI_CALL vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo *inf
+     chain(info->pNext);
+     if (memory_count + 1 >= MAX_MEMORY)
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+-    for (const VkBaseInStructure *s = info->pNext; failing_imports > 0 && s; s = s->pNext) {
+-        if (s->sType == VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID) {
++    for (const VkBaseInStructure *s = info->pNext; s; s = s->pNext) {
++        if (s->sType != VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID)
++            continue;
++        const AHardwareBuffer *b = ((const VkImportAndroidHardwareBufferInfoANDROID *)s)->buffer;
++        if (failing_imports > 0) {
+             failing_imports--;
+-            HOST("  refuses ahb#%d (forced)\n", ((const VkImportAndroidHardwareBufferInfoANDROID *)s)->buffer->id);
++            HOST("  refuses ahb#%d (forced)\n", b->id);
++            return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++        }
++        // VUID-VkMemoryAllocateInfo-memoryTypeIndex-02385
++        if (info->memoryTypeIndex >= 32 || !(ahb_memory_types(b) & (1u << info->memoryTypeIndex))) {
++            HOST("  refuses ahb#%d: type %u is not in its types 0x%x\n", b->id, info->memoryTypeIndex,
++                 ahb_memory_types(b));
+             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+         }
+     }
+@@ -594,8 +619,7 @@ static VkResult VKAPI_CALL GetAndroidHardwareBufferPropertiesANDROID(VkDevice d,
+     (void)d;
+     HOST("vkGetAndroidHardwareBufferPropertiesANDROID ahb#%d\n", b->id);
+     props->allocationSize = ahb_size(b);
+-    // BLOBs can be host-visible; images only device-local or visible+coherent.
+-    props->memoryTypeBits = b->desc.format == AHARDWAREBUFFER_FORMAT_BLOB ? 0x3f8 : 0x0f7;
++    props->memoryTypeBits = ahb_memory_types(b);
+     for (VkBaseOutStructure *s = props->pNext; s; s = s->pNext)
+         if (s->sType == VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID)
+             ((VkAndroidHardwareBufferFormatPropertiesANDROID *)s)->format = ahb_vk_format(b->desc.format);
+diff --git a/hosts/android/gpu/tests/decoder/fake_host.h b/hosts/android/gpu/tests/decoder/fake_host.h
+index 919e02e..d7cfcf5 100644
+--- a/hosts/android/gpu/tests/decoder/fake_host.h
++++ b/hosts/android/gpu/tests/decoder/fake_host.h
+@@ -9,6 +9,10 @@ int fake_host_live_ahbs(void);
+ // imports (vkAllocateMemory with VkImportAndroidHardwareBufferInfoANDROID).
+ void fake_host_fail_allocations(int count);
+ void fake_host_fail_imports(int count);
++// The memory types the host allows for BLOB AHBs (0: 0x3f8, types 3-9).
++void fake_host_blob_memory_types(uint32_t types);
++// The type of the host's last vkAllocateMemory.
++uint32_t fake_host_last_memory_type(void);
+ 
+ // The last vkCreateImage the host saw.
+ struct fake_host_image {
+diff --git a/hosts/android/gpu/tests/dmabuf_test.c b/hosts/android/gpu/tests/dmabuf_test.c
+index 0948850..abeb0af 100644
+--- a/hosts/android/gpu/tests/dmabuf_test.c
++++ b/hosts/android/gpu/tests/dmabuf_test.c
+@@ -636,6 +636,36 @@ static void test_allocations(void) {
+     CHECK(info.pNext == &dedicated && dedicated.pNext == &flags && !flags.pNext);
+ }
+ 
++static void test_import_memory_type(void) {
++    // Adreno 829's types 0-4 (from its vkjson): three device-local; then
++    // visible and cached, which the guest sees as device-local only (not
++    // coherent); then visible and coherent.
++    const VkMemoryPropertyFlags local = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
++    const VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
++    VkPhysicalDeviceMemoryProperties host = {.memoryTypeCount = 5};
++    host.memoryTypes[0].propertyFlags = local;
++    host.memoryTypes[1].propertyFlags = local;
++    host.memoryTypes[2].propertyFlags = local;
++    host.memoryTypes[3].propertyFlags = local | visible | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++    host.memoryTypes[4].propertyFlags = local | visible | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++    VkPhysicalDeviceMemoryProperties guest = host;
++    guest.memoryTypes[3].propertyFlags = local;
++    // The guest's type when the AHB allows it.
++    CHECK(appine_dmabuf_import_memory_type(0, 0x13, &guest, &host) == 0);
++    CHECK(appine_dmabuf_import_memory_type(4, 0x12, &guest, &host) == 4);
++    // An Adreno 829 BLOB AHB: types 0x12 for guest type 0.
++    CHECK(appine_dmabuf_import_memory_type(0, 0x12, &guest, &host) == 1);
++    CHECK(appine_dmabuf_import_memory_type(0, 0x06, &guest, &host) == 1);
++    CHECK(appine_dmabuf_import_memory_type(1, 0x05, &guest, &host) == 0);
++    // Other flags (type 4), other flags on the host only (type 3), another heap.
++    CHECK(appine_dmabuf_import_memory_type(0, 0x10, &guest, &host) == UINT32_MAX);
++    CHECK(appine_dmabuf_import_memory_type(0, 0x08, &guest, &host) == UINT32_MAX);
++    guest.memoryTypes[2].heapIndex = host.memoryTypes[2].heapIndex = 1;
++    CHECK(appine_dmabuf_import_memory_type(0, 0x04, &guest, &host) == UINT32_MAX);
++    CHECK(appine_dmabuf_import_memory_type(0, 0, &guest, &host) == UINT32_MAX);
++    CHECK(appine_dmabuf_import_memory_type(5, 0x1f, &guest, &host) == UINT32_MAX);
++}
++
+ int main(void) {
+     test_formats_and_usage();
+     test_extensions();
+@@ -646,6 +676,7 @@ int main(void) {
+     test_format_properties();
+     test_buffers();
+     test_requirements_and_layout();
++    test_import_memory_type();
+     test_allocations();
+     if (failures) {
+         fprintf(stderr, "dmabuf_test: %d of %d checks failed\n", failures, checks);
