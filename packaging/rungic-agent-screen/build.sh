@@ -7,6 +7,8 @@ W=$SRC/agent/workspace
 cmake -S "$W" -B "$W/build" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_CXX_FLAGS=-g1
 cmake --build "$W/build" -j"${JOBS:-4}"
 DESTDIR="$DESTDIR" cmake --install "$W/build"
+# Rungic Link's phone gateway (docs/123): kevinzhow/rungic-link's gateway/, pinned in packages/rungic-link.
+sh "$SRC/upstream/rungic-link/install.sh" "$DESTDIR" /usr
 cmake -S "$A" -B "$A/build" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_CXX_FLAGS=-g1
 cmake --build "$A/build" -j"${JOBS:-4}"
 DESTDIR="$DESTDIR" cmake --install "$A/build"

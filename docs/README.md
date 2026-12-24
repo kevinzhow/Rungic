@@ -252,7 +252,7 @@ Every feature, the experience it must give and the code, tests and documents beh
 | [119-app-removal-status.md](119-app-removal-status.md) | 卸载中断后 App 提示与独立标记读取，真机体验待验 |
 | [121-acceptance-checklist.md](121-acceptance-checklist.md) | 发版验收清单：重装后 Agent 在真机上按截图操作一遍十项，截图报告 |
 | [122-converge-and-migrations.md](122-converge-and-migrations.md) | 设计稿：Android 设置每次开机收敛，发版能送到；一次性迁移统一成账本（P1、P2） |
-| [123-rungic-link.md](123-rungic-link.md) | 设计：Rungic Link 电脑配对与连接协议 v1（局域网与 SwiftWire、数字比较配对、短信/电话/远程桌面接口）；手机网关第一片的实现、临时轮询与离线测试；第二片的 NSD 注册、pasta 端口转发与 rungic-link-mesh 组网入站（均未经实机验收） |
+| [123-rungic-link.md](123-rungic-link.md) | Rungic Link 已移到 [kevinzhow/rungic-link](https://github.com/kevinzhow/rungic-link)（协议 v1、手机网关、电脑端、推送中继）；本篇是 Rungic 这边：网关怎样装进系统、它用到的 Rungic 部件、SwiftWire 组网入站 rungic-link-mesh（未经实机验收） |
 | [124-android-screen.md](124-android-screen.md) | 设计：在电脑上看和操作手机的 Android（Rungic Link）：设备后端按次以 Shell 身份启动 scrcpy 服务端，H.264 经 Android 屏的 Host 送到电脑，授权、档位、组网转发与已知限制 |
 | [127-appine.md](127-appine.md) | 接入：在 Appine（AGPL，非 root 的 Linux 用户态应用）上跑 Plasma：固定上游与补丁队列（presentation-time、single-pixel-buffer、pointer constraints、录音、AF_UNIX SO_TIMESTAMP、Rungic 构建默认值），构建方法、Rungic 移动壳容器与 X70 实测，硬件渲染为什么还用不上 |
 | [128-appine-experimental-deployment.md](128-appine-experimental-deployment.md) | (实验性) Appine GPU 部署与运维指南：非 root Appine + Virtio-GPU Venus + 嵌套 KWin（3.5x 手机缩放与 watchdog）的适用边界、补丁队列（04–19）、APK 与 arm64 容器构建部署、验证排障与 X70 实测 |

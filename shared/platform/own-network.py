@@ -63,8 +63,8 @@ CLONE_NEWNET = 0x40000000
 # Rungic Link's gateway (docs/123 §3) listens in Linux on the port its desktop user (uid 1000, as in
 # system/rungic-plasma) set in ~/.config/rungic-link/config.json (`port`); pasta forwards that port
 # from the local network as well. Read at each start of pasta: its forwards are fixed while it runs.
-# The rule is the gateway's (agent/workspace/rungic_link/gateway.py config_port, which this package
-# cannot import; tools/tests/test_rungic_link.py checks the two agree), except that a missing,
+# The rule is the gateway's (kevinzhow/rungic-link gateway/rungic_link/gateway.py config_port, which
+# this package cannot import; that repository's gateway tests check the two agree), except that a missing,
 # unreadable or invalid setting is the default here rather than an error.
 LINK_PORT = 47390
 LINK_USER = 1000
