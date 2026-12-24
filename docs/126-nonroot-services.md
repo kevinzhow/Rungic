@@ -186,6 +186,10 @@ CallDaemon 不管背后是哪一个：
   `CallSlots` 把「来电、前台、后台」三格映射成 android.telecom.Call 的状态，接听、保持、恢复时 id 跟着通话走；号码来自
   通话状态广播（READ_CALL_LOG 时带号码）或这里拨出的号码。精确状态拿不到时退回粗状态（摘机即算通话中），status 里
   `callStates` 写 `coarse`。
+  监听器 ShellCalls 自己留着引用：电话服务的 binder 存根只弱引用它（AOSP `PhoneStateListener.IPhoneStateListenerStub`），
+  当场 new 了交给 `listen()` 的，GC 后就不再回调，登记却还在，一通电话也不列出。X70 2026-12-23 12:02Z 起正是这样（登记
+  还在，网关日志 12:53Z、12:59Z）；那次 GC 本身没看到。`tools/tests/test_android_listeners.py` 查 android/app/src 里没有
+  这样交出去的。
 - 接听、挂断：TelecomManager `acceptRingingCall`、`endCall`。它们只认「正在响的」和「前台的」，所以只有一通电话时才做
   （挂断），只有一通在响时才接；两通时回 `multiple-calls`。
 - 通话音频照旧（下行 `getCallDownlinkExtractionAudioRecord`，上行普通 AudioTrack 指定 TYPE_TELEPHONY 输出）。

@@ -17,6 +17,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
 
 /** InCallBridge's part of the call backend when it runs as Android shell (docs/126 §2.1), in its own
@@ -36,6 +37,11 @@ final class ShellCalls {
     private final TelephonyManager phone;
     private final CallSlots slots=new CallSlots();
     private final Handler main=new Handler(Looper.getMainLooper());
+    /** The listeners, held here: Telephony's binder stub keeps only a WeakReference to a
+     * PhoneStateListener (AOSP PhoneStateListener.IPhoneStateListenerStub), so one nobody holds is
+     * collected and its calls stop while it stays registered. X70 2026-12-23: listed at 10:45Z, then
+     * no call listed from 12:02Z on in the same process (the gateway's log, 12:53Z and 12:59Z). */
+    private final List<PhoneStateListener> listeners=new ArrayList<>();
     private volatile boolean precise;
     private String leaseId,leaseCall;
     private boolean beforeMute;
@@ -51,13 +57,15 @@ final class ShellCalls {
         this.telecom=telecom;this.audio=audio;
         phone=context.getSystemService(TelephonyManager.class);
         restoreLease(audio);
-        phone.listen(new PhoneStateListener(context.getMainExecutor()) {
+        PhoneStateListener coarse=new PhoneStateListener(context.getMainExecutor()) {
             @Override public void onCallStateChanged(int state,String number) {
                 slots.broadcast(state,number);
                 if(!precise)slots.update(-1,state==CallSlots.STATE_RINGING?CallSlots.INCOMING:CallSlots.IDLE,
                         state==CallSlots.STATE_OFFHOOK?CallSlots.ACTIVE:CallSlots.IDLE,CallSlots.IDLE);
             }
-        },PhoneStateListener.LISTEN_CALL_STATE);
+        };
+        listeners.add(coarse);
+        phone.listen(coarse,PhoneStateListener.LISTEN_CALL_STATE);
         precise=true;
         try {
             List<SubscriptionInfo> sims=context.getSystemService(SubscriptionManager.class).getActiveSubscriptionInfoList();
@@ -70,12 +78,14 @@ final class ShellCalls {
     }
 
     private void listen(Context context,TelephonyManager manager,int sim) {
-        manager.listen(new PhoneStateListener(context.getMainExecutor()) {
+        PhoneStateListener listener=new PhoneStateListener(context.getMainExecutor()) {
             // Overrides PhoneStateListener's system API, absent from android.jar: no @Override.
             public void onPreciseCallStateChanged(PreciseCallState state) {
                 slots.update(sim,state.getRingingCallState(),state.getForegroundCallState(),state.getBackgroundCallState());
             }
-        },LISTEN_PRECISE_CALL_STATE);
+        };
+        listeners.add(listener);                            // before listen(): a SecurityException leaves it unused
+        manager.listen(listener,LISTEN_PRECISE_CALL_STATE);
     }
 
     void dialed(String number) { slots.dialed(number); }
