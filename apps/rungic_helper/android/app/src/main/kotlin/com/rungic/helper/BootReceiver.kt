@@ -16,6 +16,14 @@ import android.util.Log
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        // 网关模式 (docs/129): the 网关连接 comes back when a gateway is registered, whatever the 授权方式.
+        if (GatewaySettings(context).configured) {
+            try {
+                GatewayService.start(context)
+            } catch (e: IllegalStateException) {
+                Log.w("RungicHelper", "gateway connection not allowed to start after boot", e)
+            }
+        }
         if (!HelperState.setUp(context)) return
         try {
             HelperService.start(context, HelperService.ACTION_RESTORE)

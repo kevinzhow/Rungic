@@ -16,6 +16,9 @@ class HelperModel extends ValueNotifier<HelperStatus?> {
   final DateTime Function() now;
   late final StreamSubscription<HelperStatus> _sub;
 
+  /// The pairing confirm page is open (it follows a newer request itself: no second one).
+  bool confirmOpen = false;
+
   @override
   void dispose() {
     _sub.cancel();

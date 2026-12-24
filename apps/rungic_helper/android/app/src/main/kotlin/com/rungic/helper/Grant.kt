@@ -76,6 +76,16 @@ object GrantRules {
     fun validHostName(name: String?): Boolean = name != null && HOST_NAME.matches(name)
 
     private val HOST_NAME = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+    /**
+     * gateway_id (Kevin 2026-12-23, D): the gateway's cable follower finds this phone among its host's
+     * adb devices by this id, the helper's gateway identity's (SHA-256 of its certificate's DER, what
+     * 登记 left in the gateway's phone.json). Only while a gateway is registered; null: an empty Bundle.
+     */
+    fun gatewayId(registered: Boolean, identityId: String?): String? =
+        identityId?.takeIf { registered && GATEWAY_ID.matches(it) }
+
+    private val GATEWAY_ID = Regex("[0-9a-f]{64}")
 }
 
 /** The helper's 授权方式 settings and what wired hosts told it, in the helper's own preferences. */

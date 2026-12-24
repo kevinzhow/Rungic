@@ -102,7 +102,9 @@ void main() {
       expect(find.textContaining('不想让 host-a 再启动它们'), findsOneWidget);
       expect(find.text('读短信'), findsNothing);
       expect(find.text('接听和管理通话'), findsNothing);
-      expect(find.textContaining('配对连接'), findsNothing);
+      // 网关模式 (design §2.2): the 网关 and 配对连接 groups sit above 授权方式, the gateway not filled in.
+      expect(find.text('配对连接：经网关连这台手机的设备'), findsOneWidget);
+      expect(find.text('没填 · 电脑和手机上的 Rungic Link 都经网关连这台手机'), findsOneWidget);
     });
 
     testWidgets('37g wired silent: the host stopped answering over the cable', (tester) async {
@@ -343,7 +345,7 @@ void main() {
       expect(RungicTheme.of(context).dark, isTrue);
     });
 
-    testWidgets('terms: no 调试连接, no bare 连接, the paired name without a space', (tester) async {
+    testWidgets('terms: no 调试连接, no bare 连接 (网关连接, 配对连接 are terms), the paired name without a space', (tester) async {
       final seen = <String>[];
       for (final s in [firstRun, notPaired, wiredRunning, unplugged, wirelessRunning, neither, stoppedByUser, failed]) {
         final native = FakeNative(s);
@@ -352,9 +354,10 @@ void main() {
         seen.addAll(shownTexts(tester));
       }
       expect(seen.where((t) => t.contains('调试连接')), isEmpty);
-      expect(seen.where((t) => t.contains('连接')), isEmpty);
+      final bare = seen.map((t) => t.replaceAll('网关连接', '').replaceAll('配对连接', ''));
+      expect(bare.where((t) => t.contains('连接')), isEmpty);
       expect(seen.where((t) => t.contains('「Rungic 助手」')), isEmpty);
-      expect(seen.where((t) => t.contains('Link')), isEmpty);
+      expect(seen.where((t) => t.replaceAll('Rungic Link', '').contains('Link')), isEmpty);
     });
   });
 }
