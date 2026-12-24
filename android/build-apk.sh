@@ -63,7 +63,8 @@ rm -rf "$task_build/gen"; mkdir -p "$task_build/gen"
 "$task_bt/aapt2" link -o "$task_build/resources.apk" -I "$task_jar" --manifest AndroidManifest.xml -A "$task_build/assets" -0 tflite \
     --java "$task_build/gen" "$task_build/resources.zip"
 mapfile -t task_sources < <(find src "$task_build/gen" -name '*.java')
-javac -encoding UTF-8 -source 8 -target 8 -classpath "$task_jar" -d "$task_build/classes" "${task_sources[@]}"
+# stubs: declarations of system APIs the SDK's android.jar leaves out, for javac only (-implicit:none).
+javac -encoding UTF-8 -source 8 -target 8 -classpath "$task_jar" -sourcepath stubs -implicit:none -d "$task_build/classes" "${task_sources[@]}"
 mapfile -t task_classes < <(find "$task_build/classes" -name '*.class')
 rm -f "$task_build/dex"/classes*.dex
 "$task_bt/d8" --lib "$task_jar" --min-api 30 --output "$task_build/dex" "${task_classes[@]}"

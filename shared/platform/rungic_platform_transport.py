@@ -7,8 +7,9 @@ selects that backend; RUNGIC_PLATFORM_SOCKET remains an explicit legacy/test ove
 import json
 import os
 import socket
-import struct
 import time
+
+import rungic_services
 
 UI_DEFAULT = '/mnt/android-wayland/platform.sock'
 DEVICE_DEFAULT = '\0com.rungic.device.v1'
@@ -39,14 +40,19 @@ def endpoint(data, ui_socket=None):
 
 
 def _connect(path, payload, timeout):
-    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    if path == DEVICE_DEFAULT:
+        # The device backend: root's abstract socket (root 授权) or 127.0.0.1 after the token's
+        # handshake (有线/无线授权); rungic_services, docs/126 §3.
+        conn = rungic_services.connect(path[1:], timeout, uid=0, refused='Unexpected device backend identity')
+    else:
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            conn.settimeout(timeout)
+            conn.connect(path)
+        except BaseException:
+            conn.close()
+            raise
     try:
-        conn.settimeout(timeout)
-        conn.connect(path)
-        if path == DEVICE_DEFAULT:
-            _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if uid != 0:
-                raise PermissionError('Unexpected device backend identity')
         conn.sendall(payload)
     except BaseException:
         conn.close()

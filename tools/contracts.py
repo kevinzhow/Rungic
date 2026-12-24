@@ -481,6 +481,7 @@ def main(argv):
     if argv[2] == '-':                     # the script on stdin, as `python3 -`
         exec(compile(sys.stdin.read(), '<stdin>', 'exec'), {'__name__': '__main__'})
     else:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(argv[2])))   # as `python3 script` puts it
         runpy.run_path(argv[2], run_name='__main__')
     return 0
 

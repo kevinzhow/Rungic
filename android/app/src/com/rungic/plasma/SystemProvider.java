@@ -8,22 +8,26 @@ import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.IBinder;
 
-/** One of Android's own content providers (the SMS provider, the contacts provider) for the device
- * backend. app_process has no AMS application record: acquire only that provider via the
- * framework's external-provider API, with a bounded token lifetime. No Binder transaction numbers.
- * The one write is AndroidSmsBridge's read flag. */
-final class SystemProvider implements AutoCloseable {
+/** A content provider for an app_process: Android's own (the SMS provider, the contacts provider) for
+ * the device backend, Rungic 助手's for the launcher's token (docs/126 §10). app_process has no AMS
+ * application record: acquire only that provider via the framework's external-provider API, with a
+ * bounded token lifetime (as root, and as Android shell without root:
+ * ACCESS_CONTENT_PROVIDERS_EXTERNALLY, docs/126). No Binder transaction numbers. The writes are
+ * AndroidSmsBridge's read flag and the launcher's call. */
+public final class SystemProvider implements AutoCloseable {
     private final ContentResolver resolver;
     private final String authority;
     private ContentProviderClient client;
     private Object manager;
     private IBinder token;
-    SystemProvider(Context context,String authority) throws Exception {
+    public SystemProvider(Context context,String authority) throws Exception {
         resolver=context.getContentResolver();
         this.authority=authority;
-        if(android.os.Process.myUid()!=0)return;
+        int uid=android.os.Process.myUid();
+        if(uid!=0 && uid!=com.rungic.services.ServiceMode.SHELL_UID)return;     // the app: its own resolver
         manager=Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
         token=new Binder();
         try {
@@ -41,6 +45,10 @@ final class SystemProvider implements AutoCloseable {
     }
     int update(Uri uri,ContentValues values,String selection,String[] args) throws Exception {
         return client==null?resolver.update(uri,values,selection,args):client.update(uri,values,selection,args);
+    }
+    /** The provider's call(); the authority named, as the provider checks it. */
+    public Bundle call(String method,String arg,Bundle extras) throws Exception {
+        return client==null?resolver.call(authority,method,arg,extras):client.call(authority,method,arg,extras);
     }
     @Override public void close() throws Exception {
         try {if(client!=null) {client.close();client=null;}}

@@ -23,11 +23,14 @@ Rungic Link（电脑和手机配对后，在电脑上看和发短信、接打电
 | 部件 | 本仓库 | 装在 |
 | --- | --- | --- |
 | 平台桥的传输 `rungic_platform_transport` | `shared/platform/` | rungic-plasma-bridges，Python 的 dist-packages |
+| 不 root 的手机上的本机服务的客户端 `rungic_services`（[126](126-nonroot-services.md)） | `shared/platform/` | rungic-plasma-bridges，Python 的 dist-packages |
 | 短信、电话、设备状态、NSD、文件：AndroidSmsBridge、CallDaemon、InCallBridge、AndroidNsdBridge、DeviceDaemon、SharedFiles | `android/` | Rungic APK |
 | 通话音频 `cellular_audio` | `agent/assistant/` | `/usr/lib/rungic-voice-agent` |
 | 远程桌面 `rungic-remote` | `agent/workspace/rungic-remote` | `/usr/bin` |
 | Android 屏的 Host `rungic-android-host`（[124](124-android-screen.md)） | `agent/workspace/rungic-android-host` | `/usr/libexec`，用户单元 |
 | 局域网的端口转发（pasta，[116](116-own-network.md)） | `shared/platform/own-network.py` | `/usr/libexec/rungic-own-network` |
+
+反过来，Agent 应用的“连接电脑”页（`agent/assistant/app/qml/LinkPairPage.qml`、`LinkComputerPage.qml`、`link.js`，语音服务里的 Link* 方法，测试 `tools/tests/test_link_pair_page.py`）用装好的网关的 `rungic_link/pairing_page.py`（`/usr/lib/rungic-link`）。
 
 网关端口的规则只有一份，是网关的 `config_port`（1024–65535，没写时 47390）。`rungic-own-network` 的 `link_port`
 守同一规则，只是读不了或不合规时用 47390；rungic-link 的网关测试在 `RUNGIC_SRC` 下核对两边一致。

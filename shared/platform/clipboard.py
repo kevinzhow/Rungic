@@ -2,16 +2,17 @@
 """Synchronize plain text through wl-clipboard and the private Android host API.
 No clipboard history or content logs. Android access is independent of APK windows.
 """
-import json, os, signal, socket, struct, subprocess, sys, threading
+import json, os, signal, subprocess, sys, threading
+import rungic_services
 
 LIMIT=262144
 SOCKET='\0com.rungic.clipboard.v1'
 
 def request(value):
-    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as c:
-        c.settimeout(35 if value.get("op")=="watch" else 4);c.connect(SOCKET)
-        _, uid, _ = struct.unpack("3i", c.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
-        if uid!=2000:raise PermissionError("Unexpected clipboard backend")
+    # Android's clipboard backend: as Shell on its abstract socket (root 授权), or on 127.0.0.1 after the
+    # token's handshake (有线/无线授权); rungic_services, docs/126 §3.
+    with rungic_services.connect(SOCKET[1:],35 if value.get("op")=="watch" else 4,uid=2000,
+                                 refused="Unexpected clipboard backend") as c:
         c.sendall(json.dumps(value,ensure_ascii=False).encode()+b'\n')
         with c.makefile('rb') as f: raw=f.readline(524289)
         if len(raw)>524288:raise ValueError('Response too large')

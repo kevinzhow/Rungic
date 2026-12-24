@@ -3,8 +3,6 @@ package com.rungic.plasma;
 
 import android.app.KeyguardManager;
 import android.content.Context;
-import android.net.LocalServerSocket;
-import android.net.LocalSocket;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
@@ -12,15 +10,23 @@ import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import com.rungic.services.Endpoint;
+import com.rungic.services.ServiceMode;
 import org.json.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 
 /** Android hardware backend, supervised by the root controller, not an application component.
- * The desktop APK is only a compatibility client. No UI objects or automatic SMS replay. */
+ * The desktop APK is only a compatibility client. No UI objects or automatic SMS replay.
+ * Without root it runs as Android shell (docs/126): the same requests, but none for the Linux
+ * desktop and its container (ROOT_ONLY), and `status` (DeviceStatus) for want of the platform bridge. */
 public final class DeviceDaemon {
-    static final String SOCKET="com.rungic.device.v1";
+    public static final String SOCKET="com.rungic.device.v1";
+    /** The Linux desktop's: there is none without root. */
+    static final java.util.Set<String> ROOT_ONLY=new java.util.HashSet<>(java.util.Arrays.asList(
+            "desktop-boost","desktop-show","container-memory"));
+    private final ServiceMode mode;
     private final int appUid;
     private final Context context;
     private final AndroidNetworkBridge network;
@@ -34,7 +40,8 @@ public final class DeviceDaemon {
         return new ThreadPoolExecutor(0,size,30,TimeUnit.SECONDS,new SynchronousQueue<Runnable>(),
                 new ThreadPoolExecutor.AbortPolicy());
     }
-    private DeviceDaemon(Context context,int appUid,String apkPath) {
+    private DeviceDaemon(Context context,ServiceMode mode,int appUid,String apkPath) {
+        this.mode=mode;
         this.appUid=appUid;
         this.context=context;
         network=new AndroidNetworkBridge(context,apkPath);
@@ -45,6 +52,10 @@ public final class DeviceDaemon {
     }
     private JSONObject handle(JSONObject request) throws Exception {
         String op=request.optString("op");
+        if(mode==ServiceMode.SHELL) {
+            if(ROOT_ONLY.contains(op))throw new IllegalStateException("Needs root: "+op);
+            if(op.equals("status"))return DeviceStatus.put(context,new JSONObject());   // the platform bridge's
+        }
         switch(op) {
             case "network-get": return network.snapshot();
             case "wifi": return network.wifi(request);
@@ -69,7 +80,7 @@ public final class DeviceDaemon {
             case "device-status":
                 return new JSONObject().put("protocol",1).put("uid",android.os.Process.myUid())
                         .put("pid",android.os.Process.myPid()).put("epoch",HostEvents.EPOCH)
-                        .put("independent",true);
+                        .put("independent",true).putOpt("mode",mode.reported());
             case "watch":
                 JSONArray topics=request.getJSONArray("topics");
                 if(topics.length()<1 || topics.length()>4)throw new IllegalArgumentException("Invalid device topics");
@@ -124,11 +135,12 @@ public final class DeviceDaemon {
             Thread.sleep(100);
             locked=keyguard.isKeyguardLocked();
         }
-        if(code==KeyEvent.KEYCODE_ENTER && !locked)
+        if(code==KeyEvent.KEYCODE_ENTER && !locked && mode==ServiceMode.ROOT)
             network.rootShell("/system/bin/am start -n com.rungic.plasma/.MainActivity -f 0x10020000",10000);
         return new JSONObject().put("locked",locked);
     }
-    /** InputManagerGlobal (Android 14+) or InputManager: injectInputEvent is hidden; uid 0 may inject. */
+    /** InputManagerGlobal (Android 14+) or InputManager: injectInputEvent is hidden; root and shell
+     * (INJECT_EVENTS) may inject. */
     private static void inject(KeyEvent event) throws Exception {
         Object manager;
         try {
@@ -140,11 +152,11 @@ public final class DeviceDaemon {
         java.lang.reflect.Method method=manager.getClass().getMethod("injectInputEvent",InputEvent.class,int.class);
         if(!(Boolean)method.invoke(manager,event,2))throw new IllegalStateException("Key not injected"); // WAIT_FOR_FINISH
     }
-    private void write(LocalSocket socket,JSONObject reply) throws IOException {
+    private void write(Endpoint.Client socket,JSONObject reply) throws IOException {
         socket.getOutputStream().write((reply.toString()+"\n").getBytes(StandardCharsets.UTF_8));
     }
-    private void answer(LocalSocket socket,JSONObject request) {
-        try(LocalSocket client=socket) {
+    private void answer(Endpoint.Client socket,JSONObject request) {
+        try(Endpoint.Client client=socket) {
             String op=request.optString("op");
             if(op.equals("files-read") || op.equals("files-write")) {
                 try {
@@ -160,11 +172,9 @@ public final class DeviceDaemon {
             write(client,result);
         } catch(Exception ignored) {} // Never log message text, Wi-Fi credentials or provider contents.
     }
-    private void accept(LocalSocket socket) {
+    private void accept(Endpoint.Client socket) {
         boolean handed=false;
         try {
-            int uid=socket.getPeerCredentials().getUid();
-            if(uid!=0 && uid!=1000 && uid!=appUid)return;
             socket.setSoTimeout(3000);
             ByteArrayOutputStream data=new ByteArrayOutputStream();int b;
             while((b=socket.getInputStream().read())!=-1 && b!='\n') {
@@ -180,18 +190,20 @@ public final class DeviceDaemon {
     }
     public static void main(String[] args) {
         try {
-            if(android.os.Process.myUid()!=0 || args.length!=2)throw new IllegalArgumentException();
+            ServiceMode mode=ServiceMode.of(android.os.Process.myUid(),Endpoint.loopback());
+            if(args.length!=2)throw new IllegalArgumentException();
             int appUid=Integer.parseInt(args[0]);
-            if(appUid<10000)throw new IllegalArgumentException();
+            if(mode==ServiceMode.ROOT && appUid<10000)throw new IllegalArgumentException();
             Looper.prepareMainLooper();
             // app_process does not run the telephony/Bluetooth Zygote initializers.
             initialize("android.telephony.TelephonyFrameworkInitializer","android.os.TelephonyServiceManager",
                     "getTelephonyServiceManager","setTelephonyServiceManager");
             initialize("android.bluetooth.BluetoothFrameworkInitializer","android.os.BluetoothServiceManager",
                     "getBluetoothServiceManager","setBluetoothServiceManager");
-            Context context=DeviceContext.create();
-            DeviceDaemon daemon=new DeviceDaemon(context,appUid,args[1]);
-            LocalServerSocket server=new LocalServerSocket(SOCKET);
+            Context context=mode==ServiceMode.ROOT?DeviceContext.create():DeviceContext.shell();
+            DeviceDaemon daemon=new DeviceDaemon(context,mode,appUid,args[1]);
+            Endpoint server=Endpoint.listen(SOCKET,appUid);
+            Endpoint.forward(AndroidScreen.SOCKET);   // the screen server's viewers (docs/126 §3)
             // Publish ownership only after binding; a second instance cannot replace a live PID.
             try(FileWriter pid=new FileWriter("pid")) { pid.write(Integer.toString(android.os.Process.myPid())); }
             daemon.network.start();
@@ -207,7 +219,10 @@ public final class DeviceDaemon {
             },"device-socket").start();
             Looper.loop();
         } catch(Throwable e) {
-            System.err.println("device backend unavailable: "+e.getClass().getSimpleName());System.exit(1);
+            // Without root also a framework refusal's message (which permission, which package), no request data.
+            Throwable cause=e instanceof java.lang.reflect.InvocationTargetException?e.getCause():e;
+            System.err.println("device backend unavailable: "+(Endpoint.loopback()
+                    ?cause.getClass().getSimpleName()+": "+cause.getMessage():e.getClass().getSimpleName()));System.exit(1);
         }
     }
     private static void initialize(String initializer,String manager,String getter,String setter) throws Exception {

@@ -6,7 +6,7 @@
   "paths": [
     "agent/assistant"
   ],
-  "depends": "rungic-design (>= 0.393), rungic-suggestions (>= 0.473), rungic-codex, rungic-cua, rungic-plasma-bridges, python3, python3-gi, python3-pil, ffmpeg, python3-websocket, python3-pypinyin, python3-opencc, pulseaudio-utils, libkf6config-bin, gstreamer1.0-plugins-bad, gstreamer1.0-pulseaudio",
+  "depends": "rungic-design (>= 0.393), rungic-suggestions (>= 0.473), rungic-codex, rungic-cua, rungic-plasma-bridges (>= 0.966), python3, python3-gi, python3-pil, ffmpeg, python3-websocket, python3-pypinyin, python3-opencc, pulseaudio-utils, libkf6config-bin, gstreamer1.0-plugins-bad, gstreamer1.0-pulseaudio",
   "build_depends": [
     "cmake",
     "qt6-base-dev",
