@@ -1,11 +1,11 @@
 {
-  "comment": "Appine (Linux user space as one Android app: user-space kernel, Wayland compositor, ALSA/AAudio, Venus) at master b364ef16, the base for running the Plasma desktop without root (docs/127). The upstream CI run 51096180809 built this commit.",
+  "comment": "Appine (Linux user space as one Android app: user-space kernel, Wayland compositor, ALSA/AAudio, Venus) at master db6f52ca, the base for running the Plasma desktop without root (docs/127). It contains our former patches 01-03 and 08 (upstream PRs #27, #28, #29, #31). The upstream CI run 51337720316 (Android) built this commit.",
   "kind": "git",
   "source": "appine",
-  "version": "1.4.0+git20261222.b364ef16",
+  "version": "1.4.0+git20261223.db6f52ca",
   "git": "https://github.com/mthli/appine",
-  "commit": "b364ef1633c794ec5a17fae16c8a2376aa99e9c7",
-  "tree": "6c469f14e895508debaa124d262d7f0358f8fa04",
+  "commit": "db6f52ca66587287f5b4a8ee47b512ed0a372f97",
+  "tree": "45888318fbef7d6184423be5ea8032411ef925fa",
   "upstream": "https://github.com/mthli/appine",
   "licenses": "AGPL-3.0-or-later; LICENSE",
   "files": {}

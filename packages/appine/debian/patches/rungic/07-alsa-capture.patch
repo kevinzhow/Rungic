@@ -52,7 +52,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  core/kernel/src/vfs/dev.rs                 |   3 +
  docs/audio.md                              |  91 +++-
  hosts/android/src/audio.rs                 | 174 +++++++-
- 20 files changed, 1723 insertions(+), 228 deletions(-)
+ 20 files changed, 1722 insertions(+), 229 deletions(-)
 
 diff --git a/.agents/maps/android/build.md b/.agents/maps/android/build.md
 index d0a6e9e..241ca3c 100644
@@ -77,14 +77,14 @@ index d0a6e9e..241ca3c 100644
  
  ## Dependencies (inbound / outbound)
 diff --git a/.agents/maps/android/native.md b/.agents/maps/android/native.md
-index 45f2277..2fed6e3 100644
+index 232a434..d2a1783 100644
 --- a/.agents/maps/android/native.md
 +++ b/.agents/maps/android/native.md
-@@ -4,10 +4,12 @@
- > See `.agents/decisions/android/native.md` for the paired decision history, including pre-split decisions for `android/build` and `android/tests`.
+@@ -5,11 +5,11 @@
  >
  > Verified: 2026-12-16 (full mapping, 15 claims independently verified; 3 confirmed bugs, 3 hardware/device residuals)
-+>
+ >
+-> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: `display.rs` answers `wp_presentation_feedback` through `set_presenting` and `frame_presented`)
 +> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: AAudio input streams for guest capture (`VOICE_RECOGNITION`) and the `RECORD_AUDIO` check behind `AudioBackend::capture_access`)
  
  ## Responsibilities
@@ -94,7 +94,7 @@ index 45f2277..2fed6e3 100644
  
  ## Key types
  
-@@ -15,7 +17,7 @@ Runtime JNI, app startup, Venus GPU bridge, in-process AAudio playback, lazy EGL
+@@ -17,7 +17,7 @@ Runtime JNI, app startup, Venus GPU bridge, in-process AAudio playback, lazy EGL
  - `CANCEL_FLAGS` (`Mutex<BTreeMap<jlong, Arc<AtomicBool>>>`) — backup cancel handles (`NEXT_CANCEL_FLAG` starts at 1; handle 0 is uncancellable, missing nonzero is canceled).
  - `STORE_SESSIONS` / `StoreSessionGuard` — thread-local `RefCell<BTreeMap<jlong, ActiveStoreSession>>` scoping synchronous `withStore` callbacks against re-entrancy (`in_use`) and cross-thread/closed use (`EBADF`).
  - `AndroidRenderer` / `Channel` / `ProbeRoute` / `AndroidContext` / `AndroidMapping` / `CpuExports` (`gpu.rs`) — Venus IPC channel (`GpuConnection`), forward/reverse `GpuRoute` probe result, refcounted Vulkan/AHB/SHM `Backing`, and reverse allocation queue.
@@ -103,21 +103,21 @@ index 45f2277..2fed6e3 100644
  - `AndroidDisplay` / `DisplayShared` / `AndroidDisplaySink` / `GlRenderer` / `SurfaceTex` / `PresentedScene` (`display.rs`) — `DisplayBackend` wrapping `Arc<appine_wayland::Compositor>` with a lazy `"appine-gles"` EGL 1.4 / GLES 3.0 render thread.
  - `Native.{DisplayWindow, DisplayListener, BackupProgress, PortMapping, PollBatch}` — Kotlin JNI data/callback types preserved in `proguard-rules.pro`.
  
-@@ -102,9 +104,11 @@ Browse opens a fresh `Store` per call (live kernels commit on open and suspend d
+@@ -104,9 +104,11 @@ Browse opens a fresh `Store` per call (live kernels commit on open and suspend d
  - `mapper.c` verifies `F_SEAL_SHRINK | F_SEAL_GROW` for `SHM` and passes gralloc handles over an auxiliary Unix stream socket with a 2 s `SO_RCVTIMEO` (`appine_gpu_map`); `android-blob.patch` exports page-rounded AHB blobs (`<= UINT32_MAX - page_size`); `android_blob.c` performs single-layer height-1 AHB checks; `gpu.rs` verifies a 4096-aligned `backing.base` and `size <= backing.size`. Reverse clears host-visible/coherent/cached flags on all types and assigns the CPU type's bits to the GPU import index.
  - `"venus-retire"` polls fence pipe writers indefinitely (`EINTR` retried), sending `GPU_RELEASE` under context lock on mapping drop. Context drop shuts command IPC immediately and queues `Deferred::Disconnect`; `venus-teardown.patch` finalizes `ring_monitor` before ring teardown and preserves `dev->object_mutex`.
  
 -### In-process AAudio playback (`audio.rs`)
 +### In-process AAudio playback and capture (`audio.rs`)
-+
-+`open_playback` and `open_capture` share `open_stream`, which lazily spawns `"audio-reconnect"` and eagerly opens `NativeStream` (`SHARED`, `USAGE_MEDIA`, `CONTENT_TYPE_MUSIC`, float preferred with `i16` fallback, adaptive `NONE`/`LOW_LATENCY`); `start()` opens only if `slot.native` is `None`. RT `data_callback` estimates delay and renders from `SharedRing` lock-free; `error_callback` / `AAUDIO_ERROR_DISCONNECTED` retry 5 times (`20..200 ms`, `Condvar`-interruptible) before marking `DISCONNECTED`. `shutdown` joins `"audio-reconnect"` and stops/closes all weak-upgraded streams before freeing `CallbackCtx`.
  
 -`open_playback` lazily spawns `"audio-reconnect"` and eagerly opens `NativeStream` (`SHARED`, `USAGE_MEDIA`, `CONTENT_TYPE_MUSIC`, float preferred with `i16` fallback, adaptive `NONE`/`LOW_LATENCY`); `start()` opens only if `slot.native` is `None`. RT `data_callback` estimates delay and renders from `SharedRing` lock-free; `error_callback` / `AAUDIO_ERROR_DISCONNECTED` retry 5 times (`20..200 ms`, `Condvar`-interruptible) before marking `DISCONNECTED`. `shutdown` joins `"audio-reconnect"` and stops/closes all weak-upgraded streams before freeing `CallbackCtx`.
++`open_playback` and `open_capture` share `open_stream`, which lazily spawns `"audio-reconnect"` and eagerly opens `NativeStream` (`SHARED`, `USAGE_MEDIA`, `CONTENT_TYPE_MUSIC`, float preferred with `i16` fallback, adaptive `NONE`/`LOW_LATENCY`); `start()` opens only if `slot.native` is `None`. RT `data_callback` estimates delay and renders from `SharedRing` lock-free; `error_callback` / `AAUDIO_ERROR_DISCONNECTED` retry 5 times (`20..200 ms`, `Condvar`-interruptible) before marking `DISCONNECTED`. `shutdown` joins `"audio-reconnect"` and stops/closes all weak-upgraded streams before freeing `CallbackCtx`.
++
 +Capture streams use `AAUDIO_DIRECTION_INPUT` with `AAUDIO_INPUT_PRESET_VOICE_RECOGNITION` (no usage/content type); `data_callback` hands each input burst to `SharedRing::capture_f32` / `capture_i16` with `getFramesWritten - getFramesRead` as the host delay, and reconnect restarts a capture stream only when it was `RUNNING`. `capture_access` (called by the kernel before a capture slot is taken) returns `ENODEV` after `shutdown` and `EACCES` when `APermissionManager_checkPermission` (resolved with `dlopen("libandroid.so")` + `dlsym`, API 31+) reports `RECORD_AUDIO` denied, logging once; when the check is unavailable (API 30) the open proceeds and AAudio's own check fails `NativeStream::open` (`ENODEV`).
  
  ### Lazy EGL/GLES 3.0 Wayland display (`display.rs`)
  
-@@ -141,10 +145,11 @@ Validates `http://` or `https://` URL `<= 8192` B (excluding `<= 0x20` and `0x7f
+@@ -144,10 +146,11 @@ Validates `http://` or `https://` URL `<= 8192` B (excluding `<= 0x20` and `0x7f
  
  ## Open questions
  
@@ -875,7 +875,7 @@ index 6bd1e61..ca97470 100644
          ino: Ino,
          file: Rc<crate::syscall::AlsaPcmFile>,
 diff --git a/core/kernel/src/pseudo.rs b/core/kernel/src/pseudo.rs
-index 8f105ba..c593398 100644
+index 3f14f0e..a75a92c 100644
 --- a/core/kernel/src/pseudo.rs
 +++ b/core/kernel/src/pseudo.rs
 @@ -319,6 +319,10 @@ const SYS_AUDIO: &[&[u8]] = &[
