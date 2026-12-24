@@ -4,20 +4,34 @@
 
 ## 1. 上游与补丁队列
 
-`packages/appine/recipe.json` 固定 master `b364ef16`（tree `6c469f14`）。上游 CI run 51096180809 正是用这个提交构建的调试包：产物 sha256:39dfdac8…，APK sha256 fe570eb6…。补丁放在 `debian/patches/rungic/`，用 `tools/pq.py prepare/export appine` 维护（[71](71-upstream-patch-queue.md)）：
+`packages/appine/recipe.json` 固定 master `db6f52ca`（tree `45888318`，版本 `1.4.0+git20261223.db6f52ca`；2026-12-24 之前是 `b364ef16`）。上游 CI run 51337720316（Android 工作流，推送 master）正是用这个提交构建的调试包：产物 sha256:14d089b9…，APK sha256 5bc76e98…。补丁放在 `debian/patches/rungic/`，用 `tools/pq.py prepare/export appine` 维护（[71](71-upstream-patch-queue.md)）。series 的顺序是 09–13、04–07：先打上游 PR #33，再打我们自己的，与 X70 上的构建相同（§6）。
 
 | 补丁 | 内容 | 状态 |
 |---|---|---|
-| 01-wp-presentation | wp_presentation v2。合成进 VSync 帧、`eglSwapBuffers` 之后发 `presented`（宿主 CLOCK_MONOTONIC）；内容被新提交顶掉、Surface 不在或界面不可见时发 `discarded` | Pending（可以送上游） |
-| 02-wp-single-pixel-buffer | wp_single_pixel_buffer_manager_v1：1×1 纯色缓冲，按 viewport 缩放画成色块 | Pending |
-| 03-pointer-constraints | zwp_pointer_constraints_v1（锁定/限制及其生命周期）与 zwp_relative_pointer_manager_v1 | Pending |
+| 09-venus-dmabuf-emulation | #33 的 0f0350bc：Venus 解码器在有 AHB、没有 dma-buf 的宿主（如 Adreno）上用 AHB 模拟 `VK_EXT_external_memory_dma_buf`、`VK_KHR_external_memory_fd` 和 `VK_EXT_image_drm_format_modifier`（只给 LINEAR）。开关是安卓属性 `debug.appine.venus.dmabuf`，默认关 | Submitted（#33，未合入） |
+| 10-guest-dmabuf-prime | #33 的 39f787b3：渲染节点的 PRIME、可共享的 blob、客体 dma-buf 文件和 sync file；安卓 worker 按客体给的标志建 blob，并能导入另一个上下文的 dma-buf（`GPU_IMPORT`）。同一个开关 | Submitted（#33，未合入） |
+| 11-linux-dmabuf-egl-import | #33 的 5b972b54：合成器的 zwp_linux_dmabuf_v1 v4（global 16）；安卓显示把客体 dma-buf 背后的 AHB 导入成 EGLImage，每个新帧在 GPU 上拷进图层纹理，不经 CPU。同一个开关；另一个属性 `debug.appine.display.stats` 打开帧路径计数 | Submitted（#33，未合入） |
+| 12-dmabuf-export-failure | #33 的 4c005961：导出的分配配不上 AHB 时，经它的 blob 把错误交给客体，不再在 vkFreeMemory 时结束整个 Venus 上下文；失败时记一行日志，写明失败的步骤 | Submitted（#33，未合入） |
+| 13-dmabuf-ahb-memory-type | #33 的 cabd324b：AHB 不接受客体选的内存类型时（X70 的 BLOB AHB 只允许类型 1 和 4），改用堆和属性都相同的类型导入 | Submitted（#33，未合入） |
 | 04-gui-default-on | 图形显示默认打开 | Rungic 构建专用 |
 | 05-desktop-display-defaults | 用户没设置时：缩放 1.0、直接触控、沉浸式全屏 | Rungic 构建专用 |
 | 06-build-identity | 包名后缀 `.rungic`，名称 "Appine (Rungic)"。我们的调试签名与上游 CI 不同，必须能并装 | Rungic 构建专用 |
-| 07-alsa-capture | 录音：ALSA 采集设备 `pcmC0D0c`（16 个子流，READI/read/mmap，Linux 的开始、溢出、暂停、排空规则），安卓端每个子流开一个 AAudio 输入流（VOICE_RECOGNITION）。清单声明 RECORD_AUDIO，但应用不弹授权框：没授权时打开设备返回 EACCES，在系统设置里给麦克风权限（或 `pm grant`）后下一次打开即生效。后台录音没做 | Pending（可以送上游） |
-| 08-unix-so-timestamp | AF_UNIX 数据报和 seqpacket 套接字支持 `SO_TIMESTAMP`/`SO_TIMESTAMPNS`（旧、新两种取值）：发送时打时间戳，接收时作为第一条控制消息交出，标志位的读写与 Linux 相同。journald 因此能启动（§5） | Pending（可以送上游） |
+| 07-alsa-capture | 录音：ALSA 采集设备 `pcmC0D0c`（16 个子流，READI/read/mmap，Linux 的开始、溢出、暂停、排空规则），安卓端每个子流开一个 AAudio 输入流（VOICE_RECOGNITION）。清单声明 RECORD_AUDIO，但应用不弹授权框：没授权时打开设备返回 EACCES，在系统设置里给麦克风权限（或 `pm grant`）后下一次打开即生效。后台录音没做 | Pending；上游 PR #30 未合入 |
 
-为什么要补 01–03：KWin 6.6.6 的嵌套 Wayland 后端发现宿主缺 wp_single_pixel_buffer_manager_v1、zwp_pointer_constraints_v1 或 wp_presentation 中的任何一个，就拒绝启动（KWin `src/backends/wayland/wayland_display.cpp:252-271`）。我们的 `--android-host` 后端也先调用同一个检查（`packages/kwin/debian/patches/rungic/android-backend.patch:406-410`）。上游 master 只广播 11 个 global，这三个都没有（X70 上用 wayland-info 测过；源码 `core/wayland/src/protocol.rs:46-102`）。KWin 要等到 `presented` 才认为一帧结束，只有帧回调不够（`wayland_output.cpp:211-231,327-333`）。
+09–13 是上游 PR #33（clawd20130/appine 的 `feat/venus-dmabuf-display`，head cabd324b，基于 db6f52ca）的 5 个提交，一个提交一条补丁，改动与上游相同；补丁头写明 PR 和提交号。#33 合入后删掉 09–13，04–07 不用动。
+
+已进上游、2026-12-24 从队列删掉的补丁（编号不再使用，04–07 不重新编号）：
+
+| 原补丁 | 内容 | 上游 |
+|---|---|---|
+| 01-wp-presentation | wp_presentation v2：合成进 VSync 帧、`eglSwapBuffers` 之后发 `presented`；被顶掉或界面不可见时发 `discarded` | #27：380577fb，维护者另加修正 2e32f806（discard superseded presentation feedback accurately） |
+| 02-wp-single-pixel-buffer | wp_single_pixel_buffer_manager_v1：1×1 纯色缓冲，按 viewport 缩放 | #28：6e03a293 |
+| 03-pointer-constraints | zwp_pointer_constraints_v1 与 zwp_relative_pointer_manager_v1 | #29：a6e5dbc8，维护者另加修正 5b595468（tighten pointer constraint unlock, warp, and release） |
+| 08-unix-so-timestamp | AF_UNIX 数据报和 seqpacket 套接字的 `SO_TIMESTAMP`/`SO_TIMESTAMPNS`，journald 因此能启动（§5） | #31：afb09da4；维护者另加文档提交 09c6a5bc |
+
+为什么需要 01–03（现在上游已有）：KWin 6.6.6 的嵌套 Wayland 后端发现宿主缺 wp_single_pixel_buffer_manager_v1、zwp_pointer_constraints_v1 或 wp_presentation 中的任何一个，就拒绝启动（KWin `src/backends/wayland/wayland_display.cpp:252-271`）。我们的 `--android-host` 后端也先调用同一个检查（`packages/kwin/debian/patches/rungic/android-backend.patch:406-410`）。b364ef16 只广播 11 个 global，这三个都没有（X70 上用 wayland-info 测过；源码 `core/wayland/src/protocol.rs:46-102`）。KWin 要等到 `presented` 才认为一帧结束，只有帧回调不够（`wayland_output.cpp:211-231,327-333`）。
+
+核对（2026-12-24，K8）：`tools/pq.py source appine` 在 db6f52ca 上打完 09–13、04–07（quilt 逐条打上，`--fuzz=0` 重打也没有偏移和模糊），得到的源码树与 X70 上构建 8edfe35c 的源码树相比，只差 `.agents/`（8edfe35c 没打 07 的 `.agents/` 部分）和构建产物；文件类型和可执行位也相同。
 
 ## 2. 构建
 
@@ -99,7 +113,7 @@ KWin 报告 `Compositing Type: QPainter`，plasmashell 带 `QT_QUICK_BACKEND=sof
 - 失败的只有 journald 这一组：journald、journal-flush 和两个 journal socket。
   - 原因（读代码得出；X70 这次只看到单元失败，错误码 92 是 03:08Z 那次看到的）：Appine 的 AF_UNIX 不支持 `SO_TIMESTAMP`，`core/kernel/src/net.rs` 的 `SockOpts::set` 对它返回 ENOPROTOOPT。systemd 259 的 journald 把这个当成致命错误（`journald-native.c:498-500`、`journald-syslog.c:520-522`）。
   - 后果：日志进不了 journal，会话的输出要另外重定向才看得到。
-  - 补丁 08 补上了 `SO_TIMESTAMP`。装了 01–08 的构建（APK sha256 fa8e2a75…）在 X70 上测过（2026-12-23 08:16:53Z）：系统状态 running，没有失败的单元，journald 在运行，`journalctl` 有 243 行，`--list-boots` 输出 2 行。`logger` 写的一条（syslog）和 `logger --journald` 写的一条（native）都带 `_SOURCE_REALTIME_TIMESTAMP`，分别比 `__REALTIME_TIMESTAMP` 早 147 µs 和 74 µs。journald 只在收到 SCM_TIMESTAMP 时写这个字段（`journald-manager.c:1156-1159`），所以时间戳确实送到了。会话照常起来（KWin `--android-host`、plasmashell）。
+  - 补丁 08 补上了 `SO_TIMESTAMP`（现在已在上游，#31）。装了 01–08 的构建（APK sha256 fa8e2a75…）在 X70 上测过（2026-12-23 08:16:53Z）：系统状态 running，没有失败的单元，journald 在运行，`journalctl` 有 243 行，`--list-boots` 输出 2 行。`logger` 写的一条（syslog）和 `logger --journald` 写的一条（native）都带 `_SOURCE_REALTIME_TIMESTAMP`，分别比 `__REALTIME_TIMESTAMP` 早 147 µs 和 74 µs。journald 只在收到 SCM_TIMESTAMP 时写这个字段（`journald-manager.c:1156-1159`），所以时间戳确实送到了。会话照常起来（KWin `--android-host`、plasmashell）。
 - 第一次启动会话失败了，原因在共享目录：
   - bindfs 以 shell 的 uid 2000 运行（`system/shared-storage`），所以充当安卓共享存储的那个目录要让 uid 2000 可写。安卓上的 /sdcard 本来就是这样。
   - 否则 `rungic-user-dirs` 的 mkdir 会失败，会话在 4 次重启后停下。
@@ -179,10 +193,12 @@ KWin 报告 `Compositing Type: QPainter`，plasmashell 带 `QT_QUICK_BACKEND=sof
   - 分四步：1 解码器模拟 dma-buf 扩展，2 内核 PRIME 和 dma-buf 文件（含 sync_file），3 合成器 linux-dmabuf，4 打包。每步都能单独合入，中间不坏东西。
   - 开关：安卓系统属性 `debug.appine.venus.dmabuf`，默认关。`adb shell setprop debug.appine.venus.dmabuf 1` 打开，设成 `0` 关闭，不用重编、不用重装、不用 root。Appine 每次启动机器时在主进程读一次，传给解码器（GPU_OPEN），以后也传给内核和合成器，所以改了要等 Appine 重启才生效；重启手机后属性清空，回到关。关的时候解码器的行为和上游 master 逐字节相同（有测试）。
   - 第 1 步已写完（上游仓库的本地提交 b68e08f8，分支 rungic/r1-decoder-dmabuf，还没推送）：只给 LINEAR，支持 6 种单平面格式和 B8G8R8A8/R8G8B8A8 的 SRGB。离线测试在 x86_64 和 arm64 上都过了，手机上还没跑。
+  - 2026-12-24：第 1–3 步和两个修正已提交上游 PR #33（0f0350bc、39f787b3、5b972b54、4c005961、cabd324b，基于 db6f52ca，未合入），在我们的队列里是补丁 09–13（§1）。手机上的结果写在 cabd324b 的提交说明里（用的是 rebase 到 db6f52ca 之前的构建，没核）：开关打开时 es2gears_wayland 在 zink 下 120.1 fps，10 秒 1171 帧全部走导入；嵌套 KWin 用 zink 合成 60.2 fps，598 帧中 597 帧走导入。
+  - X70 上现在装的是构建 8edfe35c（APK sha256 8edfe35c…，K8 2026-12-23 22:14Z 构建，`/mnt/data/tmp/Alice/rap-r3-run/build-apk.sh`）：源码是 cabd324b 加 04–07，07 去掉了 `.agents/` 部分，没有 01–03 和 08（已在上游）。2026-12-23 23:44Z 安装，`debug.appine.venus.dmabuf=1`；这是调试属性，重启手机后清空，回到关。
 
 ## 7. 待办与差距
 
-- Rungic 这边：§5 的容器做法里，不用 systemd 的启动脚本、CPU 合成的 GPU 环境、接 Appine ALSA 的 `pulse.pa` 都已经有了，journald 由补丁 08 解决。还缺：共享目录接到真正的安卓存储；应用抽屉打开时的帧时间要重测。
-- Appine 这边，以后再做：硬件渲染（§6）；录音补丁 07 已在 X70 上录到声音（§5），后台录音没做；通用的宿主 socket 注册，让 `platform.sock` 和 `\0com.rungic.device.v1` 不改代码就能用（M）。
+- Rungic 这边：§5 的容器做法里，不用 systemd 的启动脚本、CPU 合成的 GPU 环境、接 Appine ALSA 的 `pulse.pa` 都已经有了，journald 由补丁 08（现在是上游 #31）解决。还缺：共享目录接到真正的安卓存储；应用抽屉打开时的帧时间要重测。
+- Appine 这边，以后再做：硬件渲染（§6；dma-buf 模拟是 #33，补丁 09–13，开关默认关）；录音补丁 07 已在 X70 上录到声音（§5），上游 PR #30 未合入，后台录音没做；通用的宿主 socket 注册，让 `platform.sock` 和 `\0com.rungic.device.v1` 不改代码就能用（M）。
 - 需要 root 的功能（锁屏、投屏、通话音频、DeviceDaemon）在 Appine 版里关闭。
 - 许可证：凡是和 Appine 一起编进 APK 的 Rungic 代码，都要用与 AGPL 兼容的许可证（Kevin 定）。

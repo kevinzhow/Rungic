@@ -921,7 +921,7 @@ features:
           - {doc: docs/127-appine.md, date: 2026-12-23, note: "§5 声音：放 1 kHz 时同时录，1 kHz 分量约 330"}
       - id: E3
         text: systemd 当容器的 1 号进程时 journald 照常运行，没有失败的单元，journalctl 看得到会话日志。
-        device: 要在手机上的 Appine 内核里跑 systemd；AF_UNIX 时间戳的逻辑由补丁 08 自带的单元测试检查
+        device: 要在手机上的 Appine 内核里跑 systemd；AF_UNIX 时间戳的逻辑由上游的单元测试检查（原补丁 08，已作为上游 PR 31 合入）
         evidence:
           - {doc: docs/127-appine.md, date: 2026-12-23, note: "§5：补丁 08 的构建，08:16:53Z"}
       - id: E4

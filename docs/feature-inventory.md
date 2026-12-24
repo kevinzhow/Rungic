@@ -3132,7 +3132,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 - **E1** 装好 Rungic 构建的 Appine 后，图形显示默认就开着，Rungic 的移动壳在 Appine 窗口里出画面（KWin --android-host），触摸和按键能用。（人工；只能在手机上看：画面、输入都经 Appine 的安卓合成器和 Android 的窗口，只能在手机上看）
 - **E2** 给了麦克风权限后，客体里的 PulseAudio 经 Appine 的 ALSA 卡放音和录音都通，录到的就是手机麦克风的声音。（人工；只能在手机上看：声音经 AAudio 和手机的麦克风、扬声器，只能在手机上测）
-- **E3** systemd 当容器的 1 号进程时 journald 照常运行，没有失败的单元，journalctl 看得到会话日志。（人工；只能在手机上看：要在手机上的 Appine 内核里跑 systemd；AF_UNIX 时间戳的逻辑由补丁 08 自带的单元测试检查）
+- **E3** systemd 当容器的 1 号进程时 journald 照常运行，没有失败的单元，journalctl 看得到会话日志。（人工；只能在手机上看：要在手机上的 Appine 内核里跑 systemd；AF_UNIX 时间戳的逻辑由上游的单元测试检查（原补丁 08，已作为上游 PR 31 合入））
 - **E4** LXC 版不受影响：发布不重建 Appine，也没有哪个 Rungic 包装进 packages/appine 的文件，G100 的镜像和应用与没有 Appine 时一样。（单元测试）
 
 注意：
