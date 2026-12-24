@@ -52,22 +52,22 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  core/kernel/src/vfs/dev.rs                 |   3 +
  docs/audio.md                              |  91 +++-
  hosts/android/src/audio.rs                 | 174 +++++++-
- 20 files changed, 1722 insertions(+), 229 deletions(-)
+ 20 files changed, 1721 insertions(+), 230 deletions(-)
 
 diff --git a/.agents/maps/android/build.md b/.agents/maps/android/build.md
-index d0a6e9e..241ca3c 100644
+index 45aea32..9ee748d 100644
 --- a/.agents/maps/android/build.md
 +++ b/.agents/maps/android/build.md
-@@ -4,6 +4,8 @@
- > See `.agents/decisions/android/build.md` for the paired decision history (pre-split decisions D2–D7, D10, D12–D14, D20–D22, D24–D26 and D28 stay in `.agents/decisions/android/native.md`).
+@@ -5,7 +5,7 @@
  >
  > Verified: 2026-12-16 (full mapping, 10 claims independently verified; 2 refuted counts corrected, 1 device-test residual)
-+>
+ >
+-> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: the Venus patch list and `dmabuf{,_ahb}.c`)
 +> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: manifest declares `RECORD_AUDIO` and an optional `android.hardware.microphone` feature for guest capture)
  
  ## Responsibilities
  
-@@ -37,7 +39,7 @@ Configures and packages the Android APK, `libappine.so` (`cargo-ndk`, Zig `libgh
+@@ -39,7 +39,7 @@ Configures and packages the Android APK, `libappine.so` (`cargo-ndk`, Zig `libgh
  ### Packaging, manifest, notices and source releases
  
  - `androidResources.noCompress += "tgz"` skips outer APK recompression of `rootfs.tgz`; `jniLibs.useLegacyPackaging = false` stores 16 KiB-aligned `libappine.so` uncompressed. `alpineBranch` sets `BuildConfig.ALPINE_BRANCH` (`v3.24`), and `RootfsAssetTask` verifies 17 cached sources and stages 19 assets (`libncursesw` and `ncurses-terminfo-base` copy into both `bash/` and `procps/`).
@@ -77,35 +77,35 @@ index d0a6e9e..241ca3c 100644
  
  ## Dependencies (inbound / outbound)
 diff --git a/.agents/maps/android/native.md b/.agents/maps/android/native.md
-index 232a434..d2a1783 100644
+index 8baf291..b4fc2ff 100644
 --- a/.agents/maps/android/native.md
 +++ b/.agents/maps/android/native.md
 @@ -5,11 +5,11 @@
  >
  > Verified: 2026-12-16 (full mapping, 15 claims independently verified; 3 confirmed bugs, 3 hardware/device residuals)
  >
--> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: `display.rs` answers `wp_presentation_feedback` through `set_presenting` and `frame_presented`)
+-> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: with the dma-buf switch on, an AHB that does not allow the guest's memory type is imported with an allowed type of the same flags and heap)
 +> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: AAudio input streams for guest capture (`VOICE_RECOGNITION`) and the `RECORD_AUDIO` check behind `AudioBackend::capture_access`)
  
  ## Responsibilities
  
--Runtime JNI, app startup, Venus GPU bridge, in-process AAudio playback, lazy EGL/GLES 3.0 Wayland display rendering, and the guest browser client: `Native.kt`, `GpuService.kt`, `MainApplication.kt`, `hosts/android/src/{lib,gpu,audio,display}.rs`, `hosts/android/open-url.c`, and C sources/headers/patches in `hosts/android/gpu/`. GPU `CMakeLists.txt`, manifests, Gradle packaging, and generated assets belong to `android/build`; guest shell scripts to `android/setup`; terminal fonts to `android/vtrender`; instrumentation to `android/tests`; terminal shim/JNI to `android/vtcore`, `android/vtview`, `android/vtgestures`, `android/vtrender`.
-+Runtime JNI, app startup, Venus GPU bridge, in-process AAudio playback and microphone capture, lazy EGL/GLES 3.0 Wayland display rendering, and the guest browser client: `Native.kt`, `GpuService.kt`, `MainApplication.kt`, `hosts/android/src/{lib,gpu,audio,display}.rs`, `hosts/android/open-url.c`, and C sources/headers/patches in `hosts/android/gpu/`. GPU `CMakeLists.txt`, manifests, Gradle packaging, and generated assets belong to `android/build`; guest shell scripts to `android/setup`; terminal fonts to `android/vtrender`; instrumentation to `android/tests`; terminal shim/JNI to `android/vtcore`, `android/vtview`, `android/vtgestures`, `android/vtrender`.
+-Runtime JNI, app startup, Venus GPU bridge, in-process AAudio playback, lazy EGL/GLES 3.0 Wayland display rendering, and the guest browser client: `Native.kt`, `GpuService.kt`, `MainApplication.kt`, `hosts/android/src/{lib,gpu,audio,display}.rs`, `hosts/android/src/display/import.rs`, `hosts/android/open-url.c`, and C sources/headers/patches in `hosts/android/gpu/`. GPU `CMakeLists.txt`, manifests, Gradle packaging, and generated assets belong to `android/build`; guest shell scripts to `android/setup`; terminal fonts to `android/vtrender`; instrumentation to `android/tests`; terminal shim/JNI to `android/vtcore`, `android/vtview`, `android/vtgestures`, `android/vtrender`.
++Runtime JNI, app startup, Venus GPU bridge, in-process AAudio playback and microphone capture, lazy EGL/GLES 3.0 Wayland display rendering, and the guest browser client: `Native.kt`, `GpuService.kt`, `MainApplication.kt`, `hosts/android/src/{lib,gpu,audio,display}.rs`, `hosts/android/src/display/import.rs`, `hosts/android/open-url.c`, and C sources/headers/patches in `hosts/android/gpu/`. GPU `CMakeLists.txt`, manifests, Gradle packaging, and generated assets belong to `android/build`; guest shell scripts to `android/setup`; terminal fonts to `android/vtrender`; instrumentation to `android/tests`; terminal shim/JNI to `android/vtcore`, `android/vtview`, `android/vtgestures`, `android/vtrender`.
  
  ## Key types
  
 @@ -17,7 +17,7 @@ Runtime JNI, app startup, Venus GPU bridge, in-process AAudio playback, lazy EGL
  - `CANCEL_FLAGS` (`Mutex<BTreeMap<jlong, Arc<AtomicBool>>>`) — backup cancel handles (`NEXT_CANCEL_FLAG` starts at 1; handle 0 is uncancellable, missing nonzero is canceled).
  - `STORE_SESSIONS` / `StoreSessionGuard` — thread-local `RefCell<BTreeMap<jlong, ActiveStoreSession>>` scoping synchronous `withStore` callbacks against re-entrancy (`in_use`) and cross-thread/closed use (`EBADF`).
- - `AndroidRenderer` / `Channel` / `ProbeRoute` / `AndroidContext` / `AndroidMapping` / `CpuExports` (`gpu.rs`) — Venus IPC channel (`GpuConnection`), forward/reverse `GpuRoute` probe result, refcounted Vulkan/AHB/SHM `Backing`, and reverse allocation queue.
+ - `AndroidRenderer` / `Channel` / `ProbeRoute` / `AndroidContext` / `AndroidMapping` / `ContextResource` / `AhbBuffer` / `CpuExports` (`gpu.rs`) — Venus IPC channel (`GpuConnection`), forward/reverse `GpuRoute` probe result, refcounted Vulkan/AHB/SHM `Backing` (also the kernel `Mapping` of a shareable blob), a shareable blob's or import's worker resource (`ContextResource`, `GPU_RELEASE` on drop), the AHB reference a shareable blob keeps for its guest dma-bufs (`AhbBuffer`, the kernel's `SharedBuffer`; `AHardwareBuffer_release` on drop), and reverse allocation queue.
 -- `AndroidAudioBackend` / `AndroidAudioStream` / `ReconnectQueue` (`audio.rs`) — NDK `libaaudio` playback backend implementing `appine_kernel::audio::{AudioBackend, AudioStream}` with RT `SharedRing` callback and background `"audio-reconnect"` worker.
 +- `AndroidAudioBackend` / `AndroidAudioStream` / `ReconnectQueue` (`audio.rs`) — NDK `libaaudio` playback and capture backend implementing `appine_kernel::audio::{AudioBackend, AudioStream}` with RT `SharedRing` callback and background `"audio-reconnect"` worker.
  - `AndroidDisplay` / `DisplayShared` / `AndroidDisplaySink` / `GlRenderer` / `SurfaceTex` / `PresentedScene` (`display.rs`) — `DisplayBackend` wrapping `Arc<appine_wayland::Compositor>` with a lazy `"appine-gles"` EGL 1.4 / GLES 3.0 render thread.
  - `Native.{DisplayWindow, DisplayListener, BackupProgress, PortMapping, PollBatch}` — Kotlin JNI data/callback types preserved in `proguard-rules.pro`.
  
-@@ -104,9 +104,11 @@ Browse opens a fresh `Store` per call (live kernels commit on open and suspend d
- - `mapper.c` verifies `F_SEAL_SHRINK | F_SEAL_GROW` for `SHM` and passes gralloc handles over an auxiliary Unix stream socket with a 2 s `SO_RCVTIMEO` (`appine_gpu_map`); `android-blob.patch` exports page-rounded AHB blobs (`<= UINT32_MAX - page_size`); `android_blob.c` performs single-layer height-1 AHB checks; `gpu.rs` verifies a 4096-aligned `backing.base` and `size <= backing.size`. Reverse clears host-visible/coherent/cached flags on all types and assigns the CPU type's bits to the GPU import index.
- - `"venus-retire"` polls fence pipe writers indefinitely (`EINTR` retried), sending `GPU_RELEASE` under context lock on mapping drop. Context drop shuts command IPC immediately and queues `Deferred::Disconnect`; `venus-teardown.patch` finalizes `ring_monitor` before ring teardown and preserves `dev->object_mutex`.
+@@ -115,9 +115,11 @@ Browse opens a fresh `Store` per call (live kernels commit on open and suspend d
+ - `vkr_appine_dmabuf_allocate` (`vkAllocateMemory`): a dedicated allocation for such an image imports the image's AHB; an exportable DMA_BUF allocation of a buffer gets a page-rounded BLOB AHB; `VkImportMemoryResourceInfoMESA` naming a resource that carries an AHB imports that AHB, after `AHardwareBuffer_describe` matches it against the image (or BLOB). All three go through `VkImportAndroidHardwareBufferInfoANDROID` at the AHB's own `allocationSize` (the guest's may be that rounded up to 4096); the memory keeps one reference (`mem->appine_ahb`). When the AHB's `memoryTypeBits` lack the guest's type (VUID-VkMemoryAllocateInfo-memoryTypeIndex-02385; an Adreno 829 BLOB allows types 1 and 4 only) the import uses the lowest allowed type with the same heap and the same flags, both as the guest sees them and on the host (`appine_dmabuf_import_memory_type`), logs `appine dma-buf: memory N imports its AHB with type H, not the guest's G: flags F, heap I, AHB types M`, and keeps the host type in `mem->memory_type_index` (the blob's `vulkan_info`); the memory types and requirements the guest sees do not change. Without such a type the import fails as before. A failure (`vkr_appine_dmabuf_fail`) logs `appine dma-buf: memory N (export|no export) failed at STEP with VkResult: size S type T; AHB WxH format F stride P size A types M`; an allocation with `VkExportMemoryAllocateInfo` then still gets its object, with `VK_NULL_HANDLE` and `mem->appine_error` set, which `vkr_device_memory_export_blob` refuses and `vkFreeMemory` removes without calling the driver.
+ - `vkr_device_memory_export_blob` exports such memory like a forward BLOB (`VIRGL_RESOURCE_FD_OPAQUE` socket plus `vulkan_info`), refusing `CROSS_DEVICE`, `MAPPABLE` on a non-coherent type and blobs larger than `allocation_size` rounded up to 4096; the new `vkr_resource` keeps its own reference (`res->appine_ahb`) for imports and `vkGetMemoryResourcePropertiesMESA`. `vkr_context_import_android_resource` adds such a resource for a dma-buf from another context: only a BLOB or a linear AHB in the format table (`appine_dmabuf_ahb_size` from `AHardwareBuffer_describe`, which also gives the resource size) whose size rounded up to 4096 covers the caller's; `GPU_IMPORT` calls it.
  
 -### In-process AAudio playback (`audio.rs`)
 +### In-process AAudio playback and capture (`audio.rs`)
@@ -117,7 +117,7 @@ index 232a434..d2a1783 100644
  
  ### Lazy EGL/GLES 3.0 Wayland display (`display.rs`)
  
-@@ -144,10 +146,11 @@ Validates `http://` or `https://` URL `<= 8192` B (excluding `<= 0x20` and `0x7f
+@@ -165,12 +167,13 @@ Validates `http://` or `https://` URL `<= 8192` B (excluding `<= 0x20` and `0x7f
  
  ## Open questions
  
@@ -130,23 +130,25 @@ index 232a434..d2a1783 100644
  - Packaged browser client on Debian and 16 KiB-page Android; AAudio route-change reconnect, background playback, and Debian audio on 16 KiB-page hardware.
 +- Microphone capture on hardware: `APermissionManager_checkPermission` results across `pm grant`/revoke, stereo and non-48 kHz `VOICE_RECOGNITION` input, `LOW_LATENCY` input, capture delay accuracy, background silence, and route-change reconnect of input streams.
  - `AndroidDisplay` / `appine-gles` on Mali GPUs, physical 16 KiB-page devices, and physical-device scroll/fling feel.
+ - dma-buf presentation on Adreno: that `eglCreateImageKHR` takes the decoder's format-5 image AHBs and `glEGLImageTargetTexture2DOES` binds them as `GL_TEXTURE_2D` (else `EXTERNAL_OES`), that the image's row 0 is the guest's first row (the copy keeps memory row order), that `EGL_KHR_fence_sync` is present, the copy's cost per frame, and that Venus's sync files have signaled by commit (`fence_waits`).
+ - dma-buf emulation on Adreno: seen working on one Adreno 829 phone (Android 17) with the switch on: the app reads `debug.appine.venus.dmabuf`, guest `vulkaninfo` lists the three extensions, es2gears under zink on Venus and a nested KWin present through the EGL import, and the remap above imports the BLOB export that failed before it (guest type 0, AHB types 0x12) as type 1. Still open: other Adreno generations, drivers and gralloc versions; whether gralloc gives a linear layout for every image format and usage (only the formats those clients picked were seen); mutable UNORM AHB images with SRGB views; a guest PRIME re-import and a cross-context import (`GPU_IMPORT`) against the real driver and gralloc; and whether the driver accepts a buffer bound to remapped memory in every case (the decoder does not check the buffer's `memoryTypeBits`).
 diff --git a/.agents/maps/kernel/files.md b/.agents/maps/kernel/files.md
-index 5cd6e83..dc7cfa8 100644
+index 08d8fd6..8167f1d 100644
 --- a/.agents/maps/kernel/files.md
 +++ b/.agents/maps/kernel/files.md
 @@ -5,7 +5,7 @@
  >
  > Verified: 2026-12-16 (full mapping, 12 claims independently verified; 7 confirmed, 3 partial + 2 refuted counts/rules patched, 1 open question)
  >
--> Maintained: 2026-12-21 (targeted verification only since the full mapping; latest change: `openat` and `openat2` record read-only non-pseudo `FileKind::Regular` opens in `Task::last_ro_regular_fd` for glibc canonical library placement)
+-> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: render-node PRIME, guest dma-buf files (`FileKind::DmaBuf`) and their sync files, only with the renderer's dma-buf switch `debug.appine.venus.dmabuf` on)
 +> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: ALSA capture `pcmC0D0c` (116:24) with `Direction`-keyed slot tables, `READI_FRAMES`/`read`, capture poll/drain rules and `AudioBackend::{capture_access, open_capture}`)
  
  ## Responsibilities
  
-@@ -17,13 +17,13 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
- - `FastInetFd` / `FastTtyFd` (`fd.rs`) — per-thread fast snapshots `< FAST_PIPE_MAX_FD` (1024): `SyncWeak<FastInet>` and writable PTY slave `(SyncWeak<TtyOutput>, watch_bit, born)`.
- - `OpenFile` / `FileRef` / `FileKind` (28 variants: `Host`, `HostOwned`, `Regular`, `Directory`, `Path`, `Pipe`, `Device`, `Render`, `GpuFence`, `AlsaControl`/`Pcm`/`Timer`, `Pty`, `Socket`, `Epoll`, `EventFd`, `TimerFd`, `SignalFd`, `Inotify`, `Pidfd`, `MessageQueue`, `SeccompNotify`, `FsContext`, `Bpf`, `Fuse`, `FuseSnapshot`, `FuseDev`, `Proc`) + `StoreDirEntries`, `ProcEvent`, `Pidfd`/`PidfdState`, `FuseSnapshot`, `StoreOpen`, `CreatedNode`.
- - `Renderer` / `Context` / `Mapping` / `RenderFile` (`gpu.rs`, `syscall/gpu.rs`) — Venus render-node traits and per-open context/GEM table.
+@@ -18,13 +18,13 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
+ - `OpenFile` / `FileRef` / `FileKind` (29 variants: `Host`, `HostOwned`, `Regular`, `Directory`, `Path`, `Pipe`, `Device`, `Render`, `GpuFence`, `DmaBuf`, `AlsaControl`/`Pcm`/`Timer`, `Pty`, `Socket`, `Epoll`, `EventFd`, `TimerFd`, `SignalFd`, `Inotify`, `Pidfd`, `MessageQueue`, `SeccompNotify`, `FsContext`, `Bpf`, `Fuse`, `FuseSnapshot`, `FuseDev`, `Proc`) + `StoreDirEntries`, `ProcEvent`, `Pidfd`/`PidfdState`, `FuseSnapshot`, `StoreOpen`, `CreatedNode`.
+ - `Renderer` / `Context` / `Blob` / `Resource` / `SharedBuffer` / `Mapping` / `RenderFile` / `Gem` (`gpu.rs`, `syscall/gpu.rs`) — Venus render-node traits and per-open context, GEM table (`gems`) and dma-buf-to-handle table (`handles`, by `DmaBuf` inode). `Renderer::dmabuf` is the machine's dma-buf switch (default `false`), read once per render-node open.
+ - `DmaBuf` (`dmabuf.rs`) — one host buffer (`Arc<dyn SharedBuffer>`) as every guest file of it sees it: inode number from a global counter starting at 2, the last imported sync file, the `SET_NAME` name. Shared by every export, import and Wayland send of the buffer (`HostFd::DmaBuf`).
 -- `AudioBackend` / `AudioStream` / `SharedRing` / `AudioCard` (`audio.rs`) & `AlsaControlFile` / `AlsaPcmFile` / `AlsaTimerFile` / `HwParams` (`syscall/audio/*.rs`) — virtual card 0 (`/dev/snd/{controlC0,pcmC0D0p,timer}`), 16 playback substreams, lock-free atomic `SharedRing` (`gpu::Mapping`).
 +- `AudioBackend` / `AudioStream` / `SharedRing` / `AudioCard` (`audio.rs`) & `AlsaControlFile` / `AlsaPcmFile` / `AlsaTimerFile` / `HwParams` (`syscall/audio/*.rs`) — virtual card 0 (`/dev/snd/{controlC0,pcmC0D0p,pcmC0D0c,timer}`), 16 playback + 16 capture substreams in per-`Direction` slot tables, lock-free atomic `SharedRing` (`gpu::Mapping`; host `capture_f32`/`capture_i16` produce capture frames).
  
@@ -154,21 +156,21 @@ index 5cd6e83..dc7cfa8 100644
  
  - Syscalls: `openat` (56), `openat2` (437), `name_to_handle_at` (264), `open_by_handle_at` (265), `close` (57), `close_range` (436), `dup`/`dup3` (23/24), `fcntl` (25), `ioctl` (29), `memfd_create` (279).
  - Internal: `create_exclusive`, `unlink_path`, `close_replaced`, `open_mask`/`device_access`, `open_char_device`, `executing`/`open_for_write`, `FdTable::{with_host_stdio, reserve, fill, unreserve, fast_ttys, fast_inets}`, `OpenFile::sync_fast_flags`.
--- Render & ALSA: `gpu::{open, ioctl}`, `RenderFile::mapping`, `audio::{open_control, control_*, open_pcm_playback, pcm_*, open_timer, timer_*}`, `AlsaPcmFile::mapping`.
-+- Render & ALSA: `gpu::{open, ioctl}`, `RenderFile::mapping`, `audio::{open_control, control_*, open_pcm, pcm_*, open_timer, timer_*}`, `AlsaPcmFile::mapping`.
+-- Render & ALSA: `gpu::{open, ioctl, dmabuf_ioctl, fence_info}`, `RenderFile::mapping`, `DmaBuf::mapping`, `audio::{open_control, control_*, open_pcm_playback, pcm_*, open_timer, timer_*}`, `AlsaPcmFile::mapping`.
++- Render & ALSA: `gpu::{open, ioctl, dmabuf_ioctl, fence_info}`, `RenderFile::mapping`, `DmaBuf::mapping`, `audio::{open_control, control_*, open_pcm, pcm_*, open_timer, timer_*}`, `AlsaPcmFile::mapping`.
  
  ## Data flow / lifecycle
  
-@@ -37,7 +37,7 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
+@@ -45,7 +45,7 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
  
  - `openat2` rejects `O_CREAT|O_DIRECTORY` (`openat` skips `validate_create_flags` when `O_PATH` is set; `openat2` `>= 24` B zero-tail `open_how`, `RESOLVE_CACHED` rejects `O_CREAT|O_TRUNC|O_TMPFILE` -> `EAGAIN`). Both `openat` and `openat2` record read-only (`readable && !writable`) non-pseudo `FileKind::Regular` opens in `Task::last_ro_regular_fd` after `install_fd`. `open_path_with` uses single-walk `O_CREAT` fast path, checks `may_create_in_sticky` on existing targets, and defers `display_path` until success. `open_create_target` creates in mqueue/FUSE/store/overlay (`MAX_SYMLINKS = 40`). `open_tmpfile` supports store/tmpfs (`EOPNOTSUPP` on overlay/FUSE/pseudo post-perms). `memfd_create` enforces `PidNs::memfd_noexec_scope()`, `<= 249` B name (excl. NUL), `Store::create_memfd` (ephemeral inode, `Kernel::seals` cleaned on `evict_unlinked_tmpfs_for_released` / thread-exit/execve `evict_unlinked_tmpfs`).
  - `reopen` (`OpenFd`) / `reopen_exe` (`OpenExe`) reopen `MessageQueue`, `Regular` (`clone_or_reopen`), `Pipe`, `FuseSnapshot`, `Host`, `HostOwned` (`dup_owned`); `OpenFd` memfd reopens clear `pseudo = false`. `open_store_with` checks `ELOOP`/`EISDIR`/`EROFS`/`NODEV`/`open_permission`/`bpf::check_device`/`O_NOATIME`/`O_DIRECT`/`ETXTBSY`/`break_leases`/CoW and dispatches `S_IFCHR` to `open_char_device`. `name_to_handle_at`/`open_by_handle_at` use 8 B store handles (unique 64-bit mount ID optional; init `CAP_DAC_READ_SEARCH`).
--- `open_char_device` routes `5:0..2` (`ctty`/`ptmx`), `136:*` (`pts`), `226:128` (`Render`), `116:0/16/33` (`Alsa*`), `10:229` (`FuseDev`), `1:*` & `10:237` (`Device::from_rdev`). `RenderFile` runs Venus `open`/`create`/`submit` off-BKL via `cx.unlocked` and installs CLOEXEC `GpuFence` fds. `AlsaPcmFile` enforces `MAX_PLAYBACK_SUBSTREAMS = 16`, `HwParams` refine/solve (6 formats, 1–2 ch, 8–192 kHz, 2–16 periods), mmap offset 0, off-BKL `AudioBackend` ops, and `mm::defer_audio_close` on `Drop`. `executing` scans `mm.exe`; `open_for_write` checks FUSE writable opens + non-pseudo writable files.
-+- `open_char_device` routes `5:0..2` (`ctty`/`ptmx`), `136:*` (`pts`), `226:128` (`Render`), `116:0/16/24/33` (`Alsa*`), `10:229` (`FuseDev`), `1:*` & `10:237` (`Device::from_rdev`). `RenderFile` runs Venus `open`/`create`/`submit` off-BKL via `cx.unlocked` and installs CLOEXEC `GpuFence` fds. `AlsaPcmFile` (playback or capture by `Direction`) enforces `MAX_PLAYBACK_SUBSTREAMS = MAX_CAPTURE_SUBSTREAMS = 16`, asks `AudioBackend::capture_access` off-BKL before taking a capture slot (`EACCES` on Android without `RECORD_AUDIO`), serves capture through `READI_FRAMES`/`read(2)` (wrong direction `EINVAL`), `HwParams` refine/solve (6 formats, 1–2 ch, 8–192 kHz, 2–16 periods), mmap offset 0, off-BKL `AudioBackend` ops, and `mm::defer_audio_close` on `Drop`. `executing` scans `mm.exe`; `open_for_write` checks FUSE writable opens + non-pseudo writable files.
+-- `open_char_device` routes `5:0..2` (`ctty`/`ptmx`), `136:*` (`pts`), `226:128` (`Render`), `116:0/16/33` (`Alsa*`), `10:229` (`FuseDev`), `1:*` & `10:237` (`Device::from_rdev`). `RenderFile` runs Venus `open`/`create`/`import`/`submit` off-BKL via `cx.unlocked` and installs CLOEXEC `GpuFence` fds. `AlsaPcmFile` enforces `MAX_PLAYBACK_SUBSTREAMS = 16`, `HwParams` refine/solve (6 formats, 1–2 ch, 8–192 kHz, 2–16 periods), mmap offset 0, off-BKL `AudioBackend` ops, and `mm::defer_audio_close` on `Drop`. `executing` scans `mm.exe`; `open_for_write` checks FUSE writable opens + non-pseudo writable files.
++- `open_char_device` routes `5:0..2` (`ctty`/`ptmx`), `136:*` (`pts`), `226:128` (`Render`), `116:0/16/24/33` (`Alsa*`), `10:229` (`FuseDev`), `1:*` & `10:237` (`Device::from_rdev`). `RenderFile` runs Venus `open`/`create`/`import`/`submit` off-BKL via `cx.unlocked` and installs CLOEXEC `GpuFence` fds. `AlsaPcmFile` (playback or capture by `Direction`) enforces `MAX_PLAYBACK_SUBSTREAMS = MAX_CAPTURE_SUBSTREAMS = 16`, asks `AudioBackend::capture_access` off-BKL before taking a capture slot (`EACCES` on Android without `RECORD_AUDIO`), serves capture through `READI_FRAMES`/`read(2)` (wrong direction `EINVAL`), `HwParams` refine/solve (6 formats, 1–2 ch, 8–192 kHz, 2–16 periods), mmap offset 0, off-BKL `AudioBackend` ops, and `mm::defer_audio_close` on `Drop`. `executing` scans `mm.exe`; `open_for_write` checks FUSE writable opens + non-pseudo writable files.
  
  ## Dependencies (inbound / outbound)
  
-@@ -58,4 +58,7 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
+@@ -66,4 +66,7 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
  
  ## Open questions
  
@@ -862,10 +864,10 @@ index c6a1101..3b2ea87 100644
  
      pub(crate) fn shutdown(&self) {
 diff --git a/core/kernel/src/fd.rs b/core/kernel/src/fd.rs
-index 6bd1e61..ca97470 100644
+index ae8ded7..ac30ce3 100644
 --- a/core/kernel/src/fd.rs
 +++ b/core/kernel/src/fd.rs
-@@ -173,7 +173,7 @@ pub enum FileKind {
+@@ -176,7 +176,7 @@ pub enum FileKind {
          ino: Ino,
          file: Rc<crate::syscall::AlsaControlFile>,
      },
@@ -875,7 +877,7 @@ index 6bd1e61..ca97470 100644
          ino: Ino,
          file: Rc<crate::syscall::AlsaPcmFile>,
 diff --git a/core/kernel/src/pseudo.rs b/core/kernel/src/pseudo.rs
-index 3f14f0e..a75a92c 100644
+index e220c93..a429f8a 100644
 --- a/core/kernel/src/pseudo.rs
 +++ b/core/kernel/src/pseudo.rs
 @@ -319,6 +319,10 @@ const SYS_AUDIO: &[&[u8]] = &[
@@ -1006,7 +1008,7 @@ index 3f14f0e..a75a92c 100644
              NetConf(v6, _, b"", _) => {
                  let v = if *v6 { 6 } else { 4 };
                  format!("/proc/sys/net/ipv{v}/conf/<interface>/{name_text}")
-@@ -2583,16 +2591,14 @@ pub(crate) fn readdir(
+@@ -2584,16 +2592,14 @@ pub(crate) fn readdir(
          Asound(path) => {
              if ps.k.audio.is_some() {
                  nodes.extend(tree_children(ASOUND_STATIC, path).map(Asound));
@@ -1027,7 +1029,7 @@ index 3f14f0e..a75a92c 100644
              }
          }
          SysRoot => {
-@@ -3448,7 +3454,7 @@ pub(crate) fn content(ps: &View<'_>, mnt: MountId, node: &PseudoNode) -> Result<
+@@ -3449,7 +3455,7 @@ pub(crate) fn content(ps: &View<'_>, mnt: MountId, node: &PseudoNode) -> Result<
          }
          FdInfo(proc, tid, fd) => fdinfo(ps, &ns, *proc, *tid, *fd)?,
          Asound(path) => asound_content(ps.k, path)?,
@@ -1036,7 +1038,7 @@ index 3f14f0e..a75a92c 100644
          Sys(path) => match &path[..] {
              p if p.starts_with(b"block/sda/") => root_block_file(ps.vfs, p)?,
              b"dev/char/226:128/device/uevent" => "OF_FULLNAME=/appine-gpu\nOF_COMPATIBLE_N=1\nOF_COMPATIBLE_0=virtio,mmio\n".to_owned(),
-@@ -3458,6 +3464,8 @@ pub(crate) fn content(ps: &View<'_>, mnt: MountId, node: &PseudoNode) -> Result<
+@@ -3459,6 +3465,8 @@ pub(crate) fn content(ps: &View<'_>, mnt: MountId, node: &PseudoNode) -> Result<
              b"class/sound/card0/uevent" => "DEVTYPE=sound\nSUBSYSTEM=sound\n".to_owned(),
              b"class/sound/controlC0/dev" => "116:0\n".to_owned(),
              b"class/sound/controlC0/uevent" => "MAJOR=116\nMINOR=0\nDEVNAME=snd/controlC0\n".to_owned(),
@@ -1045,7 +1047,7 @@ index 3f14f0e..a75a92c 100644
              b"class/sound/pcmC0D0p/dev" => "116:16\n".to_owned(),
              b"class/sound/pcmC0D0p/uevent" => "MAJOR=116\nMINOR=16\nDEVNAME=snd/pcmC0D0p\n".to_owned(),
              b"class/sound/timer/dev" => "116:33\n".to_owned(),
-@@ -5280,8 +5288,25 @@ fn net_if_inet6(ifaces: &[appine_hal::net::Interface]) -> String {
+@@ -5281,8 +5289,25 @@ fn net_if_inet6(ifaces: &[appine_hal::net::Interface]) -> String {
  
  // ---- sysfs ----
  
@@ -1071,7 +1073,7 @@ index 3f14f0e..a75a92c 100644
      let Some(card) = &k.audio else {
          return Err(Errno::ENOENT);
      };
-@@ -5297,52 +5322,67 @@ fn asound_content(k: &Kernel, path: &[u8]) -> Result<String, Errno> {
+@@ -5298,52 +5323,67 @@ fn asound_content(k: &Kernel, path: &[u8]) -> Result<String, Errno> {
          b"asound/devices" => concat!(
              "  0: [ 0]   : control\n",
              " 16: [ 0- 0]: digital audio playback\n",
@@ -1161,7 +1163,7 @@ index 3f14f0e..a75a92c 100644
               id: Appine PCM\n\
               name: Appine PCM\n\
               subname: subdevice #{index}\n\
-@@ -5350,6 +5390,7 @@ fn asound_sub_content(k: &Kernel, index: usize, name: &[u8]) -> Result<String, E
+@@ -5351,6 +5391,7 @@ fn asound_sub_content(k: &Kernel, index: usize, name: &[u8]) -> Result<String, E
               subclass: 0\n\
               subdevices_count: 1\n\
               subdevices_avail: {}\n",
@@ -1169,7 +1171,7 @@ index 3f14f0e..a75a92c 100644
              u32::from(slot.is_none())
          ),
          b"status" => match slot {
-@@ -5363,8 +5404,8 @@ fn asound_sub_content(k: &Kernel, index: usize, name: &[u8]) -> Result<String, E
+@@ -5364,8 +5405,8 @@ fn asound_sub_content(k: &Kernel, index: usize, name: &[u8]) -> Result<String, E
                      let trig_ns = st.trigger_nsec.load(Ordering::Acquire);
                      let ts_s = st.tstamp_sec.load(Ordering::Relaxed);
                      let ts_ns = st.tstamp_nsec.load(Ordering::Acquire);
@@ -2612,7 +2614,7 @@ index a1c2ec7..099b605 100644
  fn timer_system_clock_start_stop_poll_and_read_ticks() {
      let mock = MockAudioBackend::new();
 diff --git a/core/kernel/src/syscall/fs.rs b/core/kernel/src/syscall/fs.rs
-index 42e78f7..260267c 100644
+index ea2cce7..7bbed28 100644
 --- a/core/kernel/src/syscall/fs.rs
 +++ b/core/kernel/src/syscall/fs.rs
 @@ -1862,10 +1862,17 @@ pub(super) fn open_char_device(
@@ -2637,7 +2639,7 @@ index 42e78f7..260267c 100644
          dev::ALSA_TIMER_RDEV => FileKind::AlsaTimer {
              ino,
              file: super::audio::open_timer(cx)?,
-@@ -3269,7 +3276,7 @@ enum IoPath {
+@@ -3288,7 +3295,7 @@ enum IoPath {
      FuseDev,
      /// Virtual ALSA control device (`/dev/snd/controlC0`): reads queued `snd_ctl_event` records.
      AlsaControl(Rc<super::AlsaControlFile>),
@@ -2646,7 +2648,7 @@ index 42e78f7..260267c 100644
      AlsaPcm(Rc<super::AlsaPcmFile>),
      /// Virtual ALSA global system timer (`/dev/snd/timer`): reads timer ticks.
      AlsaTimer(Rc<super::AlsaTimerFile>),
-@@ -5948,7 +5955,7 @@ fn read_bytes_inner(
+@@ -5967,7 +5974,7 @@ fn read_bytes_inner(
              Ok(message.len())
          }
          IoPath::AlsaControl(ctl) => super::audio::control_read(cx, &ctl, nonblock, buf),
