@@ -5,9 +5,12 @@ Rungic Link's gateway talking to its control socket is tested with the gateway (
 gateway/tests/test_rungic_link_android.py)."""
 import importlib.machinery
 import importlib.util
+import json
 import os
+import secrets
 import socket
 import struct
+import sys
 import threading
 import time
 from pathlib import Path
@@ -15,6 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'shared/platform'))     # rungic_services, which the host imports in gateway mode
 
 
 def load_host():
@@ -273,3 +277,110 @@ def test_the_android_host_opens_control_only_after_scrcpys_first_byte(monkeypatc
     finally:
         thread.join(2)
         server.close()
+
+
+# The X70's own SPS and PPS (scrcpy 5.1, 872x1920, 2026-12-23 03:51Z): the config packet scrcpy sends first.
+X70_CONFIG = bytes.fromhex('000000016764002aacb406e078f2f3506060506d0a1350' '0000000168ee06f2c0')
+
+
+class Submitted:
+    """The RDP server's C ABI as pump calls it: every frame submitted, with its size and key flag."""
+
+    def __init__(self):
+        self.frames, self.disconnected = [], []
+
+    def rsh_server_snapshot(self, server, snap):
+        pass                                           # nothing queued
+
+    def rsh_server_submit(self, server, generation, data, size, width, height, key):
+        self.frames.append((bytes(data[:size]), width, height, key))
+        return 1
+
+    def rsh_server_disconnect(self, server, generation):
+        self.disconnected.append(generation)
+
+
+def services_scrcpy(token, frames, width=872, height=1920):
+    """The phone's 本机服务 behind an adb forward of its screen port: each connection proves the token
+    (Token.admits) before scrcpy's bytes; the video one gets the first byte, the codec, the session
+    and `frames` [(flags, data)]. -> (the listening socket, the thread, what it saw)."""
+    import rungic_services
+    server = socket.create_server(('127.0.0.1', 0))
+    seen = {'admitted': 0}
+
+    def run():
+        conns = []
+        try:
+            for _ in range(2):
+                conn, _ = server.accept()
+                conn.settimeout(5)
+                nc = host.exactly(conn, 32)
+                ns = secrets.token_bytes(32)
+                conn.sendall(ns + rungic_services.proof(token, b'service', host.SOCKET, nc, ns))
+                if host.exactly(conn, 32) != rungic_services.proof(token, b'client', host.SOCKET, nc, ns):
+                    conn.close()
+                    return
+                seen['admitted'] += 1
+                conns.append(conn)
+                if len(conns) == 1:
+                    conn.sendall(b'\0')                      # send_dummy_byte, then the control socket
+            video, control = conns
+            video.sendall(b'h264' + struct.pack('>III', 0x80000000, width, height))
+            for flags, data in frames:
+                video.sendall(struct.pack('>QI', flags, len(data)) + data)
+        except (EOFError, OSError):
+            pass                                               # the client gave up (another token)
+        finally:
+            for conn in conns:
+                conn.close()
+            server.close()
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return server, thread, seen
+
+
+# covers: desktop.rungic-link-gateway-mode/E8
+def test_in_gateway_mode_the_host_takes_the_picture_only_through_the_cable_and_the_token(tmp_path, monkeypatch):
+    """docs/129 §6, as `rungic-gateway screen-host` runs it: its own RemoteSurface Host and login, and
+    scrcpy reached on the port cable.json names (the adb forward to the phone's screen port) after the
+    本机服务 proved the token; not at all while the phone is not plugged in here. Its frames go to the
+    RDP server at the session's size, the config packet ahead of the keyframe."""
+    token = b'Xq3v-0123456789abcdefghijklmnopqrstuvwxyzAB'
+    (tmp_path / 'token').write_bytes(token)
+    cable = tmp_path / 'cable.json'
+    monkeypatch.setenv('RUNGIC_SERVICES_TOKEN_FILE', str(tmp_path / 'token'))
+    monkeypatch.setenv('RUNGIC_SCREEN_CABLE', str(cable))
+    monkeypatch.setenv('RUNGIC_REMOTE_HOST', str(tmp_path / 'rsh/current/bin/remote-surface-host'))
+    monkeypatch.setenv('RUNGIC_ANDROID_HOST_CONFIG', str(tmp_path / 'screen/host.json'))
+    monkeypatch.setenv('RUNGIC_SERVICES_LINK', str(tmp_path / 'no-phone-link.sock'))   # never the phone link
+    cabled = load_host()
+    assert cabled.HOST == tmp_path / 'rsh/current' and cabled.CONFIG == tmp_path / 'screen/host.json'
+    for found in (None, {'adb': 'adb', 'serial': None, 'screen': None}, {'adb': 'adb', 'serial': 'PHONE0000A', 'screen': None},
+                  {'adb': 'adb', 'serial': 'PHONE0000A', 'screen': {'port': 0}}):
+        cable.unlink(missing_ok=True)
+        if found:
+            cable.write_text(json.dumps(found))
+        with pytest.raises(OSError, match='not plugged in'):
+            cabled.Scrcpy.connect()
+    key, delta = b'\0\0\0\1\x65' + os.urandom(3000), b'\0\0\0\1\x41' + os.urandom(300)
+    frames = [(1 << 62, X70_CONFIG), ((1 << 61) | 1000, key), (34000, delta), (68000, delta)]
+    server, thread, seen = services_scrcpy(token, frames)
+    cable.write_text(json.dumps({'adb': 'adb', 'serial': 'PHONE0000A', 'screen': {'port': server.getsockname()[1],
+                                                                            'width': 1264, 'height': 2780}}))
+    session = cabled.Scrcpy(wait=3)
+    assert (session.width, session.height) == (872, 1920) and seen['admitted'] == 2
+    h = android_host(session)
+    h.rsh, h.server, h.generation = Submitted(), None, 4
+    h.pump(session, 4)
+    thread.join(5)
+    assert h.rsh.frames == [(cabled.normalize_annexb_sps(X70_CONFIG) + key, 872, 1920, 1),
+                            (delta, 872, 1920, 0), (delta, 872, 1920, 0)]
+    assert h.rsh.disconnected == [4]                    # the picture ended: so does the viewer
+    session.close()
+    # another token behind the port: nothing usable is sent, scrcpy is never reached
+    server, thread, seen = services_scrcpy(b'another-token-0123456789abcdefghijklmnopqrs', frames)
+    cable.write_text(json.dumps({'adb': 'adb', 'serial': 'PHONE0000A', 'screen': {'port': server.getsockname()[1]}}))
+    with pytest.raises(PermissionError):
+        cabled.Scrcpy.connect()
+    thread.join(5)
+    assert seen['admitted'] == 0
