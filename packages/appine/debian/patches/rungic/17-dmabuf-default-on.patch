@@ -1,0 +1,161 @@
+From: Martin <martin@rungic.local>
+Date: Thu, 24 Dec 2026 13:59:44 +0900
+Subject: feat(android): enable Venus dma-buf emulation by default with =0
+ kill-switch
+
+Rungic runs KDE Plasma Mobile over Appine's Venus GPU backend and needs
+zero-copy Wayland dma-buf presentation enabled out of the box on
+qualifying hosts (such as Adreno 829) instead of requiring a manual
+`adb shell setprop debug.appine.venus.dmabuf 1` on every boot.
+
+`gpu::dmabuf_switch()` now reads `debug.appine.venus.dmabuf` once per
+machine start and delegates parsing to a pure boundary function
+`dmabuf_switch::dmabuf_switch_enabled(value: &[u8]) -> bool`:
+- Unset (`""`) or any value other than `"0"` returns `true`.
+- `"0"` returns `false` as an explicit kill-switch.
+- Non-qualifying hosts (those with native dma-buf extensions or without
+  `VK_ANDROID_external_memory_android_hardware_buffer`) are still
+  filtered by `vkr_physical_device_init_extensions`.
+
+Add host-runnable unit tests in `hosts/android/tests/dmabuf_switch.rs`
+covering unset, `"1"`, `"0"`, and other non-zero values, and update
+`docs/mobile-gpu.md` and `.agents/maps/android/native.md`.
+
+Origin: vendor
+Forwarded: no
+Last-Update: 2026-12-24
+X-Rungic-Status: Pending [Rungic default-on switch for Venus dma-buf emulation; drop or upstream once default flips]
+X-Rungic-Tests: L1: cargo test -p appine-android --test dmabuf_switch (unset_property_enables_dmabuf, one_enables_dmabuf, zero_disables_dmabuf, nonzero_values_enable_dmabuf)
+X-Rungic-Docs: docs/127
+---
+ .agents/maps/android/native.md       |  4 ++--
+ docs/mobile-gpu.md                   |  2 +-
+ hosts/android/src/dmabuf_switch.rs   |  9 +++++++++
+ hosts/android/src/gpu.rs             | 15 ++++++++++++---
+ hosts/android/src/lib.rs             |  1 +
+ hosts/android/tests/dmabuf_switch.rs | 26 ++++++++++++++++++++++++++
+ 6 files changed, 51 insertions(+), 6 deletions(-)
+ create mode 100644 hosts/android/src/dmabuf_switch.rs
+ create mode 100644 hosts/android/tests/dmabuf_switch.rs
+
+diff --git a/.agents/maps/android/native.md b/.agents/maps/android/native.md
+index b4fc2ff..4885385 100644
+--- a/.agents/maps/android/native.md
++++ b/.agents/maps/android/native.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-12-16 (full mapping, 15 claims independently verified; 3 confirmed bugs, 3 hardware/device residuals)
+ >
+-> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: AAudio input streams for guest capture (`VOICE_RECOGNITION`) and the `RECORD_AUDIO` check behind `AudioBackend::capture_access`)
++> Maintained: 2026-12-24 (targeted verification only since the full mapping; latest change: `debug.appine.venus.dmabuf` defaults to enabled on qualifying hosts with `=0` as an explicit kill-switch, parsed by `dmabuf_switch::dmabuf_switch_enabled`)
+ 
+ ## Responsibilities
+ 
+@@ -106,7 +106,7 @@ Browse opens a fresh `Store` per call (live kernels commit on open and suspend d
+ 
+ ### dma-buf emulation over AHB (`dmabuf.{c,h}`, `dmabuf_ahb.{c,h}`, `dmabuf.patch`)
+ 
+-- Off by default. `Native.start` reads `debug.appine.venus.dmabuf` once per machine start (`gpu::dmabuf_switch`, on only for `"1"`) and stores it in `Service.dmabuf`; every context's `GPU_OPEN` carries it in `gpu_request.dmabuf` and `worker.c` copies it to `vkr_context.appine_dmabuf`, so a change (`adb shell setprop debug.appine.venus.dmabuf 1`) takes effect after Appine restarts. The worker reads no properties.
++- On by default on qualifying hosts (`=0` kill-switch). `Native.start` reads `debug.appine.venus.dmabuf` once per machine start (`gpu::dmabuf_switch` -> `dmabuf_switch::dmabuf_switch_enabled`, disabled only when the property is `"0"`) and stores it in `Service.dmabuf`; every context's `GPU_OPEN` carries it in `gpu_request.dmabuf` and `worker.c` copies it to `vkr_context.appine_dmabuf`, so a change (`adb shell setprop debug.appine.venus.dmabuf 0`) takes effect after Appine restarts. The worker reads no properties.
+ - `vkr_physical_device_init_extensions` sets `appine_dmabuf` when `vkr_context.appine_dmabuf == 1` and the host has `VK_ANDROID_external_memory_android_hardware_buffer` but neither `VK_EXT_external_memory_dma_buf` nor `VK_EXT_image_drm_format_modifier`, logs one `appine-venus` line with the received value and whether the host qualifies, then advertises those two (the guest also exposes `VK_KHR_external_memory_fd` once it sees dma-buf); `vkCreateDevice` drops them from the host's extension list again. Every other hook is keyed on `physical_dev->appine_dmabuf`, `image->appine_dmabuf`, `mem->appine_ahb` or `res->appine_ahb`, so with the switch off the decoder takes the same paths as without `dmabuf.patch`. Only `DRM_FORMAT_MOD_LINEAR` is offered, for six single-plane formats plus `R8G8B8A8_SRGB` and `B8G8R8A8_SRGB` on the UNORM AHB formats 1 and 5 (`appine_dmabuf_format`).
+ - `dmabuf.c` is plain C over the Vulkan headers: before a host call it turns DMA_BUF handle types into AHB and `DRM_FORMAT_MODIFIER` tiling into `OPTIMAL` (removing the modifier structs), restores the guest's chain after it, and translates image, format and external-buffer properties back. An SRGB image's host image takes the UNORM format (VUID-VkMemoryAllocateInfo-pNext-02387) with `MUTABLE_FORMAT` and a `VkImageFormatListCreateInfo` of UNORM, SRGB and the guest's view formats (`srgb_views`, at most 64; a mutable guest image without a list keeps none); image format queries ask the host about that image. `dmabuf_ahb.c` holds the NDK and AHB calls.
+ - `gpu/tests/run` (host `cc`; `android.yml` runs it) builds `dmabuf_test` against fake host functions, then builds the vkr sources twice against `decoder/fake_host.c` (an Adreno-like driver and fake AHBs): with the two base patches and with `dmabuf.patch` too. `decoder_test` drives both through the dispatch table like a guest; with `GPU_OPEN` `dmabuf` absent, 0 or 2 its output must equal the base build's, with 1 it must differ and pass its own checks (SRGB images, page-rounded export, blob flags, `vkr_context_import_android_resource`, and failed exports: `fake_host_fail_imports` / `fake_host_fail_allocations` make an image's AHB import or a BLOB allocation fail, the blob must fail, and a `vkFreeMemory` encoded as the guest sends it and run through `vkr_context_submit_cmd` must leave the context alive; `fake_host_blob_memory_types` narrows a BLOB's memory types, as on Adreno 829, and the fake driver refuses an AHB import with any other type: the guest's type 0 must be imported as type 1, and with no equivalent type the export must fail as before). Last, `worker/worker_test` runs `worker.c` and `client.c` over a socket pair against stubbed vkr entry points (compiled with `dmabuf.patch`'s headers) and fake AHBs: blob flags reach `vkr_context_create_resource` only with `dmabuf` 1 (else 1), `GPU_IMPORT` hands the received AHB to `vkr_context_import_android_resource` (refused, empty and switch-off imports fail with `EIO`), and an fd on any other request, or `GPU_IMPORT` without one, ends the connection.
+diff --git a/docs/mobile-gpu.md b/docs/mobile-gpu.md
+index 3b0e0b6..e5058c5 100644
+--- a/docs/mobile-gpu.md
++++ b/docs/mobile-gpu.md
+@@ -12,7 +12,7 @@ For a short command that requires the hardware GPU, prefix the command with `app
+ 
+ The tested workload uses ordinary storage buffers, a compute shader and a fence. Window presentation, OpenGL, OpenCL, external image sharing and PRIME fd exchange require additional interfaces.
+ 
+-The decoder can emulate `VK_EXT_external_memory_dma_buf`, `VK_KHR_external_memory_fd` and `VK_EXT_image_drm_format_modifier` (linear images only) on Android Hardware Buffers for GPUs without native dma-buf support, such as Adreno. This experimental emulation is off by default. Run `adb shell setprop debug.appine.venus.dmabuf 1` to turn it on and `adb shell setprop debug.appine.venus.dmabuf 0` to turn it off. Appine reads the property once when it starts a machine, so the change takes effect after Appine restarts. With the switch on, the render node also accepts shareable blobs and PRIME: a blob exports as a guest dma-buf file with sync-file support, and another context imports it through the decoder. The compositor then also offers `zwp_linux_dmabuf_v1`, so Wayland windows rendered with Vulkan can present their dma-bufs: the display imports the buffer's Android Hardware Buffer as an EGLImage and copies each new frame on the GPU instead of uploading it from the CPU. Run `adb shell setprop debug.appine.display.stats 1` to log which path each frame took (logcat tag `appine`, lines starting `appine-display:`) with the switch off as well; like the switch, it is read when Appine starts a machine. [Decoder patch](../hosts/android/gpu/dmabuf.patch) · [Guest dma-bufs](../core/kernel/src/dmabuf.rs) · [Display import](../hosts/android/src/display/import.rs)
++The decoder can emulate `VK_EXT_external_memory_dma_buf`, `VK_KHR_external_memory_fd` and `VK_EXT_image_drm_format_modifier` (linear images only) on Android Hardware Buffers for GPUs without native dma-buf support, such as Adreno. This emulation is on by default on qualifying hosts. Run `adb shell setprop debug.appine.venus.dmabuf 0` to disable it as a kill-switch, and clear the property or set it to `1` to re-enable it. Appine reads the property once when it starts a machine, so the change takes effect after Appine restarts. With the switch on, the render node also accepts shareable blobs and PRIME: a blob exports as a guest dma-buf file with sync-file support, and another context imports it through the decoder. The compositor then also offers `zwp_linux_dmabuf_v1`, so Wayland windows rendered with Vulkan can present their dma-bufs: the display imports the buffer's Android Hardware Buffer as an EGLImage and copies each new frame on the GPU instead of uploading it from the CPU. Run `adb shell setprop debug.appine.display.stats 1` to log which path each frame took (logcat tag `appine`, lines starting `appine-display:`) with the switch off as well; like the switch, it is read when Appine starts a machine. [Decoder patch](../hosts/android/gpu/dmabuf.patch) · [Guest dma-bufs](../core/kernel/src/dmabuf.rs) · [Display import](../hosts/android/src/display/import.rs)
+ 
+ ## How a submission reaches the phone
+ 
+diff --git a/hosts/android/src/dmabuf_switch.rs b/hosts/android/src/dmabuf_switch.rs
+new file mode 100644
+index 0000000..cd3351e
+--- /dev/null
++++ b/hosts/android/src/dmabuf_switch.rs
+@@ -0,0 +1,9 @@
++//! Parser for the `debug.appine.venus.dmabuf` Android system property.
++
++/// Whether dma-buf emulation is enabled for a `debug.appine.venus.dmabuf` property value.
++///
++/// Enabled by default on qualifying hosts when unset (`b""`) or set to any value other than
++/// `"0"`. Setting `debug.appine.venus.dmabuf=0` acts as an explicit kill-switch.
++pub(crate) fn dmabuf_switch_enabled(value: &[u8]) -> bool {
++    value != b"0"
++}
+diff --git a/hosts/android/src/gpu.rs b/hosts/android/src/gpu.rs
+index 3cad064..1479db9 100644
+--- a/hosts/android/src/gpu.rs
++++ b/hosts/android/src/gpu.rs
+@@ -221,10 +221,19 @@ struct AndroidRenderer {
+     reverse: Option<GpuRoute>,
+ }
+ 
+-/// The decoder's dma-buf emulation switch (gpu/dmabuf.h), off unless
+-/// `debug.appine.venus.dmabuf` is "1". Read once per machine start.
++/// The decoder's dma-buf emulation switch (gpu/dmabuf.h), on by default on qualifying hosts
++/// unless `debug.appine.venus.dmabuf` is `"0"`. Read once per machine start.
+ pub(super) fn dmabuf_switch() -> bool {
+-    property_is_one(c"debug.appine.venus.dmabuf")
++    let mut value = [0u8; libc::PROP_VALUE_MAX as usize];
++    // SAFETY: the name is NUL-terminated and value holds PROP_VALUE_MAX bytes.
++    let len = unsafe {
++        libc::__system_property_get(
++            c"debug.appine.venus.dmabuf".as_ptr(),
++            value.as_mut_ptr().cast::<libc::c_char>(),
++        )
++    };
++    let len = usize::try_from(len).unwrap_or(0).min(value.len());
++    crate::dmabuf_switch::dmabuf_switch_enabled(&value[..len])
+ }
+ 
+ /// Whether the Android system property `name` is "1".
+diff --git a/hosts/android/src/lib.rs b/hosts/android/src/lib.rs
+index ddcd1f2..1c24010 100644
+--- a/hosts/android/src/lib.rs
++++ b/hosts/android/src/lib.rs
+@@ -69,6 +69,7 @@ macro_rules! guarded {
+ 
+ mod audio;
+ mod display;
++mod dmabuf_switch;
+ mod gpu;
+ mod vt;
+ 
+diff --git a/hosts/android/tests/dmabuf_switch.rs b/hosts/android/tests/dmabuf_switch.rs
+new file mode 100644
+index 0000000..a210d5a
+--- /dev/null
++++ b/hosts/android/tests/dmabuf_switch.rs
+@@ -0,0 +1,26 @@
++#[path = "../src/dmabuf_switch.rs"]
++mod dmabuf_switch;
++
++use dmabuf_switch::dmabuf_switch_enabled;
++
++#[test]
++fn unset_property_enables_dmabuf() {
++    assert!(dmabuf_switch_enabled(b""));
++}
++
++#[test]
++fn one_enables_dmabuf() {
++    assert!(dmabuf_switch_enabled(b"1"));
++}
++
++#[test]
++fn zero_disables_dmabuf() {
++    assert!(!dmabuf_switch_enabled(b"0"));
++}
++
++#[test]
++fn nonzero_values_enable_dmabuf() {
++    for value in [&b"2"[..], b"true", b"00", b"10", b"yes"] {
++        assert!(dmabuf_switch_enabled(value), "value={value:?}");
++    }
++}
