@@ -1,0 +1,124 @@
+#!/bin/sh
+# KWin WaylandBackend multiplies --width/--height by --scale for its initial pixel mode
+# (src/backends/wayland/wayland_backend.cpp), so passing physical pixels with scale > 1
+# would oversize the initial surface.
+set -eu
+
+strip_zeros() {
+    val=${1#"${1%%[!0]*}"}
+    if [ -z "$val" ]; then
+        printf '0'
+    else
+        printf '%s' "$val"
+    fi
+}
+
+ini_file=${1:-/mnt/android-wayland/android-display.ini}
+phys_w=720
+phys_h=1600
+ini_scale=""
+
+if [ -f "$ini_file" ] && [ -r "$ini_file" ]; then
+    raw_w=$(sed -n 's/^width=\([0-9][0-9]*\)$/\1/p' "$ini_file" | head -n 1 || :)
+    raw_h=$(sed -n 's/^height=\([0-9][0-9]*\)$/\1/p' "$ini_file" | head -n 1 || :)
+    ini_scale=$(sed -n 's/^scale=\([0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\)$/\1/p' "$ini_file" | head -n 1 || :)
+    if [ -n "$raw_w" ]; then
+        clean_w=$(strip_zeros "$raw_w")
+        if [ "$clean_w" -gt 0 ] 2>/dev/null; then
+            phys_w=$clean_w
+        fi
+    fi
+    if [ -n "$raw_h" ]; then
+        clean_h=$(strip_zeros "$raw_h")
+        if [ "$clean_h" -gt 0 ] 2>/dev/null; then
+            phys_h=$clean_h
+        fi
+    fi
+fi
+
+parse_scale_100() {
+    val=$1
+    case "$val" in
+        ''|*[!0-9.]*|*.*.*)
+            return 1
+            ;;
+    esac
+    int_part=${val%%.*}
+    frac_part=""
+    case "$val" in
+        *.*)
+            frac_part=${val#*.}
+            ;;
+    esac
+    if [ -z "$int_part" ]; then
+        int_part=0
+    fi
+    case "${#frac_part}" in
+        0) frac_2=0 ;;
+        1) frac_2=$((frac_part * 10)) ;;
+        *)
+            d1=$(printf '%s' "$frac_part" | cut -c1)
+            d2=$(printf '%s' "$frac_part" | cut -c2)
+            frac_2=$((d1 * 10 + d2))
+            ;;
+    esac
+    int_clean=$(strip_zeros "$int_part")
+    total=$((int_clean * 100 + frac_2))
+    if [ "$total" -le 0 ]; then
+        return 1
+    fi
+    if [ "$total" -lt 100 ]; then
+        total=100
+    elif [ "$total" -gt 400 ]; then
+        total=400
+    fi
+    printf '%d' "$total"
+}
+
+format_scale() {
+    s100=$1
+    whole=$((s100 / 100))
+    rem=$((s100 % 100))
+    if [ "$rem" -eq 0 ]; then
+        printf '%d' "$whole"
+    elif [ $((rem % 10)) -eq 0 ]; then
+        printf '%d.%d' "$whole" $((rem / 10))
+    else
+        printf '%d.%02d' "$whole" "$rem"
+    fi
+}
+
+scale_100=""
+if [ -n "${RAP_DISPLAY_SCALE:-}" ]; then
+    scale_100=$(parse_scale_100 "$RAP_DISPLAY_SCALE" 2>/dev/null || :)
+fi
+if [ -z "$scale_100" ] && [ -n "$ini_scale" ]; then
+    scale_100=$(parse_scale_100 "$ini_scale" 2>/dev/null || :)
+fi
+if [ -z "$scale_100" ]; then
+    if [ "$phys_w" -lt "$phys_h" ]; then
+        min_edge=$phys_w
+    else
+        min_edge=$phys_h
+    fi
+    steps=$(( (min_edge * 20) / 360 ))
+    scale_100=$((steps * 5))
+    if [ "$scale_100" -lt 100 ]; then
+        scale_100=100
+    elif [ "$scale_100" -gt 400 ]; then
+        scale_100=400
+    fi
+fi
+
+logical_w=$(( (phys_w * 100 + scale_100 / 2) / scale_100 ))
+logical_h=$(( (phys_h * 100 + scale_100 / 2) / scale_100 ))
+if [ "$logical_w" -lt 1 ]; then
+    logical_w=1
+fi
+if [ "$logical_h" -lt 1 ]; then
+    logical_h=1
+fi
+scale_str=$(format_scale "$scale_100")
+
+printf 'phys_width=%d\nphys_height=%d\nwidth=%d\nheight=%d\nscale=%s\n' \
+    "$phys_w" "$phys_h" "$logical_w" "$logical_h" "$scale_str"

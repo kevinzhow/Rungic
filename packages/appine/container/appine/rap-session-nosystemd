@@ -1,13 +1,7 @@
 #!/bin/sh
-# Rungic's Plasma Mobile session in a container whose PID 1 is not systemd (Appine experiment).
-# Run as root. Does what Rungic's system units do (system bus, the runtime directory logind would
-# make, the shared directory, PulseAudio), probes Venus/Zink GPU readiness, then runs Rungic's own
-# session script as uid 1000.
 # Without a systemd user manager startplasma takes Plasma's classic boot: plasma_session starts
-# "kwin_wayland_wrapper --xwayland" by name, so a wrapper earlier in PATH turns that into Rungic's
-# KWin on the Android host (desktop/kwin), as plasma-kwin_wayland.service's override does.
-# Argument: android-host (default, Rungic's backend) or nested (the same wrapper without
-# --android-host: KWin's stock nested Wayland backend), to compare the two backends.
+# "kwin_wayland_wrapper --xwayland" by name, so /usr/local/bin/kwin_wayland_wrapper dispatches to
+# android-host (desktop/kwin) or nested (rap-display-scale + stock nested Wayland backend).
 set -eu
 backend=${1:-android-host}
 uid=1000
@@ -27,9 +21,20 @@ mountpoint -q "$home/Shared" || mount --bind /mnt/android-shared "$home/Shared"
 mkdir -p /var/lib/rungic-host
 [ -s /var/lib/rungic-host/audio-cookie ] || head -c 256 /dev/urandom > /var/lib/rungic-host/audio-cookie
 chown $uid:$uid /var/lib/rungic-host/audio-cookie && chmod 0600 /var/lib/rungic-host/audio-cookie
-# desktop/kwin with the arguments plasma_session adds (--xwayland) passed through.
-sed 's|--no-lockscreen$|--no-lockscreen "$@"|' /usr/libexec/rungic-plasma-kwin > /usr/local/libexec/rap-kwin
-[ "$backend" = android-host ] || sed -i 's| --android-host||' /usr/local/libexec/rap-kwin
+if [ "$backend" = android-host ]; then
+    sed 's|--no-lockscreen$|--no-lockscreen "$@"|' /usr/libexec/rungic-plasma-kwin > /usr/local/libexec/rap-kwin
+else
+    cat <<'EOF' > /usr/local/libexec/rap-kwin
+#!/bin/sh
+set -eu
+scale_vars=$(/usr/local/libexec/rap-display-scale /mnt/android-wayland/android-display.ini)
+eval "$scale_vars"
+[ ! -f /etc/plasma/gpu-env ] || . /etc/plasma/gpu-env
+export KWIN_IM_SHOW_ALWAYS=1
+exec /usr/bin/kwin_wayland_wrapper --wayland-display=/mnt/android-wayland/wayland-0 \
+    --width="$width" --height="$height" --scale="$scale" --no-lockscreen "$@"
+EOF
+fi
 cat <<'EOF' > /usr/local/bin/kwin_wayland_wrapper
 #!/bin/sh
 set -eu
@@ -111,7 +116,12 @@ fi
 exec "$kwin_bin" "$@"
 EOF
 chmod 0755 /usr/local/libexec/rap-kwin /usr/local/bin/kwin_wayland_wrapper
-echo "rap-session: KWin backend $backend: $(tail -2 /usr/local/libexec/rap-kwin | tr -s ' \\\n' ' ')" > "$log/launcher.log"
+if [ "$backend" = nested ] && [ -x /usr/local/libexec/rap-display-scale ]; then
+    scale_summary=$(/usr/local/libexec/rap-display-scale /mnt/android-wayland/android-display.ini | tr '\n' ' ')
+    echo "rap-session: KWin backend $backend ($scale_summary): $(tail -2 /usr/local/libexec/rap-kwin | tr -s ' \\\n' ' ')" > "$log/launcher.log"
+else
+    echo "rap-session: KWin backend $backend: $(tail -2 /usr/local/libexec/rap-kwin | tr -s ' \\\n' ' ')" > "$log/launcher.log"
+fi
 
 case "${RAP_GPU_MODE:-}" in
     gpu|sw)
@@ -145,6 +155,9 @@ fi
 if [ -n "${RAP_GPU_MODE:-}" ]; then
     set -- "$@" "RAP_GPU_MODE=$RAP_GPU_MODE"
 fi
+if [ -n "${RAP_DISPLAY_SCALE:-}" ]; then
+    set -- "$@" "RAP_DISPLAY_SCALE=$RAP_DISPLAY_SCALE"
+fi
 
 exec setpriv --reuid=$uid --regid=$uid --init-groups --reset-env \
     env "$@" sh -c '
@@ -152,5 +165,8 @@ set -eu
 dbus-daemon --session --address=unix:path=$XDG_RUNTIME_DIR/bus --fork --nopidfile
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 pulseaudio --daemonize=yes --exit-idle-time=-1 --log-target=file:/var/log/rap-session/pulse.log -nF /etc/plasma/pulse.pa || echo "rap-session: PulseAudio did not start"
+if [ -x /usr/local/libexec/rap-plasmashell-watchdog ]; then
+    /usr/local/libexec/rap-plasmashell-watchdog "$$" >> /var/log/rap-session/launcher.log 2>&1 &
+fi
 exec /usr/libexec/rungic-plasma-session > /var/log/rap-session/session.log 2>&1
 '

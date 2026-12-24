@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import re
 import signal
+import socket
 import stat
 import subprocess
 import time
@@ -12,8 +13,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CONTAINER_DIR = ROOT / "packages/appine/container"
 APPINE_DIR = CONTAINER_DIR / "appine"
+DISPLAY_SCALE = APPINE_DIR / "rap-display-scale"
 GPU_ENV = APPINE_DIR / "gpu-env"
 GPU_PROBE = APPINE_DIR / "rap-gpu-probe"
+WATCHDOG = APPINE_DIR / "rap-plasmashell-watchdog"
 SESSION_SCRIPT = APPINE_DIR / "rap-session-nosystemd"
 DOCKERFILE = CONTAINER_DIR / "Dockerfile"
 
@@ -461,23 +464,303 @@ def test_rap_session_tz_and_gpu_mode_passthrough(tmp_path):
             if "=" in line
         )
 
-    with_tz = run_passthrough({"TZ": "Asia/Shanghai", "RAP_GPU_MODE": "gpu"})
+    with_tz = run_passthrough({
+        "TZ": "Asia/Shanghai",
+        "RAP_GPU_MODE": "gpu",
+        "RAP_DISPLAY_SCALE": "3.5",
+    })
     assert with_tz["TZ"] == "Asia/Shanghai"
     assert with_tz["RAP_GPU_MODE"] == "gpu"
+    assert with_tz["RAP_DISPLAY_SCALE"] == "3.5"
     assert "HOST_SECRET" not in with_tz
 
     without_tz = run_passthrough({})
     assert "TZ" not in without_tz
     assert "RAP_GPU_MODE" not in without_tz
+    assert "RAP_DISPLAY_SCALE" not in without_tz
     assert "HOST_SECRET" not in without_tz
 
-    empty_tz = run_passthrough({"TZ": "", "RAP_GPU_MODE": ""})
+    empty_tz = run_passthrough({"TZ": "", "RAP_GPU_MODE": "", "RAP_DISPLAY_SCALE": ""})
     assert "TZ" not in empty_tz
     assert "RAP_GPU_MODE" not in empty_tz
+    assert "RAP_DISPLAY_SCALE" not in empty_tz
+
+
+def _run_display_scale(
+    ini_path: Path,
+    extra_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    env = {"PATH": "/usr/bin:/bin", **(extra_env or {})}
+    proc = subprocess.run(
+        [str(DISPLAY_SCALE), str(ini_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=5,
+    )
+    return dict(
+        line.split("=", 1)
+        for line in proc.stdout.strip().splitlines()
+        if "=" in line
+    )
+
+
+def test_display_scale_handset_defaults_and_anti_oom_bounds(tmp_path):
+    cases = [
+        ("width=1264\nheight=2780\n", "3.5", 361, 794, 1264, 2780),
+        ("width=2780\nheight=1264\n", "3.5", 794, 361, 2780, 1264),
+        ("width=1080\nheight=2400\n", "3", 360, 800, 1080, 2400),
+        ("width=1440\nheight=3120\n", "4", 360, 780, 1440, 3120),
+        ("width=720\nheight=1600\n", "2", 360, 800, 720, 1600),
+        ("width=320\nheight=480\n", "1", 320, 480, 320, 480),
+    ]
+    for idx, (ini_text, exp_scale, exp_w, exp_h, exp_pw, exp_ph) in enumerate(cases):
+        ini = tmp_path / f"display-{idx}.ini"
+        ini.write_text(ini_text)
+        res = _run_display_scale(ini)
+        assert res["scale"] == exp_scale
+        assert int(res["width"]) == exp_w
+        assert int(res["height"]) == exp_h
+        assert int(res["phys_width"]) == exp_pw
+        assert int(res["phys_height"]) == exp_ph
+        # KWin WaylandBackend computes pixelSize = outputSize * outputScale; verify it never
+        # balloons past the physical display size.
+        scale_f = float(res["scale"])
+        assert round(int(res["width"]) * scale_f) <= exp_pw + 2
+        assert round(int(res["height"]) * scale_f) <= exp_ph + 2
+
+
+def test_display_scale_overrides_and_malformed_inputs(tmp_path):
+    missing = _run_display_scale(tmp_path / "missing.ini")
+    assert missing == {
+        "phys_width": "720",
+        "phys_height": "1600",
+        "width": "360",
+        "height": "800",
+        "scale": "2",
+    }
+
+    ini = tmp_path / "explicit.ini"
+    ini.write_text("width=1264\nheight=2780\nscale=3.25\n")
+    res_ini = _run_display_scale(ini)
+    assert res_ini["scale"] == "3.25"
+    assert int(res_ini["width"]) == 389
+    assert int(res_ini["height"]) == 855
+
+    res_env = _run_display_scale(ini, {"RAP_DISPLAY_SCALE": "2.5"})
+    assert res_env["scale"] == "2.5"
+    assert int(res_env["width"]) == 506
+    assert int(res_env["height"]) == 1112
+
+    res_low = _run_display_scale(ini, {"RAP_DISPLAY_SCALE": "0.5"})
+    assert res_low["scale"] == "1"
+    assert int(res_low["width"]) == 1264
+
+    res_high = _run_display_scale(ini, {"RAP_DISPLAY_SCALE": "9.0"})
+    assert res_high["scale"] == "4"
+    assert int(res_high["width"]) == 316
+
+    res_bad_env = _run_display_scale(ini, {"RAP_DISPLAY_SCALE": "not-a-scale"})
+    assert res_bad_env["scale"] == "3.25"
+
+    bad_ini = tmp_path / "bad.ini"
+    bad_ini.write_text("width=0\nheight=abc\nscale=0.0\n")
+    res_bad_ini = _run_display_scale(bad_ini)
+    assert res_bad_ini["scale"] == "2"
+    assert int(res_bad_ini["width"]) == 360
+    assert int(res_bad_ini["height"]) == 800
+
+    octal_ini = tmp_path / "leading-zeros.ini"
+    octal_ini.write_text("width=0800\nheight=0720\n")
+    res_octal = _run_display_scale(octal_ini)
+    assert res_octal["phys_width"] == "800"
+    assert res_octal["phys_height"] == "720"
+    assert res_octal["scale"] == "2"
+    assert int(res_octal["width"]) == 400
+    assert int(res_octal["height"]) == 360
+
+
+def test_nested_rap_kwin_heredoc_uses_display_scale_and_valid_shell(tmp_path):
+    text = SESSION_SCRIPT.read_text()
+    match = re.search(
+        r"cat <<'EOF' > /usr/local/libexec/rap-kwin\n(.*?)\nEOF\n",
+        text,
+        re.DOTALL,
+    )
+    assert match is not None, "nested rap-kwin heredoc not found in rap-session-nosystemd"
+    script = tmp_path / "rap-kwin"
+    script.write_text(match.group(1) + "\n")
+    subprocess.run(["sh", "-n", str(script)], check=True)
+    assert "/usr/local/libexec/rap-display-scale" in match.group(1)
+    assert '--width="$width" --height="$height" --scale="$scale"' in match.group(1)
+    assert "--android-host" not in match.group(1)
+
+
+def test_plasmashell_watchdog_recovers_after_kwin_restart_and_exits_on_zombie_session(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    sock_path = run_dir / "wayland-0"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(sock_path))
+    srv.listen(1)
+
+    session_proc = subprocess.Popen(["sleep", "30"])
+    shell_flag = tmp_path / "shell-alive"
+    kwin_flag = tmp_path / "kwin-alive"
+    output_state_file = tmp_path / "output-state"
+    respawn_log = tmp_path / "respawns.log"
+    session_log = tmp_path / "session.log"
+
+    shell_flag.write_text("1")
+    kwin_flag.write_text("1")
+    output_state_file.write_text("0")
+
+    fake_shell = tmp_path / "fake-plasmashell"
+    fake_shell.write_text(
+        f"""#!/bin/sh
+printf 'respawn args=%s shell=%s wayland=%s xdg_cfg=%s\\n' "$*" "${{PLASMA_DEFAULT_SHELL:-}}" "${{WAYLAND_DISPLAY:-}}" "${{XDG_CONFIG_DIRS:-}}" >> "{respawn_log}"
+printf '1' > "{shell_flag}"
+"""
+    )
+    fake_shell.chmod(0o755)
+
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "XDG_RUNTIME_DIR": str(run_dir),
+        "RAP_WAYLAND_SOCKET": str(sock_path),
+        "RAP_SESSION_ENV": str(tmp_path / "missing-session.env"),
+        "RAP_GPU_ENV": str(tmp_path / "missing-gpu-env"),
+        "RAP_SESSION_LOG": str(session_log),
+        "RAP_PLASMASHELL_BIN": str(fake_shell),
+        "RAP_WATCHDOG_POLL_SEC": "0.05",
+        "RAP_WATCHDOG_BOOT_POLL_SEC": "0.05",
+        "RAP_WATCHDOG_OUTPUT_WAIT_SEC": "0.02",
+        "RAP_WATCHDOG_OUTPUT_WAIT_ITERS": "3",
+        "RAP_WATCHDOG_RAPID_SEC": "1",
+        "RAP_WATCHDOG_MAX_RAPID": "3",
+        "RAP_WATCHDOG_MAX_BACKOFF_SEC": "0",
+        "RAP_WATCHDOG_CHECK_KWIN_CMD": f'test -f "{kwin_flag}"',
+        "RAP_WATCHDOG_CHECK_SHELL_CMD": f'test -f "{shell_flag}"',
+        "RAP_WATCHDOG_CHECK_OUTPUT_CMD": f'exit $(cat "{output_state_file}")',
+    }
+    wd = subprocess.Popen(
+        [str(WATCHDOG), str(session_proc.pid)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        time.sleep(0.15)
+        assert not respawn_log.exists(), "watchdog must not respawn while plasmashell is alive"
+
+        kwin_flag.unlink()
+        shell_flag.unlink()
+        time.sleep(0.15)
+        assert not respawn_log.exists(), "watchdog must not respawn while kwin_wayland is absent"
+
+        # KWin returns with 0 screens (detached): must keep waiting without spawning or counting a crash.
+        output_state_file.write_text("2")
+        kwin_flag.write_text("1")
+        time.sleep(0.25)
+        assert not respawn_log.exists(), "watchdog must not respawn while KWin reports 0 screens"
+
+        output_state_file.write_text("0")
+        deadline = time.monotonic() + 3.0
+        while not respawn_log.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert respawn_log.exists(), "watchdog did not respawn plasmashell after KWin recovered"
+        lines = respawn_log.read_text().splitlines()
+        assert len(lines) == 1
+        assert "args=--no-respawn" in lines[0]
+        assert "shell=org.kde.plasma.mobileshell" in lines[0]
+        assert "wayland=wayland-0" in lines[0]
+        assert not lines[0].endswith(":")
+
+        # Leave session_proc unreaped (zombie Z state) to verify container PID 1 behavior.
+        session_proc.terminate()
+        stdout, _ = wd.communicate(timeout=3)
+        assert wd.returncode == 0
+        assert "respawning" in stdout
+    finally:
+        if wd.poll() is None:
+            wd.kill()
+            wd.wait()
+        if session_proc.poll() is None:
+            session_proc.kill()
+        session_proc.wait()
+        srv.close()
+
+
+def test_plasmashell_watchdog_stops_after_bounded_rapid_crash_loop(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    sock_path = run_dir / "wayland-0"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(sock_path))
+    srv.listen(1)
+
+    session_proc = subprocess.Popen(["sleep", "30"])
+    boot_flag = tmp_path / "boot-once"
+    boot_flag.write_text("1")
+    respawn_log = tmp_path / "respawns.log"
+
+    check_shell = (
+        f'if [ -f "{boot_flag}" ]; then rm -f "{boot_flag}"; exit 0; else exit 1; fi'
+    )
+    fake_shell = tmp_path / "crashing-plasmashell"
+    fake_shell.write_text(
+        f"""#!/bin/sh
+printf 'crash\\n' >> "{respawn_log}"
+exit 1
+"""
+    )
+    fake_shell.chmod(0o755)
+
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "XDG_RUNTIME_DIR": str(run_dir),
+        "RAP_WAYLAND_SOCKET": str(sock_path),
+        "RAP_SESSION_ENV": str(tmp_path / "missing-session.env"),
+        "RAP_GPU_ENV": str(tmp_path / "missing-gpu-env"),
+        "RAP_SESSION_LOG": str(tmp_path / "session.log"),
+        "RAP_PLASMASHELL_BIN": str(fake_shell),
+        "RAP_WATCHDOG_POLL_SEC": "0.05",
+        "RAP_WATCHDOG_BOOT_POLL_SEC": "0.05",
+        "RAP_WATCHDOG_OUTPUT_WAIT_SEC": "0.02",
+        "RAP_WATCHDOG_OUTPUT_WAIT_ITERS": "2",
+        "RAP_WATCHDOG_RAPID_SEC": "30",
+        "RAP_WATCHDOG_MAX_RAPID": "3",
+        "RAP_WATCHDOG_MAX_BACKOFF_SEC": "0",
+        "RAP_WATCHDOG_CHECK_KWIN_CMD": "true",
+        "RAP_WATCHDOG_CHECK_SHELL_CMD": check_shell,
+        "RAP_WATCHDOG_CHECK_OUTPUT_CMD": "true",
+    }
+    try:
+        proc = subprocess.run(
+            [str(WATCHDOG), str(session_proc.pid)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        assert proc.returncode == 1
+        assert "stopping recovery" in proc.stdout
+        assert len(respawn_log.read_text().splitlines()) == 3
+    finally:
+        if session_proc.poll() is None:
+            session_proc.kill()
+            session_proc.wait()
+        srv.close()
 
 
 def test_container_files_permissions_and_dockerfile_contract():
+    assert stat.S_IMODE(DISPLAY_SCALE.stat().st_mode) & 0o111
     assert stat.S_IMODE(GPU_PROBE.stat().st_mode) & 0o111
+    assert stat.S_IMODE(WATCHDOG.stat().st_mode) & 0o111
     assert stat.S_IMODE(SESSION_SCRIPT.stat().st_mode) & 0o111
 
     dockerfile = DOCKERFILE.read_text()
@@ -490,7 +773,9 @@ def test_container_files_permissions_and_dockerfile_contract():
         "COPY appine/gpu-env /etc/plasma/gpu-env",
         "COPY appine/gpu-env-gpu /etc/plasma/gpu-env-gpu",
         "COPY appine/gpu-env-sw /etc/plasma/gpu-env-sw",
+        "COPY appine/rap-display-scale /usr/local/libexec/rap-display-scale",
         "COPY appine/rap-gpu-probe /usr/local/libexec/rap-gpu-probe",
+        "COPY appine/rap-plasmashell-watchdog /usr/local/libexec/rap-plasmashell-watchdog",
         "COPY appine/rap-session-nosystemd /usr/local/libexec/rap-session-nosystemd",
     ):
         assert expected_copy in dockerfile
