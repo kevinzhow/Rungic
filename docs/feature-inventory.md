@@ -4,7 +4,7 @@
 
 以产品功能和用户场景为骨架：每条功能是用户能感知的一件事；“体验”是它必须做到的，每条都标明由什么检查（自动测试、实机验收、人工验证或已登记的缺口）。数据在 `quality/`，规则见 [quality/README.md](../quality/README.md)。
 
-共 171 条功能、790 条体验，其中 741 条有检查。
+共 170 条功能、781 条体验，其中 724 条有检查。
 
 ## Agent 能力
 
@@ -2539,15 +2539,15 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 #### 电脑配对与连接（Rungic Link 手机网关）（实验）
 
-`desktop.rungic-link` · Linux 系统功能 — 手机容器里的 rungic-link 网关在 47390 端口（可配置）用 TLS 1.3 和 ALPN 接待已配对的电脑：数字比较配对，之后经已有的平台桥、CallDaemon 和 rungic-remote 提供短信、电话、通话音频和远程桌面。电脑端应用另行实现。第一片的推送由网关轮询代替（短信 3 秒、通话 1 秒）。第二片加局域网发现（安卓 NSD，经平台桥注册）、pasta 转发网关端口和 SwiftWire 组网入站的 rungic-link-mesh。
+`desktop.rungic-link` · Linux 系统功能 — 手机容器里的 rungic-link 网关在 47390 端口（可配置）用 TLS 1.3 和 ALPN 接待已配对的电脑：数字比较配对，之后经已有的平台桥、CallDaemon 和 rungic-remote 提供短信、电话、通话音频和远程桌面。电脑端应用另行实现。第一片的推送由网关轮询代替（短信 3 秒、通话 1 秒）。第二片加局域网发现（安卓 NSD，经平台桥注册）、pasta 转发网关端口和 SwiftWire 组网入站的 rungic-link-mesh。网关、电脑端和它们的测试在 kevinzhow/rungic-link（packages/rungic-link 固定版本，docs/123）；本仓库是手机这一侧的系统部件。
 
 经由接口：`platform-bridge`、`telephony`、`device-backend`
 
-- **E1** 配对用数字比较：两端显示同一个 6 位数字，手机和电脑都点“一致”才记住电脑，并只给勾选的能力。承诺不符、手机拒绝、120 秒超时都不配对；手机不在配对模式时拒绝；同一来源 10 分钟内失败 3 次后暂停配对 10 分钟。（单元测试）
-- **E2** 只有配对过的电脑能用控制、音频和远程桌面连接：未配对的证书在 TLS 握手时被拒，不带证书的连接收到 not_paired；每个请求和每条流都按允许的能力检查；在手机上移除一台电脑，它的所有连接立刻断开。默认只在容器自己的网络里监听。（单元测试）
-- **E3** 控制连接一行一个 JSON：连上先收到 hello（名称、端口、能力、设备状态）；坏行回 invalid 不断开，超过 1 MiB 的行断开；30 秒无数据发 ping，90 秒无数据断开。端口来自配置，默认 47390。（单元测试）
-- **E4** 在电脑上看短信会话、读某个号码的短信、发短信；短信和会话带手机通讯录里的名字，电脑把打开的会话里收到的未读短信在手机上标为已读，手机没标上就报错。发送结果与 rungic-sms 相同，不自动重试；日志和 actions.log 不记短信正文，只记时间、电脑和号码。（单元测试）
-- **E5** 在电脑上看通话、拨号、接听、挂断和按键，紧急号码被拒绝；新短信、通话状态和设备状态推送到已允许的电脑，每条只推一次。（单元测试）
+- **E1** 配对用数字比较：两端显示同一个 6 位数字，手机和电脑都点“一致”才记住电脑，并只给勾选的能力。承诺不符、手机拒绝、120 秒超时都不配对；手机不在配对模式时拒绝；同一来源 10 分钟内失败 3 次后暂停配对 10 分钟。（缺口：网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。）
+- **E2** 只有配对过的电脑能用控制、音频和远程桌面连接：未配对的证书在 TLS 握手时被拒，不带证书的连接收到 not_paired；每个请求和每条流都按允许的能力检查；在手机上移除一台电脑，它的所有连接立刻断开。默认只在容器自己的网络里监听。（缺口：网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。）
+- **E3** 控制连接一行一个 JSON：连上先收到 hello（名称、端口、能力、设备状态）；坏行回 invalid 不断开，超过 1 MiB 的行断开；30 秒无数据发 ping，90 秒无数据断开。端口来自配置，默认 47390。（缺口：网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。）
+- **E4** 在电脑上看短信会话、读某个号码的短信、发短信；短信和会话带手机通讯录里的名字，电脑把打开的会话里收到的未读短信在手机上标为已读，手机没标上就报错。发送结果与 rungic-sms 相同，不自动重试；日志和 actions.log 不记短信正文，只记时间、电脑和号码。（缺口：网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。）
+- **E5** 在电脑上看通话、拨号、接听、挂断和按键，紧急号码被拒绝；新短信、通话状态和设备状态推送到已允许的电脑，每条只推一次。（缺口：网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。）
 - **E6** 电脑开远程桌面时拿到 RDP 账号、密码、证书指纹和手机屏幕此刻的尺寸与缩放（读不到时不给、不猜），rl-rdp 原样转发到本机 3390；rl-audio 把一路通话的 24 kHz PCM 与 CallDaemon 双向转接。开之前手机亮屏、收起不需验证的锁屏并把 Rungic 调到前台，锁屏要 PIN 时电脑提示直接在键盘上输 PIN，逐键转给手机锁屏（不存、不记日志），解开后直接进桌面；其他原因到不了前台时说明原因而不给冻住的画面；再结束 KWin 里残留的触摸点，不点到任何东西，电脑的点击不会被残留的触摸挡住；连接期间手机屏幕保持常亮。（单元测试、系统测试）
 - **E7** 从局域网和 SwiftWire 组网连到手机网关，真实来电时电脑在 1 秒左右收到 call.state，接管通话声音后对方听得清。（缺口：还没有电脑端应用，尚无实机验收场景；离线只测了经替身的同一条路径（E2–E6）和两条入站各自的部件（E8、E9）。；只能在手机上看：入站经安卓侧 pasta 的端口转发（E8）和 rungic-link-mesh（E9）；来电、通话音频与短信推送的时延依赖真实蜂窝网络和 CallDaemon，替身测不到。）
 - **E8** 局域网：Linux 用独立网络时，电脑在局域网里按 `_rungic-link._tcp` 找到手机（TXT v=1、手机 id 前 16 位、名称），经安卓侧 pasta 转发的网关端口连上。转发的端口就是网关配置的端口（1024–65535，否则 47390），pasta 下次启动时生效；网关停止时注销，平台桥不在时网关照常运行、只是不能被发现。共享安卓网络时网关只听 127.0.0.1，不注册也不能从局域网连。（单元测试；只能在手机上看：NSD 由 Rungic 应用的 NsdManager 在安卓网络上注册，pasta 的转发在安卓网络命名空间里监听；电脑能否发现、能否连上只能在手机和局域网上看。）
@@ -2570,13 +2570,13 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 经由接口：`device-backend`
 
-- **E1** android 是单独的能力，配对时不默认勾选（命令行单独问），之后用 `rungic-link allow/deny <电脑> android` 开关；停掉时这台电脑的连接立刻断开。没有它的电脑在 desktop.screens 里看不到 Android，desktop.session 和 rl-rdp 的 Android 都回 not_granted。（单元测试）
+- **E1** android 是单独的能力，配对时不默认勾选（命令行单独问），之后用 `rungic-link allow/deny <电脑> android` 开关；停掉时这台电脑的连接立刻断开。没有它的电脑在 desktop.screens 里看不到 Android，desktop.session 和 rl-rdp 的 Android 都回 not_granted。（缺口：网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。）
 - **E2** 每条 rl-rdp {"screen":"android"} 前网关请设备后端 screen-start（profile lan：长边 1920、90 fps、8 Mb/s、锁定 90 Hz 刷新率；mesh：1600、30 fps、4 Mb/s；只收这两档，不收命令行；两档均设 operating-rate:int=240,color-standard:int=4）；服务端只接受 root 和 uid 1000 的连接（独立网络时经 rungic-own-network 转发同名抽象 socket），一次一位观看者，观看者走了它就退出并恢复屏幕电源与刷新率，设备后端同时持久化刷新率基线并在停止或开机无活跃会话时兜底恢复，防止异常重启卡在 90 Hz。打开即唤醒手机屏幕。（单元测试）
-- **E3** desktop.screens 给出 Android 的状态 awake / asleep / locked / unavailable，亮灭屏和锁屏变化经设备后端的 display 主题推送 screens.state。电脑上：休眠时不显示旧画面，显示“Android 已休眠”和“唤醒并查看”；有 PIN 的锁屏照实显示，顶上一条“Android 已锁定”，“输入密码”沿用 Linux 桌面的逐键 PIN 输入（不存、不记日志）。（单元测试；只能在手机上看：画面、注入、亮灭屏与锁屏广播只在手机上有；离线只测网关一侧（替身设备后端）和补丁后的服务端参数。）
+- **E3** desktop.screens 给出 Android 的状态 awake / asleep / locked / unavailable，亮灭屏和锁屏变化经设备后端的 display 主题推送 screens.state。电脑上：休眠时不显示旧画面，显示“Android 已休眠”和“唤醒并查看”；有 PIN 的锁屏照实显示，顶上一条“Android 已锁定”，“输入密码”沿用 Linux 桌面的逐键 PIN 输入（不存、不记日志）。（缺口：网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。；只能在手机上看：画面、注入、亮灭屏与锁屏广播只在手机上有；离线只测网关一侧（替身设备后端）和补丁后的服务端参数。）
 - **E4** 画面右侧一列按钮如 Android 模拟器：电源、音量 +/−、旋转、返回、主屏幕、最近任务、菜单、文件；按下与松开分开发，按住即长按。快捷键照模拟器的 macOS 默认键位：⌘⌫ 返回、⌘⇧H 主屏幕、⌘O 最近任务、⌘M 菜单、⌘P 电源、⌘= / ⌘- 音量、⌘← / ⌘→ 旋转；原有 F1–F3、Esc、右键、中键照旧。键经 RDP 的 PC 多媒体扫描码，旋转经 rl-ctl android.rotate（scrcpy ROTATE_DEVICE，竖横切换）。（单元测试；只能在手机上看：扫描码能否经 RemoteSurface 的 RDP 服务原样到 Host、旋转后画面尺寸是否跟上，要在手机上核对。）
 - **E5** 电脑键盘：产生字符的键（不带 ⌘/Ctrl）交给 Mac 输入法，提交的文字（中文、表情、⌥ 组合出的字母、非美式布局）以 RDP Unicode 发出，Host 30 ms 内攒成一段：全 ASCII 走 scrcpy INJECT_TEXT，否则经剪贴板粘贴；组字时所有键归输入法。⌘ 用到时才当 Ctrl 发（⌘ 单按不发），⌘ 抬起时一并松开和它同按的键；Shift/Alt 也只随需要它们的键发出。向前删除、Insert、Caps Lock、F1–F12、小键盘、打印屏幕补齐；按住的键带递增的 repeat。画面持有焦点时带 ⌘ 的键先给画面，只留 ⌘Q、⌘H、⌘⌥H、⌘,、⌘` 和 ⌃⌘F 给系统。（单元测试；只能在手机上看：Mac 输入法候选窗、菜单键截获和 ⌘ 组合的抬起只在 Mac 上有。）
 - **E6** 剪贴板只在远程桌面的 Android 开着时双向同步纯文本：手机一变 scrcpy 发 CLIPBOARD，经 Host 的本机控制口（0600、同 uid）和网关只推给正在看的那台电脑（android.clipboard），电脑写进剪贴板且不回发；电脑看 NSPasteboard.changeCount，变了才读文字经 android.clipboard.set 发给手机（scrcpy SET_CLIPBOARD），超过 256 KiB 不发；⌘V 先放进手机再粘贴。打开时不对齐两边，日志不记内容，RDP 剪贴板镜像对 Android 关掉。（单元测试）
-- **E7** 文件拖到 Android 画面上：.apk 以 Android Shell 身份 pm install -r -t -S 安装，其他文件存进 /sdcard/Download（重名加 ` (1)`），窗口底部显示进度与结果（失败带 pm 的原因）；工具栏“文件”面板从 /sdcard 浏览，“存到 Mac”存进“下载”（重名加序号，未传完不留文件）并可在 Finder 中显示。传输走新的 rl-file/1（能力 android，一条连接一次），设备后端 files-list/read/write：读以 root 读 /data/media/0，写以 su 2000 经 /storage/emulated/0；不进 Android/data、Android/obb，不收 ..；actions.log 只记方向、目标和字节数。（单元测试；只能在手机上看：Shell 写入、pm install 和 Mac 沙盒里的拖放、“下载”文件夹要在实机上核对。）
+- **E7** 文件拖到 Android 画面上：.apk 以 Android Shell 身份 pm install -r -t -S 安装，其他文件存进 /sdcard/Download（重名加 ` (1)`），窗口底部显示进度与结果（失败带 pm 的原因）；工具栏“文件”面板从 /sdcard 浏览，“存到 Mac”存进“下载”（重名加序号，未传完不留文件）并可在 Finder 中显示。传输走新的 rl-file/1（能力 android，一条连接一次），设备后端 files-list/read/write：读以 root 读 /data/media/0，写以 su 2000 经 /storage/emulated/0；不进 Android/data、Android/obb，不收 ..；actions.log 只记方向、目标和字节数。（缺口：网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。；只能在手机上看：Shell 写入、pm install 和 Mac 沙盒里的拖放、“下载”文件夹要在实机上核对。）
 - **E8** 手机醒着而显示屏 0 关着（距离传感器在电话后一直报“近”）时画面不会动、输入不分发：display-state 带 displayOn，关着时 desktop.screens 报 asleep；设备后端在起服务端前、android.wake 时和服务端在跑时每秒检查，只在显示屏 0 因距离传感器关着且不在通话中时按一次电源键（10 秒内最多一次），睡着的手机照旧 wakeup，别的原因关着的不按；服务端在跑时持暗屏唤醒锁。Host 在 scrcpy 控制连接写失败或画面结束时断开观看者，不留一张不动的画面。Host 每 10 秒（有观看者时含全 0）、网关每条 rl-rdp 每 10 秒记各跳的帧数、输入事件数和字节数，不记内容。见 docs/124 §9。（单元测试；只能在手机上看：电源键忽略距离传感器、暗屏唤醒锁和 Display.getState() 在 G100 上的表现要实机核对；离线只测判断、dumpsys 解析、网关状态和 Host、网关的计数与断开。）
 
 注意：
@@ -2585,28 +2585,6 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - 经转发连 scrcpy 时 connect 在服务端 accept 之前就成功，两条连接的先后不保证；要先在视频 socket 上读到服务端的第一个字节（send_dummy_byte=true）再连控制 socket，否则控制连接可能被当成视频连接，服务端几秒后「Video socket send timeout」退出（2026-12-21 G100 上实际发生）。 [docs/124-android-screen.md](../docs/124-android-screen.md)
 
 文档：[docs/124-android-screen.md](../docs/124-android-screen.md)、[docs/research/android-screen-share-probe.md](../docs/research/android-screen-share-probe.md)
-
-#### 电脑端 Rungic Link（macOS 第一版）（实验）
-
-`desktop.rungic-link-mac` · Linux 系统功能 — Mac 上的菜单栏应用（Flutter 界面与协议层，Swift 原生层）：和 Rungic 手机配对后，在电脑上看和发短信、接打电话（通话声音可转到电脑，回声消除），并打开手机的远程桌面（RemoteSurfaceKit）。协议层是纯 Dart，以后 Windows、Linux 共用；平台相关的只有菜单栏、通知、通话音频和钥匙串。界面照 Rungic 的设计系统（Theme.qml 与 QML 组件）。相册协议里还没有，界面上不显示。
-
-- **E1** 配对用数字比较：电脑上选局域网里发现的手机或填地址（IP、域名、组网名），两端显示同一个 6 位数字，电脑上点“一致”后等手机确认，记下手机的 id、名称、地址和端口。手机拒绝、不在“连接电脑”界面或暂停配对时，电脑上说明原因。电脑的身份（P-256 自签名证书，id 为证书 DER 的 SHA-256）只生成一次，私钥在钥匙串（仅本机，不同步）。（单元测试）
-- **E2** 控制连接每次都核对手机证书的 id，不是配对的那台就在发送任何内容前断开。请求按 id 对上回复，推送夹在中间不影响；回应手机的 ping，30 秒收不到数据先 ping，90 秒收不到任何数据断开。（单元测试）
-- **E3** 已配对的手机所有已知地址并行连接，局域网地址先发起 300 ms，先完成 TLS 且 id 对上的胜出；断开后自动重连；hello 报的端口存进配对记录，局域网上发现手机换了端口或地址就跟过去。电脑上移除手机时通知手机忘掉这台电脑。（单元测试）
-- **E4** 远程桌面经 rl-rdp/1：电脑在 127.0.0.1 开临时端口，RemoteSurfaceKit 连它，字节原样到手机的 RemoteSurface Host，RDP 证书按 desktop.session 的指纹固定、不问用户；请求的尺寸和缩放总是手机自己的（desktop.session 没给时不连接、不猜），从不改。手机锁屏要 PIN 时不连接，显示“手机已锁屏，直接在键盘上输 PIN”和已输位数的圆点，数字、退格、回车逐键经 desktop.unlock 转给手机，解开后直接打开远程桌面；PIN 不存、不进日志。通话声音经 rl-audio/1：先发格式行，收到 ok 后双向 24 kHz PCM；手机拒绝时显示它给的原因。（单元测试）
-- **E5** 菜单栏图标显示手机是否在线、走的哪条路、电量；新短信和来电弹系统通知（短信可在通知里回复，来电可接听或挂断）；接管通话声音时用 AVAudioEngine 语音处理做回声消除：只用在扬声器的声音能传到的输入（内置、USB、蓝牙等，或系统没说明类型的）上，虚拟和聚合输入不开；通话卡片的“声音”在“在这台电脑上”和“在手机上”两项里选，选这台电脑时下面有“回声消除”开关，默认按这条规则，通话中可以随时切换（麦克风重开，通话和声音不断）；开着却连续 1.5 秒只出全零时开关自动关掉（每次通话最多一次），提示“回声消除输出静音，已关闭”；切换失败时保持原样并说明。只在打开窗口时出现在 Dock。（单元测试；只能在手机上看：菜单栏、系统通知、麦克风与回声消除只在 Mac 上有，离线测试只覆盖协议层。）
-- **E6** 设置里的“调试 › 麦克风测试”显示麦克风权限（可请求、可打开系统设置）、通话会用的麦克风、默认输入和所有输入设备；用通话的同一条采集路径（同一个音频引擎，转成 24 kHz 单声道 16 位；语音处理默认“自动”，即通话实际的选择，也可强制开或关来对比）显示语音处理单元实际绑定的输入、输出设备（含聚合设备的子设备），可试“回声消除 + 指定输入设备”；测发出去的数据：峰值与均方根电平每 100 ms 更新，数据块数、每秒块数和全零块数，录 5 秒并回放。打开“用测试语音代替麦克风”后，上行每 20 ms 一块发内置的测试语音（循环或发一次），没有麦克风也能测电脑到手机这一段；通话卡片上不放调试项，测试语音开着时只提示一行。（单元测试；只能在手机上看：真实麦克风的电平、回放的声音和对方能否听到测试语音，要在 Mac 上实际采集和通话检查；离线测试覆盖电平计算、测试语音分块和采集交接。）
-- **E7** 手机的声音在电脑上等待播放的时间有上限：持续排队超过 120 ms 达 1 秒、或任何时刻超过 300 ms 时，丢掉新来的声音直到排队回到 120 ms（按整样本，跨读取的奇数字节也保持对齐），丢弃计数可查。通话中每秒在应用支持目录的 call-audio.log 记一行这台电脑的延迟计数（发出、收到、待播放、丢弃、TCP 未发出的字节，采集缓冲的大小与到达主线程时的时长，输入输出延迟），不记声音和号码，超过 4 MB 重新开始。见 docs/123“通话延迟”。（单元测试、人工；只能在手机上看：AVAudioEngine 实际的采集缓冲、播放排队和输出延迟只能在 Mac 上量。）
-- **E8** 界面用 Rungic 的设计系统：颜色、字号、间距、圆角、控件与图标尺寸、动效都取自 Theme.qml（一处定义，测试逐项比对 Theme.qml），跟随系统浅色 / 深色，没有绿色主色；行、单选行、开关行、按钮、侧栏项和通话卡片照 QML 组件的状态（按下、禁用，Mac 上加悬停和键盘焦点环），轻点后按下色保留 150 ms。菜单栏小窗显示手机状态、正在进行的通话和短信 / 电话 / 远程桌面入口；主窗口左侧栏是手机和这几页，设置在最下面，最小 960×640。电话页左边是这台电脑记下的最近通话（协议没有通话记录，手机自己的记录同步不过来，页面上写明），右边是号码、拨号盘、一行“用哪张卡”（点开是 ChoiceSheet；手机报了默认卡时写“默认（中国移动）”，否则“手机的默认卡”）和始终可见的“拨打”，默认窗口和最小窗口里都不被裁掉；通话中右边是通话卡片、按键、声音去向和回声消除，没有静音。手机名字是网关报的名字，十六进制主机名或空名字显示“我的手机”，不显示编号。手机有不止一张卡时，收到的短信气泡和会话列表在时间前写收到它的卡（“中国移动 · 00:40”），回复默认用会话里最近一条收到的短信进来的卡，选卡同样是一行加 ChoiceSheet。悬停的填充只渐变透明度，不经过灰色（侧栏不闪）。设置里端口、手填地址、手机和电脑的编号收在“高级”，麦克风测试和测试语音收在“调试”。（单元测试；只能在手机上看：真实 Mac 上的系统字体、悬停与窗口切换（小窗 / 主窗口）没有看过；离线测试覆盖记号、组件状态、页面内容，界面截图是离屏渲染（Noto 字体）。）
-- **E9** 短信说是谁发的，会话列表、会话标题、菜单栏小窗和新短信通知用同一套规则（手机通讯录里的名字、运营商、【签名】、号码），小窗不再是号码加全文。打开会话时，把其中收到的未读短信在手机上标为已读，列表的圆点和侧栏的数字随之消失；手机没标上时它们照旧算未读，会话里说明原因（手机上的 Rungic 要更新，或安卓没写进去）。（单元测试；只能在手机上看：标已读和通讯录名字要装新的 APK 和网关，在真实手机上看；离线测试经替身。）
-
-注意：
-- 证书库只会写 UTCTime，电脑证书的有效期到 2049 年底，不是 §1 说的 100 年。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
-- RemoteSurfaceKit 的 connect() 与 resize() 把 desktopScale 默认成 100，Host 会把它用到手机自己的屏幕上（手机上的界面变得很小）；必须显式传手机的缩放。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
-- Apple 的语音处理（VPIO）用在虚拟输入设备上只出全零：2026-12-22 Mac mini 默认输入是“UU远程虚拟音频设备”，开语音处理时采集设备变成“Mac mini Speakers”、1689 块全是零，关掉后有声音。对方听不到电脑这边的声音时先看“麦克风测试”。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
-- 远程桌面依赖 RemoteSurfaceKit（Myoland/RemoteSurface#26，未合并）的固定提交；原生库 librdpbridge.dylib 要先在 Mac 上用 RemoteSurface 的 native/build-macos.sh 编好，再由 apps/rungic_link_desktop/tool/build-macos.sh 放进应用。 [docs/123-rungic-link.md](../docs/123-rungic-link.md)
-
-文档：[docs/123-rungic-link.md](../docs/123-rungic-link.md)
 
 ### 设置与管理手机里的电脑
 
@@ -3243,7 +3221,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 
 | 接口 | 说明 | 使用它的功能 | 使用方测试 | 提供方测试 |
 |---|---|---|---|---|
-| `platform-bridge` 平台桥 | Rungic 应用通过 files/tmp/platform.sock 提供 Unix socket 接口，每行传输一个 JSON 对象。接口涵盖状态、显示、亮度、方向、振动、设置面板、桌面模式、助理屏、电视、导播台、文字提交，以及 Rungic Link 在局域网上的 NSD 注册与注销。 | `agent.voice`、`agent.progress`、`agent.task-control`、`agent.phone-mode`、`agent.workspaces`、`agent.where`、`delivery.acceptance`、`delivery.agent-diagnostics`、`delivery.release-checklist`、`delivery.system-tests`、`desktop-mode.on-off`、`desktop-mode.floating-window`、`desktop-mode.fullscreen`、`desktop-mode.cast-connect`、`desktop-mode.tv-computer-mode`、`desktop-mode.tv-touchpad`、`desktop-mode.audio-follow`、`desktop-mode.director`、`desktop-mode.tv-director`、`desktop-mode.remote-viewing`、`desktop-mode.cast-test-pattern`、`desktop.orientation`、`desktop.resolution-refresh`、`desktop.brightness`、`desktop.host-bridges`、`desktop.rungic-link`、`desktop.power`、`desktop.device-panel` | 14 | 1 |
+| `platform-bridge` 平台桥 | Rungic 应用通过 files/tmp/platform.sock 提供 Unix socket 接口，每行传输一个 JSON 对象。接口涵盖状态、显示、亮度、方向、振动、设置面板、桌面模式、助理屏、电视、导播台、文字提交，以及 Rungic Link 在局域网上的 NSD 注册与注销。 | `agent.voice`、`agent.progress`、`agent.task-control`、`agent.phone-mode`、`agent.workspaces`、`agent.where`、`delivery.acceptance`、`delivery.agent-diagnostics`、`delivery.release-checklist`、`delivery.system-tests`、`desktop-mode.on-off`、`desktop-mode.floating-window`、`desktop-mode.fullscreen`、`desktop-mode.cast-connect`、`desktop-mode.tv-computer-mode`、`desktop-mode.tv-touchpad`、`desktop-mode.audio-follow`、`desktop-mode.director`、`desktop-mode.tv-director`、`desktop-mode.remote-viewing`、`desktop-mode.cast-test-pattern`、`desktop.orientation`、`desktop.resolution-refresh`、`desktop.brightness`、`desktop.host-bridges`、`desktop.rungic-link`、`desktop.power`、`desktop.device-panel` | 12 | 1 |
 | `kwin-android-host` KWin 安卓宿主 | KWin 的 android-host 后端连接 Rungic 应用内的宿主。接口提供输出、帧时钟、零拷贝呈现、显式同步、空闲抑制和投屏输出。 | `agent.workspaces`、`apps.gpu`、`apps.vulkan`、`apps.xwayland-gpu`、`delivery.acceptance`、`delivery.trace`、`delivery.probes`、`desktop-mode.tv-computer-mode`、`desktop-mode.external-screen`、`desktop-mode.tv-director`、`desktop-mode.apk-fullscreen`、`desktop.session`、`desktop.panels`、`desktop.orientation`、`desktop.host-display`、`desktop.resolution-refresh`、`desktop.display-size`、`desktop.power`、`install.desktop-entry`、`install.app-restart-recovery`、`install.apk-build` | — | 5 |
 | `host-input` 宿主输入 | Android 将触摸、按键、指针、手势和输入法文字送入 KWin。输入方式包括直接触摸、触控板、电视遥控和键盘。 | `delivery.acceptance`、`delivery.ui-automation`、`delivery.release-checklist`、`desktop-mode.fullscreen`、`desktop-mode.fullscreen-touch`、`desktop-mode.tv-computer-mode`、`desktop-mode.tv-touchpad`、`desktop-mode.apk-fullscreen`、`desktop.touch`、`desktop.edge-back`、`desktop.android-text` | — | 1 |
 | `camera` 相机 | Android Camera2 通过 PipeWire 相机节点 rungic.camera.N 提供画面，并按需开关相机。平台桥的 capture-info 查询返回可用相机。 | `apps.camera`、`apps.snapshot`、`apps.plasma-camera`、`apps.firefox`、`delivery.acceptance`、`delivery.release-checklist`、`delivery.probes` | 2 | 3 |
@@ -3253,10 +3231,10 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 | `clipboard` 剪贴板 | Android ClipboardDaemon 与 Wayland 剪贴板双向同步。 | `desktop-mode.clipboard`、`desktop.clipboard`、`desktop.clipboard-history` | 3 | 1 |
 | `network` 网络 | Android 提供 Wi-Fi 和网络状态。Linux 通过 NetworkManager D-Bus 接口将这些能力提供给桌面。 | `desktop.network` | 4 | 2 |
 | `bluetooth` 蓝牙 | Android 提供蓝牙能力。Linux 通过 BlueZ D-Bus 接口将这些能力提供给桌面。 | `desktop.bluetooth` | 3 | 2 |
-| `telephony` 蜂窝与通话 | 接口提供 ModemManager 使用的蜂窝网络状态，以及来电、去电和通话控制。 | `agent.cellular-call`、`desktop.cellular`、`desktop.sms`、`desktop.rungic-link` | 15 | 2 |
+| `telephony` 蜂窝与通话 | 接口提供 ModemManager 使用的蜂窝网络状态，以及来电、去电和通话控制。 | `agent.cellular-call`、`desktop.cellular`、`desktop.sms`、`desktop.rungic-link` | 11 | 2 |
 | `ocr` 文字识别 | PP-OCR 在手机 GPU 上识别文字，供目标式电脑操作使用。 | `agent.plan-two` | 2 | 1 |
 | `wifi-display` 无线投屏 | 接口通过 Android 的高通 Wi-Fi Display 栈将输出投到电视，支持扫描、连接、断开和重连。 | `desktop-mode.cast-connect`、`desktop-mode.tv-shows-linux`、`desktop-mode.cast-video-modes`、`desktop-mode.cast-install`、`desktop-mode.tv-director` | 4 | 1 |
 | `shared-storage` 共享存储 | Android 通过 MediaProvider FUSE 提供 /storage/emulated/0/Plasma。该目录挂载到容器的 /mnt/android-shared，承载用户目录和 ~/Shared。 | `desktop.screen-recording` | 3 | 1 |
 | `gpu-device` GPU 设备 | 内核提供 KGSL 节点 /dev/kgsl-3d0 和 dma-heap 节点 /dev/dma_heap/system。Mesa、Xwayland、Flatpak 和系统监视器通过这些节点使用 Adreno。PC 使用 DRM。 | `desktop.host-display` | — | 1 |
 | `host-controller` 宿主控制器 | Rungic 应用通过 Magisk su 调用 rungic-plasma，查询和设置账户、安装发布、启停会话及管理内存上限。安装状态记录在应用私有的 rungic-install.properties。 | `desktop.session`、`desktop.edge-back`、`desktop.host-display` | 3 | 1 |
-| `device-backend` 独立硬件后端 | Linux 客户端直连独立端点（当前 Android root com.rungic.device.v1）。网络、蓝牙、SIM、短信和事件不跟随显示 APK。显示/相机/编解码仍走各自接口，替换后端不重放提交。 | `desktop.sms`、`desktop.host-bridges`、`desktop.rungic-link`、`desktop.rungic-link-android` | 2 | 1 |
+| `device-backend` 独立硬件后端 | Linux 客户端直连独立端点（当前 Android root com.rungic.device.v1）。网络、蓝牙、SIM、短信和事件不跟随显示 APK。显示/相机/编解码仍走各自接口，替换后端不重放提交。 | `desktop.sms`、`desktop.host-bridges`、`desktop.rungic-link`、`desktop.rungic-link-android` | 1 | 1 |
