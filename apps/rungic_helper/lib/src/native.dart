@@ -68,6 +68,8 @@ class HelperStatus {
     this.wiredSilent = false,
     this.heartbeatHost,
     this.heartbeatAt,
+    this.gateway = const GatewayStatus(),
+    this.pairing = const PairingStatus(),
   });
 
   final LinkPhase phase;
@@ -125,6 +127,12 @@ class HelperStatus {
   final String? heartbeatHost;
   final DateTime? heartbeatAt;
 
+  /// 网关模式 (docs/129): the 网关连接 and 登记.
+  final GatewayStatus gateway;
+
+  /// A Link computer's pairing (always open), 配对新设备 and the 配对连接 list (PairingSource.kt).
+  final PairingStatus pairing;
+
   bool get running => phase == LinkPhase.running;
 
   static HelperStatus fromMap(Map<Object?, Object?> map) {
@@ -155,6 +163,8 @@ class HelperStatus {
       wiredSilent: pick('wiredSilent', false),
       heartbeatHost: map['heartbeatHost'] as String?,
       heartbeatAt: beat > 0 ? DateTime.fromMillisecondsSinceEpoch(beat) : null,
+      gateway: map['gateway'] is Map ? GatewayStatus.fromMap(map['gateway'] as Map<Object?, Object?>) : const GatewayStatus(),
+      pairing: map['pairing'] is Map ? PairingStatus.fromMap(map['pairing'] as Map<Object?, Object?>) : const PairingStatus(),
     );
   }
 }
@@ -200,6 +210,37 @@ abstract class HelperNative {
   /// Opens the vendor's autostart page when the helper knows it (moto: 应用自启), else app info.
   Future<void> openAutostart();
   Future<void> setIntroSeen();
+
+  /// 登记 at [address] (what the user typed): the 6 digits come as [GatewayRegistration.code].
+  Future<void> gatewayRegister(String address);
+
+  /// 一致 on the 登记 page: waits for the gateway's y.
+  Future<void> gatewayConfirmRegister();
+
+  /// 不一致 ([differ]), or the page closed: hangs up.
+  Future<void> gatewayCancelRegister({bool differ = false});
+
+  /// Forgets a finished or failed 登记 (the address page opened again).
+  Future<void> gatewayClearRegister();
+
+  /// 重试: connects now.
+  Future<void> gatewayRetry();
+
+  /// 停用网关模式 ([forgetIdentity]) or 换一个网关: tells the gateway (phone.leave), then nothing dials.
+  Future<void> gatewayLeave({bool forgetIdentity = false});
+
+  /// 一致 / 不一致 for the computer that asked ([PairRequest.id]), with what it may use. 一致 asks for
+  /// the phone to be unlocked first (native).
+  Future<void> pairConfirm(int request, {required bool accept, List<String> grants = const []});
+
+  /// 恢复配对: pairing was paused after three failed ones in a row.
+  Future<void> pairResume();
+
+  /// 好 on the confirm page: the outcome was seen.
+  Future<void> pairDone();
+
+  /// 移除 on a 配对连接 row.
+  Future<void> pairForget(String id);
 }
 
 /// The real one: HelperChannel.kt.
@@ -240,4 +281,284 @@ class ChannelHelperNative implements HelperNative {
   Future<void> openAutostart() => _call('openAutostart');
   @override
   Future<void> setIntroSeen() => _call('setIntroSeen');
+  @override
+  Future<void> gatewayRegister(String address) => _call('gatewayRegister', {'address': address});
+  @override
+  Future<void> gatewayConfirmRegister() => _call('gatewayConfirmRegister');
+  @override
+  Future<void> gatewayCancelRegister({bool differ = false}) => _call('gatewayCancelRegister', {'differ': differ});
+  @override
+  Future<void> gatewayClearRegister() => _call('gatewayClearRegister');
+  @override
+  Future<void> gatewayRetry() => _call('gatewayRetry');
+  @override
+  Future<void> gatewayLeave({bool forgetIdentity = false}) => _call('gatewayLeave', {'forgetIdentity': forgetIdentity});
+  @override
+  Future<void> pairConfirm(int request, {required bool accept, List<String> grants = const []}) =>
+      _call('pairConfirm', {'request': request, 'accept': accept, 'grants': grants});
+  @override
+  Future<void> pairResume() => _call('pairResume');
+  @override
+  Future<void> pairDone() => _call('pairDone');
+  @override
+  Future<void> pairForget(String id) => _call('pairForget', {'peer': id});
+}
+
+// ---------------------------------------------------------------- 网关模式 (GatewayHub.kt toMap)
+
+/// Where the 网关连接 is (GatewayLink.kt LinkPhase).
+enum GatewayPhase {
+  off,
+  connecting,
+  connected,
+
+  /// Cannot reach the gateway now; tries again by itself ([GatewayStatus.problem] says why).
+  retrying,
+
+  /// The gateway's certificate is not the registered one: 身份对不上, not connecting again.
+  mismatch,
+
+  /// The gateway said it forgot this phone (forget-phone on its computer): 不认这台手机了.
+  notRecognized,
+}
+
+/// Why the 网关连接 or 登记 failed (Problem.kt codes, design §2.3).
+class GatewayProblem {
+  const GatewayProblem(this.code, {this.host, this.port, this.phone, this.message});
+
+  /// no_network, no_answer, name_not_found, refused, not_phone_gateway, not_pairing, has_phone,
+  /// busy, declined, mismatch, not_recognized, lost, other, invalid_address.
+  final String code;
+  final String? host;
+  final int? port;
+
+  /// has_phone: the registered phone's name.
+  final String? phone;
+  final String? message;
+
+  static GatewayProblem? fromMap(Object? value) {
+    if (value is! Map) return null;
+    return GatewayProblem('${value['code'] ?? 'other'}',
+        host: value['host'] as String?, port: value['port'] as int?, phone: value['phone'] as String?, message: value['message'] as String?);
+  }
+}
+
+/// 登记: idle, connecting (to the address), code (the 6 digits are up), waiting (一致 pressed, the
+/// gateway to say y), done, failed.
+class GatewayRegistration {
+  const GatewayRegistration({this.state = 'idle', this.typed, this.address, this.via, this.code, this.host, this.problem});
+
+  final String state;
+  final String? typed;
+
+  /// With the port ("192.0.2.5:47390").
+  final String? address;
+
+  /// 'wifi' or 'usb'.
+  final String? via;
+  final String? code;
+
+  /// The gateway host's own name (info's host, "host-a").
+  final String? host;
+  final GatewayProblem? problem;
+
+  static GatewayRegistration fromMap(Object? value) {
+    if (value is! Map) return const GatewayRegistration();
+    return GatewayRegistration(
+      state: '${value['state'] ?? 'idle'}',
+      typed: value['typed'] as String?,
+      address: value['address'] as String?,
+      via: value['via'] as String?,
+      code: value['code'] as String?,
+      host: value['host'] as String?,
+      problem: GatewayProblem.fromMap(value['problem']),
+    );
+  }
+}
+
+class GatewayStatus {
+  const GatewayStatus({
+    this.configured = false,
+    this.address,
+    this.addressFull,
+    this.host,
+    this.typed,
+    this.phase = GatewayPhase.off,
+    this.via,
+    this.since,
+    this.problem,
+    this.token = 'unknown',
+    this.registration = const GatewayRegistration(),
+    this.leaving = false,
+  });
+
+  /// A gateway is registered (网关模式 is on).
+  final bool configured;
+
+  /// Without the default port ("192.0.2.5"), and with it.
+  final String? address;
+  final String? addressFull;
+
+  /// The gateway host's own name (hello's host, "host-a"), else the address's host; never the name
+  /// the gateway goes by in Rungic Link (since 登记 the phone's own).
+  final String? host;
+
+  /// What was typed in 「网关地址」 last.
+  final String? typed;
+  final GatewayPhase phase;
+
+  /// 'wifi' or 'usb' while connected.
+  final String? via;
+
+  /// Connected since, or disconnected since.
+  final DateTime? since;
+  final GatewayProblem? problem;
+
+  /// matches, sent (handed over on this connection), none (the helper has no token), unknown.
+  final String token;
+  final GatewayRegistration registration;
+
+  /// 停用 / 换 under way.
+  final bool leaving;
+
+  bool get connected => phase == GatewayPhase.connected;
+
+  static GatewayStatus fromMap(Map<Object?, Object?> m) {
+    final since = m['since'];
+    return GatewayStatus(
+      configured: m['configured'] == true,
+      address: m['address'] as String?,
+      addressFull: m['addressFull'] as String?,
+      host: m['host'] as String?,
+      typed: m['typed'] as String?,
+      phase: GatewayPhase.values.firstWhere((p) => p.name == m['phase'], orElse: () => GatewayPhase.off),
+      via: m['via'] as String?,
+      since: since is int && since > 0 ? DateTime.fromMillisecondsSinceEpoch(since) : null,
+      problem: GatewayProblem.fromMap(m['problem']),
+      token: '${m['token'] ?? 'unknown'}',
+      registration: GatewayRegistration.fromMap(m['registration']),
+      leaving: m['leaving'] == true,
+    );
+  }
+}
+
+// ---------------------------------------------------------------- pairing (PairingSource.kt toMap)
+
+/// Whether new pairings are taken: unknown while the gateway is out of reach.
+enum PairGate { unknown, open, paused }
+
+/// A Rungic Link computer waiting for 一致 / 不一致 here (the gateway's `confirm`).
+class PairRequest {
+  const PairRequest({required this.id, this.name = '', this.platform, this.code = '', this.grants = const [], this.accepted = false});
+
+  final int id;
+  final String name;
+  final String? platform;
+  final String code;
+
+  /// What the computer may be allowed (sms, calls, android, desktop).
+  final List<String> grants;
+
+  /// 一致 pressed here: the computer's 一致 is still to come.
+  final bool accepted;
+
+  static PairRequest? fromMap(Object? value) {
+    if (value is! Map || value['id'] is! int) return null;
+    return PairRequest(
+      id: value['id'] as int,
+      name: '${value['name'] ?? ''}',
+      platform: value['platform'] as String?,
+      code: '${value['code'] ?? ''}',
+      grants: [for (final g in (value['grants'] as List<Object?>?) ?? const []) '$g'],
+      accepted: value['accepted'] == true,
+    );
+  }
+}
+
+/// How the last request ended: paired, declined (不一致 here), failed (on the computer's side or the
+/// gateway's 60 s), timeout (nothing within 60 s here), dropped (the gateway went away meanwhile).
+class PairOutcome {
+  const PairOutcome(this.end, {this.name = ''});
+
+  final String end;
+  final String name;
+
+  static PairOutcome? fromMap(Object? value) {
+    if (value is! Map) return null;
+    return PairOutcome('${value['end'] ?? 'failed'}', name: '${value['name'] ?? ''}');
+  }
+}
+
+/// A computer (or phone) paired with the gateway: link.peers.
+class PairedPeer {
+  const PairedPeer({required this.id, required this.name, this.platform, this.grants = const [], this.lastPath, this.online = false});
+
+  final String id;
+  final String name;
+  final String? platform;
+  final List<String> grants;
+
+  /// Where it last connected from (an address).
+  final String? lastPath;
+  final bool online;
+
+  static PairedPeer fromMap(Map<Object?, Object?> m) => PairedPeer(
+    id: '${m['id'] ?? ''}',
+    name: '${m['name'] ?? ''}',
+    platform: m['platform'] as String?,
+    grants: [for (final g in (m['grants'] as List<Object?>?) ?? const []) '$g'],
+    lastPath: m['lastPath'] as String?,
+    online: m['online'] == true,
+  );
+}
+
+/// Pairing as the pages see it (PairingSource.kt): only this, not the gateway's fields.
+class PairingStatus {
+  const PairingStatus({
+    this.configured = false,
+    this.available = false,
+    this.address,
+    this.host,
+    this.gate = PairGate.unknown,
+    this.until,
+    this.request,
+    this.outcome,
+    this.peers = const [],
+  });
+
+  /// There is a gateway to pair through.
+  final bool configured;
+
+  /// It is reachable now: pairing can happen.
+  final bool available;
+
+  /// What Rungic Link types to reach this phone ("192.0.2.5").
+  final String? address;
+
+  /// Whose gateway that is, for the sentences ("host-a").
+  final String? host;
+  final PairGate gate;
+
+  /// Paused until then.
+  final DateTime? until;
+  final PairRequest? request;
+  final PairOutcome? outcome;
+  final List<PairedPeer> peers;
+
+  bool get paused => gate == PairGate.paused;
+
+  static PairingStatus fromMap(Map<Object?, Object?> m) {
+    final until = m['until'];
+    return PairingStatus(
+      configured: m['configured'] == true,
+      available: m['available'] == true,
+      address: m['address'] as String?,
+      host: m['host'] as String?,
+      gate: PairGate.values.firstWhere((g) => g.name == m['gate'], orElse: () => PairGate.unknown),
+      until: until is int && until > 0 ? DateTime.fromMillisecondsSinceEpoch(until) : null,
+      request: PairRequest.fromMap(m['request']),
+      outcome: PairOutcome.fromMap(m['outcome']),
+      peers: [for (final p in (m['peers'] as List<Object?>?) ?? const []) if (p is Map) PairedPeer.fromMap(p)],
+    );
+  }
 }

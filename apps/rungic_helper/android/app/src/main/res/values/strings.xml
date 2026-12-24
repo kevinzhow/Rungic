@@ -54,4 +54,20 @@
     <string name="not_started_text">The system did not let Rungic Helper start by itself. Tap \"Start\" to start them now; to have them start after the next restart, allow Rungic Helper to start automatically in the system settings.</string>
     <string name="action_connect">Start</string>
     <string name="closing_title">Stopping the on-phone services…</string>
+    <!-- Gateway mode (docs/129): the gateway connection in the ongoing notification (no channel of its own). -->
+    <string name="gateway_word">Gateway</string>
+    <string name="gateway_title">Gateway connection · %1$s</string>
+    <string name="gateway_line">%1$s: %2$s</string>
+    <string name="gateway_connected_wifi">Connected · over Wi-Fi</string>
+    <string name="gateway_connected_usb">Connected · over the cable</string>
+    <string name="gateway_connecting">Connecting…</string>
+    <string name="gateway_retrying">Cannot connect, retrying</string>
+    <string name="gateway_mismatch">Identity mismatch: the gateway at this address is not the registered one; not connecting</string>
+    <string name="gateway_not_recognized">%1$s no longer knows this phone: register again to use it</string>
+    <!-- A Rungic Link computer asks to pair through the gateway (PairingPrompt). -->
+    <string name="channel_pair_request">Pair a new device</string>
+    <string name="pair_request_title">\"%1$s\" wants to reach this phone through %2$s</string>
+    <string name="pair_request_text">Code %1$s: if \"%2$s\" shows the same, open this and tap Match</string>
+    <string name="pair_request_accepted">Code %1$s: you tapped Match, waiting for \"%2$s\"</string>
+    <string name="pair_request_someone">A computer</string>
 </resources>

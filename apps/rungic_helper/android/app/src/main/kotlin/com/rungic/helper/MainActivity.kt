@@ -18,6 +18,7 @@ class MainActivity : FlutterActivity() {
         if (!HelperService.alive && HelperState.setUp(this) && !GrantSettings(this).stoppedByUser) {
             HelperService.start(this, HelperService.ACTION_RESUME)
         }
+        if (!GatewayService.alive && GatewaySettings(this).configured) GatewayService.start(this)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -25,9 +26,22 @@ class MainActivity : FlutterActivity() {
         channel = HelperChannel(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        channel?.dispose()
+        channel = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun onResume() {
         super.onResume()
         channel?.refresh()
+        // In front, the page shows a Link computer's request itself: no pairing notification.
+        GatewayHub.front(this, shown = true)
+    }
+
+    override fun onPause() {
+        GatewayHub.front(this, shown = false)
+        super.onPause()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

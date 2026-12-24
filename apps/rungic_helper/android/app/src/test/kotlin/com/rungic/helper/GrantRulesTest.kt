@@ -95,4 +95,16 @@ class GrantRulesTest {
         assertTrue(GrantRules.validHostName("host-B2.local"))
         for (bad in listOf(null, "", "-host", "y z", "host-a;reboot", "a".repeat(65))) assertFalse(bad, GrantRules.validHostName(bad))
     }
+
+    // gateway_id (Kevin 2026-12-23, D): the follower on the gateway's host asks which gateway
+    // identity this helper is registered with; nothing unless registered.
+    @Test
+    fun gatewayIdOnlyWhenRegisteredAndOnlyAHexId() {
+        val id = "ab".repeat(32)
+        assertEquals(id, GrantRules.gatewayId(registered = true, identityId = id))
+        assertEquals(null, GrantRules.gatewayId(registered = false, identityId = id))
+        assertEquals(null, GrantRules.gatewayId(registered = true, identityId = null))
+        assertEquals(null, GrantRules.gatewayId(registered = true, identityId = "AB".repeat(32)))
+        assertEquals(null, GrantRules.gatewayId(registered = true, identityId = "ab".repeat(31)))
+    }
 }

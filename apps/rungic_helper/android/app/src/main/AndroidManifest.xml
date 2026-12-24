@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
     <!-- The pairing-code notification and the ongoing one (Android 13+ asks the user). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- 网关模式: a Link computer's pairing request opens the confirm page full screen when the system
+         lets the helper (PairingPrompt checks canUseFullScreenIntent; otherwise a heads-up only). -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
     <!-- Back after a reboot: wireless debugging on again, the services started again. -->
@@ -49,10 +52,35 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- 网关模式: a Link computer's six digits, 一致 / 不一致 (lib/main.dart confirmMain), from the
+             pairing notification only (not exported); over the lock screen too, where it offers
+             nothing else and 一致 asks for the unlock first. Its own task, not in the recents. -->
+        <activity
+            android:name=".ConfirmActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.rungic.helper.confirm"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme"/>
+        </activity>
         <!-- The ongoing notification and every adb step (pairing, starting the services, closing);
              not exported: only the helper's own activity, receiver and notifications reach it. -->
         <service
             android:name=".HelperService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"/>
+        <!-- 网关模式: the 网关连接 to the registered gateway (docs/129); started only while one is
+             registered, under HelperService's ongoing notification (the same id). Not exported. -->
+        <service
+            android:name=".GatewayService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice"/>
         <!-- 有线授权: a wired host reads the 启动方式 and 停止, and reports its starts, over adb

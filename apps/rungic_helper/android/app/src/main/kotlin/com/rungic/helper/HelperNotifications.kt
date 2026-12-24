@@ -15,11 +15,18 @@ import android.text.format.DateFormat
  * ongoing one HelperService runs under, the pairing-code one with a reply field so the user types
  * the code without leaving Settings' pairing dialog (the code is void once the dialog closes), and
  * the one that needs the user after a reboot. Framework Notification and RemoteInput only.
+ *
+ * 网关模式 adds no ongoing notification of its own (Kevin 2026-12-23, F): GatewayService runs under
+ * the same one (the same id: Android keeps a notification two foreground services share until
+ * neither uses it), with the 网关连接 as its first line; with HelperService not running it is the
+ * 网关连接 alone. The only other one is a Link computer's pairing request (PairingPrompt).
  */
 class HelperNotifications(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     init {
+        // GatewayService's own ongoing channel in the first 网关模式 builds (2026-12-23 10:2x).
+        manager.deleteNotificationChannel("gateway")
         manager.createNotificationChannels(listOf(
             NotificationChannel(CHANNEL_ONGOING, context.getString(R.string.channel_ongoing), NotificationManager.IMPORTANCE_LOW),
             // High: the pairing-code field pops up over Settings' pairing dialog.
@@ -28,8 +35,32 @@ class HelperNotifications(private val context: Context) {
         ))
     }
 
+    /**
+     * The one ongoing notification: the 本机服务 as HelperService has them, the 网关连接 on top while a
+     * gateway is registered; the 网关连接 alone when HelperService does not run.
+     */
     fun ongoing(state: LinkState): Notification {
-        val (title, text) = when (state) {
+        val gateway = GatewayHub.notice(context)
+        val (title, text) = if (gateway != null && !HelperService.alive) gateway else {
+            val (servicesTitle, servicesText) = servicesLines(state)
+            servicesTitle to (if (gateway == null) servicesText else
+                listOfNotNull(context.getString(R.string.gateway_line, gateway.first, gateway.second), servicesText).joinToString("\n"))
+        }
+        return Notification.Builder(context, CHANNEL_ONGOING)
+            .setSmallIcon(R.drawable.ic_helper)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(openApp())
+            .addAction(Notification.Action.Builder(null, context.getString(R.string.action_view), openApp()).build())
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            .build()
+    }
+
+    private fun servicesLines(state: LinkState): Pair<String, String?> {
+        return when (state) {
             is LinkState.Running -> context.getString(R.string.running_title) to
                 DateFormat.format("MM-dd HH:mm", state.since).let { since ->
                     when (state.by) {
@@ -47,16 +78,6 @@ class HelperNotifications(private val context: Context) {
             is LinkState.Pairing -> context.getString(if (state.working) R.string.pairing_working else R.string.pairing_title) to null
             LinkState.Starting, LinkState.Off -> context.getString(R.string.starting_title) to context.getString(R.string.starting_text)
         }
-        return Notification.Builder(context, CHANNEL_ONGOING)
-            .setSmallIcon(R.drawable.ic_helper)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text))
-            .setContentIntent(openApp())
-            .addAction(Notification.Action.Builder(null, context.getString(R.string.action_view), openApp()).build())
-            .setOngoing(true)
-            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
     }
 
     /** 36: the reply field for the 6-digit code; [message] replaces the text after a failure. */

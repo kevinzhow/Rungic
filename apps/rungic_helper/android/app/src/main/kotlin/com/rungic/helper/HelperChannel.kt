@@ -2,6 +2,7 @@ package com.rungic.helper
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -22,13 +23,16 @@ import io.flutter.plugin.common.MethodChannel
 /**
  * The Flutter pages' view of the helper (lib/src/native.dart): the status as one map, sent again
  * whenever the link's state, a setting the helper reads (wireless debugging, developer options) or
- * the USB state changes; and the actions, each handed to HelperService or to Settings.
+ * the USB state changes; and the actions, each handed to HelperService, GatewayHub, the pairing
+ * source or Settings. [confirmOnly] (ConfirmActivity, also over the lock screen): only the pairing
+ * actions of the confirm page.
  */
-class HelperChannel(private val activity: Activity, messenger: BinaryMessenger) :
+class HelperChannel(private val activity: Activity, messenger: BinaryMessenger, private val confirmOnly: Boolean = false) :
     MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
     private val main = Handler(Looper.getMainLooper())
     private var sink: EventChannel.EventSink? = null
     private val linkListener: (LinkState) -> Unit = { send() }
+    private val gatewayListener: () -> Unit = { send() }
     private val settingsObserver = object : ContentObserver(main) {
         override fun onChange(selfChange: Boolean) = send()
     }
@@ -56,16 +60,25 @@ class HelperChannel(private val activity: Activity, messenger: BinaryMessenger) 
         }
         activity.registerReceiver(usbReceiver, IntentFilter(WiredHost.ACTION_USB_STATE), Context.RECEIVER_NOT_EXPORTED)
         main.postDelayed(tick, TICK_MS)
+        GatewayHub.observe(gatewayListener)
         HelperState.observe(linkListener) // sends the first status
+        if (confirmOnly) return
+        Pairing.source.refreshPeers()
         Thread({ HelperState.reconcile(activity.applicationContext) }, "rungic-helper-reconcile").start()
     }
 
     override fun onCancel(arguments: Any?) {
         main.removeCallbacks(tick)
         HelperState.stopObserving(linkListener)
+        GatewayHub.stopObserving(gatewayListener)
         activity.contentResolver.unregisterContentObserver(settingsObserver)
         activity.unregisterReceiver(usbReceiver)
         sink = null
+    }
+
+    /** The activity's engine goes (no cancel comes from Dart then): stop listening, so nothing keeps the activity. */
+    fun dispose() {
+        if (sink != null) onCancel(null)
     }
 
     /** Back from Settings (permissions, 开发者选项): what changed there has no callback. */
@@ -104,11 +117,14 @@ class HelperChannel(private val activity: Activity, messenger: BinaryMessenger) 
             "wiredSilent" to grant.wiredSilent(context),
             "heartbeatHost" to grant.lastHeartbeatHost,
             "heartbeatAt" to grant.lastHeartbeatAt,
+            "gateway" to GatewayHub.toMap(context),
+            "pairing" to Pairing.source.pairingMap(context),
         )
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         val context = activity
+        if (confirmOnly && call.method !in CONFIRM_METHODS) return result.notImplemented()
         when (call.method) {
             "openAboutPhone" -> context.startActivity(WirelessDebugging.aboutPhone())
             "openWirelessDebugging" -> context.startActivity(WirelessDebugging.developerOptions())
@@ -131,10 +147,44 @@ class HelperChannel(private val activity: Activity, messenger: BinaryMessenger) 
             "openAutostart" -> context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.fromParts("package", context.packageName, null)))
             "setIntroSeen" -> GrantSettings(context).introSeen = true
+            // 网关模式 (docs/129, GatewayHub).
+            "gatewayRegister" -> GatewayHub.register(context, call.argument<String>("address").orEmpty())
+            "gatewayConfirmRegister" -> GatewayHub.confirmRegistration(context)
+            "gatewayCancelRegister" -> GatewayHub.cancelRegistration(differ = call.argument<Boolean>("differ") == true)
+            "gatewayClearRegister" -> GatewayHub.clearRegistration()
+            "gatewayRetry" -> GatewayHub.retry(context)
+            "gatewayLeave" -> GatewayHub.leave(context, forgetIdentity = call.argument<Boolean>("forgetIdentity") == true)
+            // A Link computer's pairing and the 配对连接 list (PairingSource).
+            "pairConfirm" -> confirmPairing(call.argument<Int>("request") ?: -1, call.argument<Boolean>("accept") == true,
+                call.argument<List<String>>("grants").orEmpty())
+            "pairResume" -> Pairing.source.resume()
+            "pairDone" -> Pairing.source.done()
+            "pairForget" -> call.argument<String>("peer")?.let { Pairing.source.forget(it) }
+            "pairGrant" -> call.argument<String>("peer")?.let {
+                Pairing.source.grant(it, call.argument<String>("grant").orEmpty(), call.argument<Boolean>("allow") == true)
+            }
             else -> return result.notImplemented()
         }
         send()
         result.success(null)
+    }
+
+    /**
+     * 一致 only on an unlocked phone (Kevin 2026-12-23): over the lock screen the system asks for the
+     * unlock first and 一致 goes once it succeeded (cancelled: nothing goes, the page stays). 不一致
+     * needs no unlock.
+     */
+    private fun confirmPairing(request: Int, accept: Boolean, grants: List<String>) {
+        val keyguard = activity.getSystemService(KeyguardManager::class.java)
+        if (!accept || keyguard?.isKeyguardLocked != true) {
+            Pairing.source.confirm(request, accept, grants)
+            return
+        }
+        keyguard.requestDismissKeyguard(activity, object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() {
+                Pairing.source.confirm(request, true, grants)
+            }
+        })
     }
 
     /** Android's prompt; after two refusals Android stops showing it, so then the app's notification settings. */
@@ -167,5 +217,6 @@ class HelperChannel(private val activity: Activity, messenger: BinaryMessenger) 
         const val STATUS = "com.rungic.helper/status"
         private const val REQUEST_NOTIFICATIONS = 1
         private const val TICK_MS = 30_000L
+        private val CONFIRM_METHODS = setOf("pairConfirm", "pairDone")
     }
 }

@@ -2,8 +2,10 @@ package com.rungic.helper
 
 import android.app.RemoteInput
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -12,6 +14,7 @@ import android.net.NetworkRequest
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import io.github.muntashirakon.adb.android.AdbMdns
 import java.net.InetAddress
@@ -29,7 +32,8 @@ import java.net.InetAddress
  *   forget the key.
  *
  * A second thread watches the services' ports, so a long step on the first one neither hides
- * what runs nor holds back a recovery.
+ * what runs nor holds back a recovery: every 60 s, and soon after a change of USB state (a USB
+ * function switch takes them down with adbd, WatchSchedule).
  *
  * Only the helper's own activity, boot receiver and notifications start it (not exported).
  */
@@ -39,16 +43,36 @@ class HelperService : Service() {
     private val thread = HandlerThread("rungic-helper-adb")
     private lateinit var watcher: Handler
     private val watchThread = HandlerThread("rungic-helper-watch")
-    /** The ports were quiet at the watch's last look (watch thread only). */
-    private var quietBefore = false
+    /** When the watch looks next and what it does then (watch thread only). */
+    private val schedule = WatchSchedule(WATCH_MS, WATCH_RECHECK_MS)
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     /** While the pairing notification is up: this phone's pairing port, once Settings advertises it. */
     private var pairingWatch: AdbMdns? = null
     @Volatile private var pairingPort: Pair<InetAddress, Int>? = null
 
+    /** The watch's one look: posted on the watch thread only, so looks never overlap. */
     private val watch = object : Runnable {
         override fun run() {
             watcher.postDelayed(this, checkServices())
+        }
+    }
+
+    /** USB_STATE, delivered on the watch thread (registered with [watcher]): a change brings the
+     * watch's next look forward (WatchSchedule.usbState). */
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val extras = intent.extras ?: return
+            @Suppress("DEPRECATION")
+            val state = extras.keySet().mapNotNull { key -> (extras.get(key) as? Boolean)?.let { key to it } }.toMap()
+            val change = schedule.usbState(SystemClock.uptimeMillis(), state) ?: return
+            val lookIn = change.lookInMs
+            Log.i(TAG, "USB state changed ${change.changed}: " +
+                if (lookIn != null) "the watch looks in $lookIn ms" else "the watch's planned look comes first")
+            if (lookIn != null) {
+                // The one planned look moves; it is never there twice.
+                watcher.removeCallbacks(watch)
+                watcher.postDelayed(watch, lookIn)
+            }
         }
     }
 
@@ -59,7 +83,8 @@ class HelperService : Service() {
         worker = Handler(thread.looper)
         watchThread.start()
         watcher = Handler(watchThread.looper)
-        watcher.postDelayed(watch, WATCH_MS)
+        watcher.postDelayed(watch, schedule.started(SystemClock.uptimeMillis()))
+        registerReceiver(usbReceiver, IntentFilter(WiredHost.ACTION_USB_STATE), null, watcher, Context.RECEIVER_NOT_EXPORTED)
         alive = true
     }
 
@@ -104,6 +129,9 @@ class HelperService : Service() {
 
     override fun onDestroy() {
         alive = false
+        // GatewayService still runs under the same notification: the 网关连接 alone from now on.
+        if (GatewayService.alive) notifications.updateOngoing(HelperState.link)
+        unregisterReceiver(usbReceiver)
         watcher.removeCallbacks(watch)
         stopWaitingForWifi()
         stopWatchingPairingPort()
@@ -354,14 +382,13 @@ class HelperService : Service() {
      * cannot ask the launcher): what is shown follows them (ServicesRules.shown), and when they
      * went quiet twice while the helper had them running and the user did not press 停止, the
      * helper starts them again as after a reboot (design 4.1, fallback 2: 被杀后), if they crashed
-     * (startServices). Returns when to look next.
+     * (startServices). Returns when to look next (WatchSchedule).
      */
     private fun checkServices(): Long {
         val listening = ServicesApk.listening()
-        val action = ServicesRules.watch(HelperState.link is LinkState.Running, listening, quietBefore, stopAsked())
-        quietBefore = action == ServicesRules.Watch.LOOK_AGAIN
-        when (action) {
-            ServicesRules.Watch.LOOK_AGAIN -> return WATCH_RECHECK_MS
+        val look = schedule.look(SystemClock.uptimeMillis(), HelperState.link is LinkState.Running, listening, stopAsked())
+        when (look.action) {
+            ServicesRules.Watch.LOOK_AGAIN -> Log.i(TAG, "the services' ports are quiet: looking again in ${look.nextMs} ms")
             ServicesRules.Watch.RECOVER -> {
                 Log.w(TAG, "the services' ports went quiet: starting them again if they crashed")
                 set(LinkState.Off)
@@ -369,7 +396,7 @@ class HelperService : Service() {
             }
             ServicesRules.Watch.FINE -> HelperState.observed(this, listening)?.let { notifications.updateOngoing(it) }
         }
-        return WATCH_MS
+        return look.nextMs
     }
 
     /** 自动（有线优先） after a reboot while plugged into a host with USB debugging: the host gets

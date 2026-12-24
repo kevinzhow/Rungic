@@ -17,6 +17,11 @@ import android.util.Log
  *     adb shell content call --uri content://com.rungic.helper.grant --method wired_start --arg host-a
  *     adb shell content call --uri content://com.rungic.helper.grant --method wired_started --arg host-a
  *     adb shell content call --uri content://com.rungic.helper.grant --method wired_heartbeat --arg host-a
+ *     adb shell content call --uri content://com.rungic.helper.grant --method gateway_id
+ *
+ * gateway_id (网关模式, docs/129): `id` = the helper's gateway identity's id while a gateway is
+ * registered, else an empty Bundle; the gateway's cable follower reads `id=<64 hex>` from what adb
+ * prints (`Result: Bundle[{id=…}]`) to know which of its host's adb devices is its phone.
  *
  * The services launcher itself (shell uid) calls set_services_token on every start, with the
  * token in the extras Bundle (docs/126 §10 B); the helper keeps it in its private storage.
@@ -86,6 +91,7 @@ class GrantProvider : ContentProvider() {
                 Log.i(TAG, "services token set by uid ${Binder.getCallingUid()}")
                 Bundle().apply { putBoolean("ok", true) }
             }
+            METHOD_GATEWAY_ID -> Bundle().apply { GatewayHub.helperId(context)?.let { putString("id", it) } }
             else -> throw IllegalArgumentException("unknown method $method")
         }
     }
@@ -110,6 +116,7 @@ class GrantProvider : ContentProvider() {
         const val METHOD_WIRED_STARTED = "wired_started"
         const val METHOD_WIRED_HEARTBEAT = "wired_heartbeat"
         const val METHOD_SET_SERVICES_TOKEN = "set_services_token"
+        const val METHOD_GATEWAY_ID = "gateway_id"
         const val EXTRA_TOKEN = "token"
         const val BY_WIRED = "wired"
         const val BY_WIRELESS = "wireless"
