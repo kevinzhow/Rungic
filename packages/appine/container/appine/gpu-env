@@ -1,0 +1,38 @@
+# Appine GPU/SW mode dispatcher sourced by desktop/session and desktop/kwin.
+# Resolution order:
+#   1. Explicit RAP_GPU_MODE override ("gpu" or "sw")
+#   2. Runtime mode file ${XDG_RUNTIME_DIR:-/run/user/1000}/rap-gpu-mode ("gpu" or "sw")
+#   3. Fallback (e.g. systemd mode): "gpu" when renderD128 and Venus ICD exist, else "sw"
+_rap_gpu_env_dir=${RAP_GPU_ENV_DIR:-/etc/plasma}
+_rap_gpu_mode=""
+case "${RAP_GPU_MODE:-}" in
+    gpu|sw)
+        _rap_gpu_mode=$RAP_GPU_MODE
+        ;;
+esac
+if [ -z "$_rap_gpu_mode" ]; then
+    _rap_gpu_mode_file="${XDG_RUNTIME_DIR:-/run/user/1000}/rap-gpu-mode"
+    if [ -f "$_rap_gpu_mode_file" ] && [ -r "$_rap_gpu_mode_file" ]; then
+        _rap_gpu_file_mode=""
+        IFS= read -r _rap_gpu_file_mode < "$_rap_gpu_mode_file" || :
+        case "$_rap_gpu_file_mode" in
+            gpu|sw)
+                _rap_gpu_mode=$_rap_gpu_file_mode
+                ;;
+        esac
+    fi
+fi
+if [ -z "$_rap_gpu_mode" ]; then
+    if [ -c "${RAP_GPU_RENDER_NODE:-/dev/dri/renderD128}" ] && \
+       [ -f "${RAP_GPU_ICD:-/usr/local/share/vulkan/icd.d/virtio_icd.aarch64.json}" ]; then
+        _rap_gpu_mode=gpu
+    else
+        _rap_gpu_mode=sw
+    fi
+fi
+if [ "$_rap_gpu_mode" = gpu ]; then
+    . "$_rap_gpu_env_dir/gpu-env-gpu"
+else
+    . "$_rap_gpu_env_dir/gpu-env-sw"
+fi
+unset _rap_gpu_env_dir _rap_gpu_mode _rap_gpu_mode_file _rap_gpu_file_mode

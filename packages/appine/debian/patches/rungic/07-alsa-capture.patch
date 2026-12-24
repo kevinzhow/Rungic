@@ -1,0 +1,3228 @@
+From: Alice <alice@raft.local>
+Date: Wed, 23 Dec 2026 15:56:24 +0900
+Subject: audio: microphone capture (pcmC0D0c over AAudio input)
+
+The virtual ALSA card was playback only, so arecord -l listed nothing and
+PulseAudio and PipeWire found no source. The card now has the capture PCM
+/dev/snd/pcmC0D0c (116:24, 16 substreams) with /proc/asound/card0/pcm0c,
+/sys/class/sound/pcmC0D0c and PCM_INFO for the capture stream; it reads
+through READI_FRAMES, read(2) and MMAP_INTERLEAVED + SYNC_PTR, and follows
+Linux's capture rules for start, overrun and freewheeling, pause, drain,
+rewind/forward and poll (POLLIN). On Android each capture substream opens a
+shared AAudio input stream with the VOICE_RECOGNITION preset (flat, no noise
+suppression or AGC by default) when the guest prepares it. The manifest
+declares RECORD_AUDIO but the app never asks for it: opening pcmC0D0c fails
+with EACCES until the user allows the microphone in Android's settings (or
+pm grant), checked live with APermissionManager_checkPermission. Recording
+in the background (foreground service type microphone) is deferred.
+docs/audio.md and the kernel, Android and website maps are updated. Tested
+with the kernel's mock backend: cargo test -p appine-kernel ran 974 tests
+on K8, 973 passed; the one failure,
+dbt_cache::tests::mremap_dontunmap_unchanged_exec_preserves_ro_immutable_without_flush,
+fails the same way on the base commit there. cargo ndk clippy -D warnings
+(arm64-v8a, API 30) passed for appine-android and appine-kernel. On the
+X70, arecord -D hw:0,0 recorded a 1 kHz tone played at the same time, and
+PulseAudio in the Rungic container recorded through the card (docs/127).
+
+Origin: vendor
+Forwarded: no
+Last-Update: 2026-12-23
+X-Rungic-Status: Pending
+X-Rungic-Tests: L1: cargo test -p appine-kernel capture_open_permission_slots_and_pcm_info_direction capture_rw_reads_mock_frames_in_all_six_formats_and_advances_hw_ptr capture_xrun_freewheel_rewind_forward_pause_drain_and_drop capture_mmap_sync_ptr_and_pollin_epoll devices_proc_sys_present_only_with_audio_backend control_mixer_tlv_chmap_and_events_across_two_fds; runtime: 5 s arecord round trip on the X70 (docs/127)
+X-Rungic-Docs: docs/127
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .agents/maps/android/build.md              |   4 +-
+ .agents/maps/android/native.md             |  15 +-
+ .agents/maps/kernel/files.md               |  11 +-
+ .agents/maps/kernel/procfs.md              |   8 +-
+ .agents/maps/kernel/sysfs.md               |   8 +-
+ .agents/maps/kernel/vfs.md                 |   4 +-
+ .agents/maps/website.md                    |   7 +-
+ android/app/src/main/AndroidManifest.xml   |   6 +
+ core/kernel/src/audio.rs                   | 415 +++++++++++++++--
+ core/kernel/src/fd.rs                      |   2 +-
+ core/kernel/src/pseudo.rs                  | 135 ++++--
+ core/kernel/src/syscall/audio.rs           |  11 +-
+ core/kernel/src/syscall/audio/control.rs   |  23 +-
+ core/kernel/src/syscall/audio/hw_params.rs |   4 +-
+ core/kernel/src/syscall/audio/pcm.rs       | 321 ++++++++++++--
+ core/kernel/src/syscall/audio/tests.rs     | 690 ++++++++++++++++++++++++++++-
+ core/kernel/src/syscall/fs.rs              |  19 +-
+ core/kernel/src/vfs/dev.rs                 |   3 +
+ docs/audio.md                              |  91 +++-
+ hosts/android/src/audio.rs                 | 174 +++++++-
+ 20 files changed, 1721 insertions(+), 230 deletions(-)
+
+diff --git a/.agents/maps/android/build.md b/.agents/maps/android/build.md
+index 45aea32..9ee748d 100644
+--- a/.agents/maps/android/build.md
++++ b/.agents/maps/android/build.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-12-16 (full mapping, 10 claims independently verified; 2 refuted counts corrected, 1 device-test residual)
+ >
+-> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: the Venus patch list and `dmabuf{,_ahb}.c`)
++> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: manifest declares `RECORD_AUDIO` and an optional `android.hardware.microphone` feature for guest capture)
+ 
+ ## Responsibilities
+ 
+@@ -39,7 +39,7 @@ Configures and packages the Android APK, `libappine.so` (`cargo-ndk`, Zig `libgh
+ ### Packaging, manifest, notices and source releases
+ 
+ - `androidResources.noCompress += "tgz"` skips outer APK recompression of `rootfs.tgz`; `jniLibs.useLegacyPackaging = false` stores 16 KiB-aligned `libappine.so` uncompressed. `alpineBranch` sets `BuildConfig.ALPINE_BRANCH` (`v3.24`), and `RootfsAssetTask` verifies 17 cached sources and stages 19 assets (`libncursesw` and `ncurses-terminfo-base` copy into both `bash/` and `procps/`).
+-- `AndroidManifest.xml` declares permissions (`INTERNET`, `ACCESS_LOCAL_NETWORK`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`, `WAKE_LOCK`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`), `MainApplication`, `allowBackup="false"`, `localeConfig` (`en`, `zh-CN`, `zh-Hant`, `ko`, `ja`), `MainActivity` (`singleTask`, `adjustResize`), `DisplayActivity` (`singleTop`, `stateAlwaysHidden|adjustResize`, `Theme.Appine.Terminal`), `SettingsActivity`, `LicensesActivity`, `LicenseActivity`, `NotificationActivity`, `Notifications$ReportReceiver`, `DiagnosticProvider`, `Documents` (`MANAGE_DOCUMENTS`, exported), `GpuService` (`process=":venus"`), and `TerminalService` (`foregroundServiceType="specialUse"`).
++- `AndroidManifest.xml` declares permissions (`INTERNET`, `ACCESS_LOCAL_NETWORK`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`, `WAKE_LOCK`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, `RECORD_AUDIO`), `<uses-feature android:name="android.hardware.microphone" android:required="false">`, `MainApplication`, `allowBackup="false"`, `localeConfig` (`en`, `zh-CN`, `zh-Hant`, `ko`, `ja`), `MainActivity` (`singleTask`, `adjustResize`), `DisplayActivity` (`singleTop`, `stateAlwaysHidden|adjustResize`, `Theme.Appine.Terminal`), `SettingsActivity`, `LicensesActivity`, `LicenseActivity`, `NotificationActivity`, `Notifications$ReportReceiver`, `DiagnosticProvider`, `Documents` (`MANAGE_DOCUMENTS`, exported), `GpuService` (`process=":venus"`), and `TerminalService` (`foregroundServiceType="specialUse"`).
+ - `assets/notices/index.json` lists 52 entries (5 full `license` texts, 32 `crate-*` Rust crates, and 15 components incl. Alpine 3.24.3 with 32 packages, virglrenderer 1.3.0, libghostty-vt 1.1.0, Zig 0.17.0, JetBrains Mono 2.304, SQLite 3.53.2) paired with 18 files in `android/licenses/`. `scripts/release-sources` requires clean tracked git state and archives Appine source, `cargo vendor --locked`, `virglrenderer`, `libghostty-vt` + deps, and Alpine 3.24.3 GPL/LGPL sources (SHA-512 verified against `APKBUILD`).
+ 
+ ## Dependencies (inbound / outbound)
+diff --git a/.agents/maps/android/native.md b/.agents/maps/android/native.md
+index 8baf291..b4fc2ff 100644
+--- a/.agents/maps/android/native.md
++++ b/.agents/maps/android/native.md
+@@ -5,11 +5,11 @@
+ >
+ > Verified: 2026-12-16 (full mapping, 15 claims independently verified; 3 confirmed bugs, 3 hardware/device residuals)
+ >
+-> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: with the dma-buf switch on, an AHB that does not allow the guest's memory type is imported with an allowed type of the same flags and heap)
++> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: AAudio input streams for guest capture (`VOICE_RECOGNITION`) and the `RECORD_AUDIO` check behind `AudioBackend::capture_access`)
+ 
+ ## Responsibilities
+ 
+-Runtime JNI, app startup, Venus GPU bridge, in-process AAudio playback, lazy EGL/GLES 3.0 Wayland display rendering, and the guest browser client: `Native.kt`, `GpuService.kt`, `MainApplication.kt`, `hosts/android/src/{lib,gpu,audio,display}.rs`, `hosts/android/src/display/import.rs`, `hosts/android/open-url.c`, and C sources/headers/patches in `hosts/android/gpu/`. GPU `CMakeLists.txt`, manifests, Gradle packaging, and generated assets belong to `android/build`; guest shell scripts to `android/setup`; terminal fonts to `android/vtrender`; instrumentation to `android/tests`; terminal shim/JNI to `android/vtcore`, `android/vtview`, `android/vtgestures`, `android/vtrender`.
++Runtime JNI, app startup, Venus GPU bridge, in-process AAudio playback and microphone capture, lazy EGL/GLES 3.0 Wayland display rendering, and the guest browser client: `Native.kt`, `GpuService.kt`, `MainApplication.kt`, `hosts/android/src/{lib,gpu,audio,display}.rs`, `hosts/android/src/display/import.rs`, `hosts/android/open-url.c`, and C sources/headers/patches in `hosts/android/gpu/`. GPU `CMakeLists.txt`, manifests, Gradle packaging, and generated assets belong to `android/build`; guest shell scripts to `android/setup`; terminal fonts to `android/vtrender`; instrumentation to `android/tests`; terminal shim/JNI to `android/vtcore`, `android/vtview`, `android/vtgestures`, `android/vtrender`.
+ 
+ ## Key types
+ 
+@@ -17,7 +17,7 @@ Runtime JNI, app startup, Venus GPU bridge, in-process AAudio playback, lazy EGL
+ - `CANCEL_FLAGS` (`Mutex<BTreeMap<jlong, Arc<AtomicBool>>>`) — backup cancel handles (`NEXT_CANCEL_FLAG` starts at 1; handle 0 is uncancellable, missing nonzero is canceled).
+ - `STORE_SESSIONS` / `StoreSessionGuard` — thread-local `RefCell<BTreeMap<jlong, ActiveStoreSession>>` scoping synchronous `withStore` callbacks against re-entrancy (`in_use`) and cross-thread/closed use (`EBADF`).
+ - `AndroidRenderer` / `Channel` / `ProbeRoute` / `AndroidContext` / `AndroidMapping` / `ContextResource` / `AhbBuffer` / `CpuExports` (`gpu.rs`) — Venus IPC channel (`GpuConnection`), forward/reverse `GpuRoute` probe result, refcounted Vulkan/AHB/SHM `Backing` (also the kernel `Mapping` of a shareable blob), a shareable blob's or import's worker resource (`ContextResource`, `GPU_RELEASE` on drop), the AHB reference a shareable blob keeps for its guest dma-bufs (`AhbBuffer`, the kernel's `SharedBuffer`; `AHardwareBuffer_release` on drop), and reverse allocation queue.
+-- `AndroidAudioBackend` / `AndroidAudioStream` / `ReconnectQueue` (`audio.rs`) — NDK `libaaudio` playback backend implementing `appine_kernel::audio::{AudioBackend, AudioStream}` with RT `SharedRing` callback and background `"audio-reconnect"` worker.
++- `AndroidAudioBackend` / `AndroidAudioStream` / `ReconnectQueue` (`audio.rs`) — NDK `libaaudio` playback and capture backend implementing `appine_kernel::audio::{AudioBackend, AudioStream}` with RT `SharedRing` callback and background `"audio-reconnect"` worker.
+ - `AndroidDisplay` / `DisplayShared` / `AndroidDisplaySink` / `GlRenderer` / `SurfaceTex` / `PresentedScene` (`display.rs`) — `DisplayBackend` wrapping `Arc<appine_wayland::Compositor>` with a lazy `"appine-gles"` EGL 1.4 / GLES 3.0 render thread.
+ - `Native.{DisplayWindow, DisplayListener, BackupProgress, PortMapping, PollBatch}` — Kotlin JNI data/callback types preserved in `proguard-rules.pro`.
+ 
+@@ -115,9 +115,11 @@ Browse opens a fresh `Store` per call (live kernels commit on open and suspend d
+ - `vkr_appine_dmabuf_allocate` (`vkAllocateMemory`): a dedicated allocation for such an image imports the image's AHB; an exportable DMA_BUF allocation of a buffer gets a page-rounded BLOB AHB; `VkImportMemoryResourceInfoMESA` naming a resource that carries an AHB imports that AHB, after `AHardwareBuffer_describe` matches it against the image (or BLOB). All three go through `VkImportAndroidHardwareBufferInfoANDROID` at the AHB's own `allocationSize` (the guest's may be that rounded up to 4096); the memory keeps one reference (`mem->appine_ahb`). When the AHB's `memoryTypeBits` lack the guest's type (VUID-VkMemoryAllocateInfo-memoryTypeIndex-02385; an Adreno 829 BLOB allows types 1 and 4 only) the import uses the lowest allowed type with the same heap and the same flags, both as the guest sees them and on the host (`appine_dmabuf_import_memory_type`), logs `appine dma-buf: memory N imports its AHB with type H, not the guest's G: flags F, heap I, AHB types M`, and keeps the host type in `mem->memory_type_index` (the blob's `vulkan_info`); the memory types and requirements the guest sees do not change. Without such a type the import fails as before. A failure (`vkr_appine_dmabuf_fail`) logs `appine dma-buf: memory N (export|no export) failed at STEP with VkResult: size S type T; AHB WxH format F stride P size A types M`; an allocation with `VkExportMemoryAllocateInfo` then still gets its object, with `VK_NULL_HANDLE` and `mem->appine_error` set, which `vkr_device_memory_export_blob` refuses and `vkFreeMemory` removes without calling the driver.
+ - `vkr_device_memory_export_blob` exports such memory like a forward BLOB (`VIRGL_RESOURCE_FD_OPAQUE` socket plus `vulkan_info`), refusing `CROSS_DEVICE`, `MAPPABLE` on a non-coherent type and blobs larger than `allocation_size` rounded up to 4096; the new `vkr_resource` keeps its own reference (`res->appine_ahb`) for imports and `vkGetMemoryResourcePropertiesMESA`. `vkr_context_import_android_resource` adds such a resource for a dma-buf from another context: only a BLOB or a linear AHB in the format table (`appine_dmabuf_ahb_size` from `AHardwareBuffer_describe`, which also gives the resource size) whose size rounded up to 4096 covers the caller's; `GPU_IMPORT` calls it.
+ 
+-### In-process AAudio playback (`audio.rs`)
++### In-process AAudio playback and capture (`audio.rs`)
+ 
+-`open_playback` lazily spawns `"audio-reconnect"` and eagerly opens `NativeStream` (`SHARED`, `USAGE_MEDIA`, `CONTENT_TYPE_MUSIC`, float preferred with `i16` fallback, adaptive `NONE`/`LOW_LATENCY`); `start()` opens only if `slot.native` is `None`. RT `data_callback` estimates delay and renders from `SharedRing` lock-free; `error_callback` / `AAUDIO_ERROR_DISCONNECTED` retry 5 times (`20..200 ms`, `Condvar`-interruptible) before marking `DISCONNECTED`. `shutdown` joins `"audio-reconnect"` and stops/closes all weak-upgraded streams before freeing `CallbackCtx`.
++`open_playback` and `open_capture` share `open_stream`, which lazily spawns `"audio-reconnect"` and eagerly opens `NativeStream` (`SHARED`, `USAGE_MEDIA`, `CONTENT_TYPE_MUSIC`, float preferred with `i16` fallback, adaptive `NONE`/`LOW_LATENCY`); `start()` opens only if `slot.native` is `None`. RT `data_callback` estimates delay and renders from `SharedRing` lock-free; `error_callback` / `AAUDIO_ERROR_DISCONNECTED` retry 5 times (`20..200 ms`, `Condvar`-interruptible) before marking `DISCONNECTED`. `shutdown` joins `"audio-reconnect"` and stops/closes all weak-upgraded streams before freeing `CallbackCtx`.
++
++Capture streams use `AAUDIO_DIRECTION_INPUT` with `AAUDIO_INPUT_PRESET_VOICE_RECOGNITION` (no usage/content type); `data_callback` hands each input burst to `SharedRing::capture_f32` / `capture_i16` with `getFramesWritten - getFramesRead` as the host delay, and reconnect restarts a capture stream only when it was `RUNNING`. `capture_access` (called by the kernel before a capture slot is taken) returns `ENODEV` after `shutdown` and `EACCES` when `APermissionManager_checkPermission` (resolved with `dlopen("libandroid.so")` + `dlsym`, API 31+) reports `RECORD_AUDIO` denied, logging once; when the check is unavailable (API 30) the open proceeds and AAudio's own check fails `NativeStream::open` (`ENODEV`).
+ 
+ ### Lazy EGL/GLES 3.0 Wayland display (`display.rs`)
+ 
+@@ -165,12 +167,13 @@ Validates `http://` or `https://` URL `<= 8192` B (excluding `<= 0x20` and `0x7f
+ 
+ ## Open questions
+ 
+-None.
++- Microphone v1 never shows the `RECORD_AUDIO` dialog (a guest `open` has no activity) and records only while Appine is visible: `TerminalService` has no `microphone` foreground-service type, so Android's while-in-use rule is expected to feed silence in the background. Whether to add a foreground-time permission request and the FGS type is deferred.
+ 
+ ## To verify
+ 
+ - Both AHB routes, guest `mmap`, and teardown on physical 16 KiB-page hardware (incl. driver stalls and OEM-delayed binds).
+ - Packaged browser client on Debian and 16 KiB-page Android; AAudio route-change reconnect, background playback, and Debian audio on 16 KiB-page hardware.
++- Microphone capture on hardware: `APermissionManager_checkPermission` results across `pm grant`/revoke, stereo and non-48 kHz `VOICE_RECOGNITION` input, `LOW_LATENCY` input, capture delay accuracy, background silence, and route-change reconnect of input streams.
+ - `AndroidDisplay` / `appine-gles` on Mali GPUs, physical 16 KiB-page devices, and physical-device scroll/fling feel.
+ - dma-buf presentation on Adreno: that `eglCreateImageKHR` takes the decoder's format-5 image AHBs and `glEGLImageTargetTexture2DOES` binds them as `GL_TEXTURE_2D` (else `EXTERNAL_OES`), that the image's row 0 is the guest's first row (the copy keeps memory row order), that `EGL_KHR_fence_sync` is present, the copy's cost per frame, and that Venus's sync files have signaled by commit (`fence_waits`).
+ - dma-buf emulation on Adreno: seen working on one Adreno 829 phone (Android 17) with the switch on: the app reads `debug.appine.venus.dmabuf`, guest `vulkaninfo` lists the three extensions, es2gears under zink on Venus and a nested KWin present through the EGL import, and the remap above imports the BLOB export that failed before it (guest type 0, AHB types 0x12) as type 1. Still open: other Adreno generations, drivers and gralloc versions; whether gralloc gives a linear layout for every image format and usage (only the formats those clients picked were seen); mutable UNORM AHB images with SRGB views; a guest PRIME re-import and a cross-context import (`GPU_IMPORT`) against the real driver and gralloc; and whether the driver accepts a buffer bound to remapped memory in every case (the decoder does not check the buffer's `memoryTypeBits`).
+diff --git a/.agents/maps/kernel/files.md b/.agents/maps/kernel/files.md
+index 08d8fd6..8167f1d 100644
+--- a/.agents/maps/kernel/files.md
++++ b/.agents/maps/kernel/files.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-12-16 (full mapping, 12 claims independently verified; 7 confirmed, 3 partial + 2 refuted counts/rules patched, 1 open question)
+ >
+-> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: render-node PRIME, guest dma-buf files (`FileKind::DmaBuf`) and their sync files, only with the renderer's dma-buf switch `debug.appine.venus.dmabuf` on)
++> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: ALSA capture `pcmC0D0c` (116:24) with `Direction`-keyed slot tables, `READI_FRAMES`/`read`, capture poll/drain rules and `AudioBackend::{capture_access, open_capture}`)
+ 
+ ## Responsibilities
+ 
+@@ -18,13 +18,13 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
+ - `OpenFile` / `FileRef` / `FileKind` (29 variants: `Host`, `HostOwned`, `Regular`, `Directory`, `Path`, `Pipe`, `Device`, `Render`, `GpuFence`, `DmaBuf`, `AlsaControl`/`Pcm`/`Timer`, `Pty`, `Socket`, `Epoll`, `EventFd`, `TimerFd`, `SignalFd`, `Inotify`, `Pidfd`, `MessageQueue`, `SeccompNotify`, `FsContext`, `Bpf`, `Fuse`, `FuseSnapshot`, `FuseDev`, `Proc`) + `StoreDirEntries`, `ProcEvent`, `Pidfd`/`PidfdState`, `FuseSnapshot`, `StoreOpen`, `CreatedNode`.
+ - `Renderer` / `Context` / `Blob` / `Resource` / `SharedBuffer` / `Mapping` / `RenderFile` / `Gem` (`gpu.rs`, `syscall/gpu.rs`) — Venus render-node traits and per-open context, GEM table (`gems`) and dma-buf-to-handle table (`handles`, by `DmaBuf` inode). `Renderer::dmabuf` is the machine's dma-buf switch (default `false`), read once per render-node open.
+ - `DmaBuf` (`dmabuf.rs`) — one host buffer (`Arc<dyn SharedBuffer>`) as every guest file of it sees it: inode number from a global counter starting at 2, the last imported sync file, the `SET_NAME` name. Shared by every export, import and Wayland send of the buffer (`HostFd::DmaBuf`).
+-- `AudioBackend` / `AudioStream` / `SharedRing` / `AudioCard` (`audio.rs`) & `AlsaControlFile` / `AlsaPcmFile` / `AlsaTimerFile` / `HwParams` (`syscall/audio/*.rs`) — virtual card 0 (`/dev/snd/{controlC0,pcmC0D0p,timer}`), 16 playback substreams, lock-free atomic `SharedRing` (`gpu::Mapping`).
++- `AudioBackend` / `AudioStream` / `SharedRing` / `AudioCard` (`audio.rs`) & `AlsaControlFile` / `AlsaPcmFile` / `AlsaTimerFile` / `HwParams` (`syscall/audio/*.rs`) — virtual card 0 (`/dev/snd/{controlC0,pcmC0D0p,pcmC0D0c,timer}`), 16 playback + 16 capture substreams in per-`Direction` slot tables, lock-free atomic `SharedRing` (`gpu::Mapping`; host `capture_f32`/`capture_i16` produce capture frames).
+ 
+ ## Public entry points
+ 
+ - Syscalls: `openat` (56), `openat2` (437), `name_to_handle_at` (264), `open_by_handle_at` (265), `close` (57), `close_range` (436), `dup`/`dup3` (23/24), `fcntl` (25), `ioctl` (29), `memfd_create` (279).
+ - Internal: `create_exclusive`, `unlink_path`, `close_replaced`, `open_mask`/`device_access`, `open_char_device`, `executing`/`open_for_write`, `FdTable::{with_host_stdio, reserve, fill, unreserve, fast_ttys, fast_inets}`, `OpenFile::sync_fast_flags`.
+-- Render & ALSA: `gpu::{open, ioctl, dmabuf_ioctl, fence_info}`, `RenderFile::mapping`, `DmaBuf::mapping`, `audio::{open_control, control_*, open_pcm_playback, pcm_*, open_timer, timer_*}`, `AlsaPcmFile::mapping`.
++- Render & ALSA: `gpu::{open, ioctl, dmabuf_ioctl, fence_info}`, `RenderFile::mapping`, `DmaBuf::mapping`, `audio::{open_control, control_*, open_pcm, pcm_*, open_timer, timer_*}`, `AlsaPcmFile::mapping`.
+ 
+ ## Data flow / lifecycle
+ 
+@@ -45,7 +45,7 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
+ 
+ - `openat2` rejects `O_CREAT|O_DIRECTORY` (`openat` skips `validate_create_flags` when `O_PATH` is set; `openat2` `>= 24` B zero-tail `open_how`, `RESOLVE_CACHED` rejects `O_CREAT|O_TRUNC|O_TMPFILE` -> `EAGAIN`). Both `openat` and `openat2` record read-only (`readable && !writable`) non-pseudo `FileKind::Regular` opens in `Task::last_ro_regular_fd` after `install_fd`. `open_path_with` uses single-walk `O_CREAT` fast path, checks `may_create_in_sticky` on existing targets, and defers `display_path` until success. `open_create_target` creates in mqueue/FUSE/store/overlay (`MAX_SYMLINKS = 40`). `open_tmpfile` supports store/tmpfs (`EOPNOTSUPP` on overlay/FUSE/pseudo post-perms). `memfd_create` enforces `PidNs::memfd_noexec_scope()`, `<= 249` B name (excl. NUL), `Store::create_memfd` (ephemeral inode, `Kernel::seals` cleaned on `evict_unlinked_tmpfs_for_released` / thread-exit/execve `evict_unlinked_tmpfs`).
+ - `reopen` (`OpenFd`) / `reopen_exe` (`OpenExe`) reopen `MessageQueue`, `Regular` (`clone_or_reopen`), `Pipe`, `FuseSnapshot`, `Host`, `HostOwned` (`dup_owned`); `OpenFd` memfd reopens clear `pseudo = false`. `open_store_with` checks `ELOOP`/`EISDIR`/`EROFS`/`NODEV`/`open_permission`/`bpf::check_device`/`O_NOATIME`/`O_DIRECT`/`ETXTBSY`/`break_leases`/CoW and dispatches `S_IFCHR` to `open_char_device`. `name_to_handle_at`/`open_by_handle_at` use 8 B store handles (unique 64-bit mount ID optional; init `CAP_DAC_READ_SEARCH`).
+-- `open_char_device` routes `5:0..2` (`ctty`/`ptmx`), `136:*` (`pts`), `226:128` (`Render`), `116:0/16/33` (`Alsa*`), `10:229` (`FuseDev`), `1:*` & `10:237` (`Device::from_rdev`). `RenderFile` runs Venus `open`/`create`/`import`/`submit` off-BKL via `cx.unlocked` and installs CLOEXEC `GpuFence` fds. `AlsaPcmFile` enforces `MAX_PLAYBACK_SUBSTREAMS = 16`, `HwParams` refine/solve (6 formats, 1–2 ch, 8–192 kHz, 2–16 periods), mmap offset 0, off-BKL `AudioBackend` ops, and `mm::defer_audio_close` on `Drop`. `executing` scans `mm.exe`; `open_for_write` checks FUSE writable opens + non-pseudo writable files.
++- `open_char_device` routes `5:0..2` (`ctty`/`ptmx`), `136:*` (`pts`), `226:128` (`Render`), `116:0/16/24/33` (`Alsa*`), `10:229` (`FuseDev`), `1:*` & `10:237` (`Device::from_rdev`). `RenderFile` runs Venus `open`/`create`/`import`/`submit` off-BKL via `cx.unlocked` and installs CLOEXEC `GpuFence` fds. `AlsaPcmFile` (playback or capture by `Direction`) enforces `MAX_PLAYBACK_SUBSTREAMS = MAX_CAPTURE_SUBSTREAMS = 16`, asks `AudioBackend::capture_access` off-BKL before taking a capture slot (`EACCES` on Android without `RECORD_AUDIO`), serves capture through `READI_FRAMES`/`read(2)` (wrong direction `EINVAL`), `HwParams` refine/solve (6 formats, 1–2 ch, 8–192 kHz, 2–16 periods), mmap offset 0, off-BKL `AudioBackend` ops, and `mm::defer_audio_close` on `Drop`. `executing` scans `mm.exe`; `open_for_write` checks FUSE writable opens + non-pseudo writable files.
+ 
+ ## Dependencies (inbound / outbound)
+ 
+@@ -66,4 +66,7 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
+ 
+ ## Open questions
+ 
++- Should `controlC0` expose capture controls (`Capture Volume` / `Capture Switch`, `Capture Channel Map`)? Capture currently has none; PulseAudio and PipeWire fall back to software volume (deferred with the first capture patch).
++- Playback `readiness()` reports `0` in `PAUSED`, while Linux `snd_pcm_poll` reports `POLLOUT` when `avail >= avail_min` in `PAUSED` (capture follows Linux). Left unchanged.
++
+ - Should `O_TMPFILE` be supported on overlayfs and FUSE directories (`EOPNOTSUPP` after permission checks)?
+diff --git a/.agents/maps/kernel/procfs.md b/.agents/maps/kernel/procfs.md
+index b5dbb66..5c02778 100644
+--- a/.agents/maps/kernel/procfs.md
++++ b/.agents/maps/kernel/procfs.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-12-20 (full refresh: 15 claims independently verified — 11 confirmed, 3 partial patched, 1 refuted phrasing patched)
+ >
+-> Maintained: 2026-12-22 (targeted verification only since the full mapping; latest change: `/proc/<pid>/status` `Groups:` unconditionally emits a trailing space before `\n` to match Linux `fs/proc/array.c`)
++> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: `/proc/asound` adds the capture PCM (`card0/pcm0c`, `AsoundSub(Direction, ..)`, capture lines in `devices` and `pcm`))
+ 
+ ## Responsibilities
+ 
+@@ -22,8 +22,8 @@ Outside the module: `/proc/sys` sysctls (`kernel/sysctl`); `/sys` (`kernel/sysfs
+ 
+ ## Key types
+ 
+-- `PseudoNode` — synthetic node variants: devpts (`PtsRoot(dev)`, `Pts(dev, n)`, `PtsPtmx(dev)`), procfs (`ProcRoot`, `Global`, `SelfLink`, `ThreadSelf`, `Static(path)` for `/proc/sysvipc` + `kernel/sysctl`, `Asound(&'static [u8])`, `AsoundSub(u8, &'static [u8])`, `Pid(ProcId, tid)`, `Entry(ProcId, tid, Entry)`, `Net(ProcId, tid, name, PinnedNet)`, `Fd(ProcId, tid, fd)`, `OpenFd(ProcId, tid, fd)`, `OpenExe(ProcId)`, `FdInfo(ProcId, tid, fd)`, `Ns(ProcId, tid, NsKind)`, `NsFile(NsKind, id)`, `kernel/sysctl`'s `NetConf`/`NetSysctl`, `kernel/sysfs`'s `Sys*`), `Cgroup(id, name, generation)` (empty `name` with generation `0` is a directory), and mqueue (`MqRoot(ipc_id)`, `Mq(ipc_id, ino)`). Process-scoped variants carry `ProcId { pid, serial }`, pinning each handle to one `ThreadGroup::serial` across pid reuse.
+-- Tables: `GLOBALS` (15), `ENTRIES` (34), `TASK_ENTRIES` (31), `NsKind::ALL` (10), `PROC_NET` (18), `ASOUND_STATIC` (11), `ASOUND_SUB_FILES` (4), and `sysvipc/` entries in `STATIC`.
++- `PseudoNode` — synthetic node variants: devpts (`PtsRoot(dev)`, `Pts(dev, n)`, `PtsPtmx(dev)`), procfs (`ProcRoot`, `Global`, `SelfLink`, `ThreadSelf`, `Static(path)` for `/proc/sysvipc` + `kernel/sysctl`, `Asound(&'static [u8])`, `AsoundSub(Direction, u8, &'static [u8])`, `Pid(ProcId, tid)`, `Entry(ProcId, tid, Entry)`, `Net(ProcId, tid, name, PinnedNet)`, `Fd(ProcId, tid, fd)`, `OpenFd(ProcId, tid, fd)`, `OpenExe(ProcId)`, `FdInfo(ProcId, tid, fd)`, `Ns(ProcId, tid, NsKind)`, `NsFile(NsKind, id)`, `kernel/sysctl`'s `NetConf`/`NetSysctl`, `kernel/sysfs`'s `Sys*`), `Cgroup(id, name, generation)` (empty `name` with generation `0` is a directory), and mqueue (`MqRoot(ipc_id)`, `Mq(ipc_id, ino)`). Process-scoped variants carry `ProcId { pid, serial }`, pinning each handle to one `ThreadGroup::serial` across pid reuse.
++- Tables: `GLOBALS` (15), `ENTRIES` (34), `TASK_ENTRIES` (31), `NsKind::ALL` (10), `PROC_NET` (18), `ASOUND_STATIC` (13), `ASOUND_SUB_FILES` (4), and `sysvipc/` entries in `STATIC`.
+ - `View` / `Offline` — read-only BKL kernel view for `(tid, tgid)` with optional opener `cred` and `opening` flag (`Pseudo` impl); `Offline::Boot` serves empty synthetic roots at startup/host spawns, and `Offline::HostStat` rejects synthetic lookups (`EOPNOTSUPP`).
+ - `FileKind::Proc` / `ProcEvent` — open synthetic file (`mnt`, `node`, `data`, `fresh`, weak `mm`, `ns`, `klog`, `opener`, `event: ProcEvent { counter, seen, generated, mounts }`).
+ - `PtsOptions` (`BOOT`: `gid=5, mode=0620, ptmxmode=0666`) stored per devpts mount device in `Vfs`, plus owner/mode/times on `Tty`.
+@@ -38,7 +38,7 @@ Outside the module: `/proc/sys` sysctls (`kernel/sysctl`); `/sys` (`kernel/sysfs
+ ### Instances, lookup, metadata, and missing-path accounting
+ 
+ - Each procfs mount is a new instance with its own device; non-initial pidns mounts pin that `PidNs` by device (so bind mounts share it). `FsContextFile` validates `hidepid`/`subset`/`gid` at `fsconfig` time while `mount(2)` ignores procfs data; lookup/readdir do not enforce `hidepid` or `subset`.
+-- `/proc` lookup tries `self`, `thread-self`, `asound` (only when `k.audio.is_some()`: `version`, `cards`, `devices`, `pcm`, `timers`, `Appine -> card0`, `card0/id`, `card0/pcm0p/info`, `sub0..15/{info,status,hw_params,sw_params}`), top-level `STATIC` (`sys/`, `sysvipc/`), `GLOBALS`, then `pid_ns(mnt).find(n)` via `group_of` (matching `tgid` or any live `tid`: `/proc/<tid>` views that thread's `status`/`comm`/`cwd`/`fd/` while `stat` sums group CPU and `task/` lists the group, vanishing on thread exit). Readdir lists in that order, then visible groups sorted by `vnr` (zombies included, worker threads omitted). `self`/`thread-self` `readlink` return `ENOENT` when invisible in the mount's `PidNs`. Numeric names (`parse_num`) allow 1..=10 ASCII digits without leading zeros and `<= i32::MAX`.
++- `/proc` lookup tries `self`, `thread-self`, `asound` (only when `k.audio.is_some()`: `version`, `cards`, `devices`, `pcm`, `timers`, `Appine -> card0`, `card0/id`, `card0/pcm0{p,c}/info`, `pcm0{p,c}/sub0..15/{info,status,hw_params,sw_params}`), top-level `STATIC` (`sys/`, `sysvipc/`), `GLOBALS`, then `pid_ns(mnt).find(n)` via `group_of` (matching `tgid` or any live `tid`: `/proc/<tid>` views that thread's `status`/`comm`/`cwd`/`fd/` while `stat` sums group CPU and `task/` lists the group, vanishing on thread exit). Readdir lists in that order, then visible groups sorted by `vnr` (zombies included, worker threads omitted). `self`/`thread-self` `readlink` return `ENOENT` when invisible in the mount's `PidNs`. Numeric names (`parse_num`) allow 1..=10 ASCII digits without leading zeros and `<= i32::MAX`.
+ - `/proc/<pid>` exposes 33 `ENTRIES` (no `children`); `task/<tid>` exposes 31 `TASK_ENTRIES` (no `task`, `coredump_filter`, `timens_offsets`, plus `children` and `pagemap`). `task/<n>` resolves live threads or an exited leader (`leader_exit`, listed first). Once reaped, pinned `ProcId` handles fail lookups/listings (`ENOENT`) and offset-0 reads (`ESRCH`).
+ - Inodes: `node_ino` returns `id` for `NsFile`, else `ino_of` (`1` for roots, `2` for `PtsPtmx`, `n+3` for `Pts`, `ino` for `Mq`, `DefaultHasher | 1` elsewhere, mixing `ProcId::serial`).
+ - Modes/owners/stat: dirs `0555` (sysfs/cgroup/`PtsRoot` `0755`, `fd`/`fdinfo`/`ns` `0500`); `fd/<n>` `0500`/`0300`/`0700`/`0`; symlinks `0777`; `mem` `0600`; `syscall`/`pagemap`/`auxv`/`environ`/`kmsg` `0400`; other writable `0644`; other regular `0444`; `Pts`/`PtsPtmx` from `Tty`/`PtsOptions`. `Pid`/`Entry`/`Fd`/`FdInfo`/`Ns` use `dump_owner` (target `euid/egid` if `dumpable`, else mapped root `0, 0`), while `Net` and `OpenFd`/`OpenExe` default to `(0, 0)`. `st_blksize` is `1024` for `Fs::Proc | Fs::Pts` (via `node_stat`), devpts/node-less `Pty` masters (`end.pin` or `dev_ino.is_none()`), and non-`dev_ino` `Pty` slaves (`4096` for `NsFile`, `/dev/ptmx` with `dev_ino`, and other synthetic filesystems). `nlink` is `2` (`2 + thread_count` for `task/` incl. `leader_exit`, `1` non-dirs); sizes `0` except sysfs/cgroup regular files (`4096`).
+diff --git a/.agents/maps/kernel/sysfs.md b/.agents/maps/kernel/sysfs.md
+index 743a6c8..1976d04 100644
+--- a/.agents/maps/kernel/sysfs.md
++++ b/.agents/maps/kernel/sysfs.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-12-12 (full source-verified refresh across pseudo.rs sysfs tables/handlers and hal host_cpus; 9 confirmed, 1 partial applied, 1 bug recorded)
+ >
+-> Maintained: 2026-12-12 (targeted verification only since the full mapping; latest change: split shared SYS_PLATFORM from SYS_GPU and add conditional SYS_AUDIO /sys/class/sound and /sys/dev/char/116:* paths)
++> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: SYS_AUDIO adds the capture PCM class/sound/pcmC0D0c and /sys/dev/char/116:24)
+ 
+ ## Responsibilities
+ 
+@@ -81,9 +81,9 @@ host CPU and `tx_queue_len` probes (`hal`).
+   (`drm/renderD128/`, symlink `subsystem -> /sys/bus/platform`, and `uevent` reporting
+   `OF_FULLNAME=/appine-gpu`, `OF_COMPATIBLE_N=1`, `OF_COMPATIBLE_0=virtio,mmio`) so `libdrm`
+   discovers `/dev/dri/renderD128`.
+-- When `k.audio.is_some()`, `SYS_AUDIO` adds `class/sound/{card0,controlC0,pcmC0D0p,timer}/*`
++- When `k.audio.is_some()`, `SYS_AUDIO` adds `class/sound/{card0,controlC0,pcmC0D0c,pcmC0D0p,timer}/*`
+   (`id`, `number`, `dev`, `uevent`, `device`/`subsystem` symlinks) and
+-  `dev/char/116:{0,16,33}` symlinks to `/sys/class/sound/{controlC0,pcmC0D0p,timer}` so
++  `dev/char/116:{0,16,24,33}` symlinks to `/sys/class/sound/{controlC0,pcmC0D0p,pcmC0D0c,timer}` so
+   `alsa-lib`, PulseAudio, and PipeWire discover card 0 without `udevd`.
+ - Metadata (`stat`): directories are `0755`, symlinks `0777`, regular files `0444` with reported
+   `size = 4096` and `blocks = Some(0)` (`st_blksize` 4096), owned by `(0, 0)`. `SysRoot` has inode
+@@ -183,7 +183,7 @@ host CPU and `tx_queue_len` probes (`hal`).
+ - `cpus()` must stay consistent with `/proc/cpuinfo`, `/proc/stat`, `status`, `sched_getaffinity`,
+   and cgroup `cpuset`.
+ - `SYS_GPU`'s device number (`226:128`) must match `/dev/dri/renderD128` and `SYS_AUDIO`'s device
+-  numbers (`116:{0,16,33}`) must match `/dev/snd/{controlC0,pcmC0D0p,timer}` (`kernel/vfs`,
++  numbers (`116:{0,16,24,33}`) must match `/dev/snd/{controlC0,pcmC0D0p,pcmC0D0c,timer}` (`kernel/vfs`,
+   `kernel/files`), while `SYS_STATIC` supplies `dev/` and `SYS_PLATFORM` supplies `bus/`,
+   `bus/platform/`, and `dev/char/` without duplication.
+ - `HOST_CPU_FILES` must stay strictly lexicographically sorted because `host_cpu_has` indexes
+diff --git a/.agents/maps/kernel/vfs.md b/.agents/maps/kernel/vfs.md
+index 7aeafa6..994f68b 100644
+--- a/.agents/maps/kernel/vfs.md
++++ b/.agents/maps/kernel/vfs.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-12-16 (full mapping, 15 claims independently verified; 7 confirmed bugs)
+ >
+-> Maintained: 2026-12-21 (targeted verification only since the full mapping; latest change: made unlinked-tmpfs/memfd/store inode eviction edge-triggered with per-inode `ReleasedInos` filtering and sorted range-guarded `dead_store_inodes`)
++> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: `populate_audio` also creates the capture PCM node `/dev/snd/pcmC0D0c` (116:24))
+ 
+ ## Responsibilities
+ 
+@@ -71,7 +71,7 @@ Path resolution, mount-flag checks, tmpfs instances/accounting, `/dev` setup, `/
+ ### Boot devices and host helpers
+ 
+ - `Vfs::open_with_devices(dir, gpu, audio, display)` opens `Store` (cleaning legacy `dev/shm`, `run` when sole user) and runs `boot_mount_points` (single read snapshot probing `/proc`, `/dev`, `/sys`, `/run`, `dev_nodes_present`, `needs_resolv_conf`). Missing skeleton calls `dev::ensure_dev_nodes` + `dev::populate` (`null`/`zero`/`full`/`random`/`urandom`/`tty`/`ptmx`/`fuse`, `kmsg`, `console`, gid 6 `loop-control` & `loop0`–`loop7`, stdio symlinks, `pts`/`shm`/`mqueue`).
+-- `DEV_MOUNT` failure falls back unless `gpu` or `audio` is enabled (`ENODEV`); `populate_gpu` creates `/dev/dri/renderD128` (226:128, 0666), `populate_audio` creates `/dev/snd/{controlC0,pcmC0D0p,timer}` (116:{0,16,33}, 0666). `display` requires `RUN_MOUNT` (`ENODEV` if `/run` missing, else `boot_tmpfs` error) and `populate_display` creates `/run/appine/wayland-0` (`S_IFSOCK | 0666`), storing `display_socket_ino`. `open_char_device` dispatches by `rdev` (`5:0/1/2`, `226:128`, `116:0/16/33`, `fuse`, `136:N`, `Device::from_rdev`, else `ENXIO` + stub hit).
++- `DEV_MOUNT` failure falls back unless `gpu` or `audio` is enabled (`ENODEV`); `populate_gpu` creates `/dev/dri/renderD128` (226:128, 0666), `populate_audio` creates `/dev/snd/{controlC0,pcmC0D0p,pcmC0D0c,timer}` (116:{0,16,24,33}, 0666). `display` requires `RUN_MOUNT` (`ENODEV` if `/run` missing, else `boot_tmpfs` error) and `populate_display` creates `/run/appine/wayland-0` (`S_IFSOCK | 0666`), storing `display_socket_ino`. `open_char_device` dispatches by `rdev` (`5:0/1/2`, `226:128`, `116:0/16/33`, `fuse`, `136:N`, `Device::from_rdev`, else `ENXIO` + stub hit).
+ - Host `write_file`/`write_file_owned`/`read_file` validate abs non-NUL non-`..` paths, never follow symlinks, cache object stat on write, and boot seeds `/etc/resolv.conf` (`nameserver 127.0.0.53\n`, 0644) if `/etc` exists.
+ 
+ ## Dependencies (inbound / outbound)
+diff --git a/.agents/maps/website.md b/.agents/maps/website.md
+index 90ac94a..acfbb16 100644
+--- a/.agents/maps/website.md
++++ b/.agents/maps/website.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-11-17 (three source-research concerns and nine independently checked claims; static checks passed, external release and visual checks remain below)
+ >
+-> Maintained: 2026-11-18 (targeted verification only since the full mapping; latest change: documented the Settings About policy link and removed the missing-entry debt)
++> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: recorded that section 5 lags the manifest (`RECORD_AUDIO`, `ACCESS_LOCAL_NETWORK`))
+ 
+ ## Responsibilities
+ 
+@@ -104,7 +104,10 @@ user-directed sharing and network traffic from guest programs.
+ 
+ ## Confirmed bugs / technical debt
+ 
+-None currently recorded.
++- `dist/privacy.html` section 5 says Appine requests no microphone permission and does not
++  list `ACCESS_LOCAL_NETWORK`, but the source manifest declares `RECORD_AUDIO` (guest
++  microphone capture through `/dev/snd/pcmC0D0c`, asked only when the user grants it in
++  Android settings) and `ACCESS_LOCAL_NETWORK`. The policy text needs the owner's update.
+ 
+ ## Open questions
+ 
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 59dcb31..80617d0 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -14,6 +14,12 @@
+     <!-- The default network's routes go into the guest's routing table (design doc §10) -->
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+ 
++    <!-- Guest microphone capture (/dev/snd/pcmC0D0c, docs/audio.md). Never requested at run time:
++         a guest open fails with EACCES until the user allows the microphone in the app's settings -->
++    <uses-permission android:name="android.permission.RECORD_AUDIO" />
++    <!-- RECORD_AUDIO alone would make the microphone a required feature for installation -->
++    <uses-feature android:name="android.hardware.microphone" android:required="false" />
++
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" tools:ignore="ForegroundServicesPolicy" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+diff --git a/core/kernel/src/audio.rs b/core/kernel/src/audio.rs
+index c6a1101..3b2ea87 100644
+--- a/core/kernel/src/audio.rs
++++ b/core/kernel/src/audio.rs
+@@ -1,9 +1,11 @@
+-//! Host audio interface, shared lock-free playback ring buffer, and virtual ALSA card state.
++//! Host audio interface, shared lock-free PCM ring buffer, and virtual ALSA card state.
+ //!
+-//! Parallels [`crate::gpu`]: no guest pointer crosses the host interface. Guest writes enter the
+-//! page-aligned [`SharedRing`] either through `WRITEI_FRAMES`/`write(2)` or directly via `mmap(2)`,
+-//! while the host audio callback consumes frames lock-free using atomics and signals a host
+-//! `eventfd` for `poll`/`epoll` wakeups.
++//! Parallels [`crate::gpu`]: no guest pointer crosses the host interface. For playback, guest
++//! writes enter the page-aligned [`SharedRing`] either through `WRITEI_FRAMES`/`write(2)` or
++//! directly via `mmap(2)`, while the host audio callback consumes frames lock-free using atomics
++//! and signals a host `eventfd` for `poll`/`epoll` wakeups. Capture runs the other way: the host
++//! callback produces frames into the ring and the guest reads them through
++//! `READI_FRAMES`/`read(2)` or the same `mmap(2)`.
+ 
+ use std::collections::VecDeque;
+ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+@@ -17,14 +19,59 @@ use crate::kernel::{Tid, request_wake_object, wake};
+ /// Maximum number of concurrent playback substreams on `/dev/snd/pcmC0D0p`.
+ pub const MAX_PLAYBACK_SUBSTREAMS: usize = 16;
+ 
++/// Maximum number of concurrent capture substreams on `/dev/snd/pcmC0D0c`.
++pub const MAX_CAPTURE_SUBSTREAMS: usize = 16;
++
+ /// Bounded per-control-fd event queue capacity.
+ pub const MAX_CTL_EVENTS: usize = 64;
+ 
+-/// Audio stream direction.
+-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++/// Audio stream direction: `/dev/snd/pcmC0D0p` plays, `/dev/snd/pcmC0D0c` records.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+ pub enum Direction {
+     Playback,
+-    // Reserved for future pcmC0D0c capture support.
++    Capture,
++}
++
++impl Direction {
++    /// Linux `SNDRV_PCM_STREAM_*` number.
++    pub const fn alsa_stream(self) -> u32 {
++        match self {
++            Self::Playback => 0,
++            Self::Capture => 1,
++        }
++    }
++
++    /// Converts a Linux `SNDRV_PCM_STREAM_*` number.
++    pub const fn from_alsa_stream(stream: u32) -> Option<Self> {
++        match stream {
++            0 => Some(Self::Playback),
++            1 => Some(Self::Capture),
++            _ => None,
++        }
++    }
++
++    /// Number of substreams of card 0 device 0 in this direction.
++    pub const fn max_substreams(self) -> usize {
++        match self {
++            Self::Playback => MAX_PLAYBACK_SUBSTREAMS,
++            Self::Capture => MAX_CAPTURE_SUBSTREAMS,
++        }
++    }
++
++    /// Stream name printed in `/proc/asound/card0/pcm0{p,c}/info` (`PLAYBACK` / `CAPTURE`).
++    pub const fn proc_name(self) -> &'static str {
++        match self {
++            Self::Playback => "PLAYBACK",
++            Self::Capture => "CAPTURE",
++        }
++    }
++
++    const fn index(self) -> usize {
++        match self {
++            Self::Playback => 0,
++            Self::Capture => 1,
++        }
++    }
+ }
+ 
+ /// Supported guest PCM sample formats (little-endian interleaved).
+@@ -187,7 +234,8 @@ pub mod tstamp_type {
+     pub const MONOTONIC_RAW: u32 = 2;
+ }
+ 
+-/// Result returned by [`SharedRing::render_playback_f32`] / [`SharedRing::render_playback_i16`].
++/// Result returned by the host callback helpers ([`SharedRing::render_playback_f32`],
++/// [`SharedRing::render_playback_i16`], [`SharedRing::capture_f32`], [`SharedRing::capture_i16`]).
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum RenderStatus {
+     /// Keep invoking the host audio callback.
+@@ -267,6 +315,23 @@ pub fn avail_frames(appl_ptr: u64, hw_ptr: u64, buffer_frames: u64, boundary: u6
+     avail.max(0) as u64
+ }
+ 
++/// Computes captured frames waiting to be read (`snd_pcm_capture_avail`: `hw_ptr - appl_ptr`
++/// modulo `boundary`).
++///
++/// Normally in `0..=buffer_frames`; exceeds `buffer_frames` when a freewheeling capture stream
++/// (`stop_threshold >= boundary`) overwrote frames the guest had not read yet.
++#[inline]
++pub fn capture_avail_frames(appl_ptr: u64, hw_ptr: u64, boundary: u64) -> u64 {
++    if boundary == 0 {
++        return 0;
++    }
++    if hw_ptr >= appl_ptr {
++        hw_ptr - appl_ptr
++    } else {
++        hw_ptr + (boundary - appl_ptr)
++    }
++}
++
+ /// Atomic state shared between a kernel PCM substream and the host audio callback thread.
+ pub struct RingState {
+     pub appl_ptr: AtomicU64,
+@@ -547,6 +612,32 @@ impl SharedRing {
+         }
+     }
+ 
++    /// Copies `dst.len()` bytes (a multiple of `frame_bytes`) out of the ring starting at
++    /// `start_frame` (wrapping modulo `buffer_frames`); the capture counterpart of
++    /// [`Self::write_frames`].
++    pub fn read_frames(&self, start_frame: u64, dst: &mut [u8]) {
++        let fb = self.frame_bytes();
++        if fb == 0 || dst.is_empty() {
++            return;
++        }
++        let buf_frames = self.params.buffer_frames as usize;
++        let frames = dst.len() / fb;
++        let start = (start_frame % self.params.buffer_frames as u64) as usize;
++        let first_frames = frames.min(buf_frames - start);
++        let first_bytes = first_frames * fb;
++        let first_off = start * fb;
++        for (i, b) in dst[..first_bytes].iter_mut().enumerate() {
++            *b = self.load_byte(first_off + i);
++        }
++        let rem_bytes = frames * fb - first_bytes;
++        for (i, b) in dst[first_bytes..first_bytes + rem_bytes]
++            .iter_mut()
++            .enumerate()
++        {
++            *b = self.load_byte(i);
++        }
++    }
++
+     /// Fills `count` frames starting at `start_frame` with format-appropriate silence.
+     pub fn zero_frames(&self, start_frame: u64, count: u64) {
+         let fb = self.frame_bytes();
+@@ -600,6 +691,58 @@ impl SharedRing {
+         ring_delay + extra
+     }
+ 
++    /// Captured frames waiting for the guest to read.
++    pub fn capture_avail(&self) -> u64 {
++        let boundary = self.state.boundary.load(Ordering::Relaxed);
++        let appl = self.state.appl_ptr.load(Ordering::Acquire);
++        let hw = self.state.hw_ptr.load(Ordering::Acquire);
++        capture_avail_frames(appl, hw, boundary)
++    }
++
++    /// Current capture delay in frames (unread ring frames plus extra host pipeline latency,
++    /// Linux `snd_pcm_delay` for capture).
++    pub fn capture_delay(&self) -> i64 {
++        let extra = if self.state.state.load(Ordering::Acquire) == pcm_state::RUNNING {
++            self.state.delay_frames.load(Ordering::Relaxed) as i64
++        } else {
++            0
++        };
++        self.capture_avail().min(i64::MAX as u64) as i64 + extra
++    }
++
++    /// ALSA `avail` for this ring's direction: free frames for playback, unread frames for capture.
++    pub fn avail(&self) -> u64 {
++        match self.params.direction {
++            Direction::Playback => self.playback_avail(),
++            Direction::Capture => self.capture_avail(),
++        }
++    }
++
++    /// ALSA `delay` for this ring's direction.
++    pub fn delay(&self) -> i64 {
++        match self.params.direction {
++            Direction::Playback => self.playback_delay(),
++            Direction::Capture => self.capture_delay(),
++        }
++    }
++
++    /// Frames `REWIND` may move `appl_ptr` back (ALSA `hw_avail`): unplayed frames for playback,
++    /// already-read frames still in the ring for capture.
++    pub fn rewindable(&self) -> u64 {
++        match self.params.direction {
++            Direction::Playback => self.playback_buffered(),
++            Direction::Capture => {
++                let buf = self.params.buffer_frames as u64;
++                buf - self.capture_avail().min(buf)
++            }
++        }
++    }
++
++    /// Frames `FORWARD` may move `appl_ptr` ahead (ALSA `avail`).
++    pub fn forwardable(&self) -> u64 {
++        self.avail()
++    }
++
+     #[inline]
+     fn read_sample_f32(&self, byte_off: usize) -> f32 {
+         match self.params.format {
+@@ -812,6 +955,177 @@ impl SharedRing {
+ 
+         status
+     }
++
++    /// Stores one `f32` sample (`[-1.0, 1.0]`, clamped) at `byte_off` in the guest format; the
++    /// inverse of [`Self::read_sample_f32`].
++    #[inline]
++    fn write_sample_f32(&self, byte_off: usize, v: f32) {
++        let v = if v.is_finite() {
++            v.clamp(-1.0, 1.0)
++        } else {
++            0.0
++        };
++        match self.params.format {
++            SampleFormat::U8 => {
++                let b = ((v * 128.0).round() as i32 + 128).clamp(0, 255) as u8;
++                self.store_byte(byte_off, b);
++            }
++            SampleFormat::S16Le => {
++                let raw = (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
++                for (i, b) in raw.to_le_bytes().into_iter().enumerate() {
++                    self.store_byte(byte_off + i, b);
++                }
++            }
++            SampleFormat::S24Le | SampleFormat::S24_3Le => {
++                let raw = (v * 8388608.0).round().clamp(-8388608.0, 8388607.0) as i32;
++                // S24_LE keeps the sign-extended upper byte of its 32-bit container.
++                let n = self.params.format.bytes_per_sample();
++                for (i, b) in raw.to_le_bytes().into_iter().take(n).enumerate() {
++                    self.store_byte(byte_off + i, b);
++                }
++            }
++            SampleFormat::S32Le => {
++                let raw = (f64::from(v) * 2147483648.0)
++                    .round()
++                    .clamp(-2147483648.0, 2147483647.0) as i32;
++                for (i, b) in raw.to_le_bytes().into_iter().enumerate() {
++                    self.store_byte(byte_off + i, b);
++                }
++            }
++            SampleFormat::FloatLe => {
++                for (i, b) in v.to_le_bytes().into_iter().enumerate() {
++                    self.store_byte(byte_off + i, b);
++                }
++            }
++        }
++    }
++
++    /// Lock-free real-time capture producer storing interleaved host `f32` input samples
++    /// (`[-1.0, 1.0]`) into the ring in the guest format.
++    ///
++    /// Same real-time rules as [`Self::render_playback_f32`]. Used by both the Android AAudio
++    /// input callback and the deterministic `MockAudioBackend` in tests.
++    pub fn capture_f32(&self, input: &[f32], extra_delay_frames: u32) -> RenderStatus {
++        let channels = self.params.channels as usize;
++        if channels == 0 || input.len() < channels {
++            return RenderStatus::Continue;
++        }
++        let bps = self.params.format.bytes_per_sample();
++        self.capture_inner(
++            input.len() / channels,
++            extra_delay_frames,
++            |frame, ring_frame| {
++                let frame_off = ring_frame * (bps * channels);
++                for (ch, &v) in input[frame * channels..(frame + 1) * channels]
++                    .iter()
++                    .enumerate()
++                {
++                    self.write_sample_f32(frame_off + ch * bps, v);
++                }
++            },
++        )
++    }
++
++    /// Lock-free real-time capture producer for interleaved `i16` input (fallback when a host
++    /// device rejects `AAUDIO_FORMAT_PCM_FLOAT`).
++    pub fn capture_i16(&self, input: &[i16], extra_delay_frames: u32) -> RenderStatus {
++        let channels = self.params.channels as usize;
++        if channels == 0 || input.len() < channels {
++            return RenderStatus::Continue;
++        }
++        let bps = self.params.format.bytes_per_sample();
++        self.capture_inner(
++            input.len() / channels,
++            extra_delay_frames,
++            |frame, ring_frame| {
++                let frame_off = ring_frame * (bps * channels);
++                for (ch, &v) in input[frame * channels..(frame + 1) * channels]
++                    .iter()
++                    .enumerate()
++                {
++                    self.write_sample_f32(frame_off + ch * bps, f32::from(v) * (1.0 / 32768.0));
++                }
++            },
++        )
++    }
++
++    /// Stores `num_frames` host frames at `hw_ptr` and advances it, following Linux's capture
++    /// rules: an overrun (`avail >= stop_threshold`) enters `XRUN` and stops the callback.
++    ///
++    /// Without freewheeling the producer never overwrites frames the guest has not read: frames
++    /// that do not fit are dropped and the stream overruns. When freewheeling
++    /// (`stop_threshold >= boundary`, PulseAudio/PipeWire), `hw_ptr` always advances by the whole
++    /// callback and the oldest unread frames are overwritten, as on Linux hardware.
++    #[inline]
++    fn capture_inner(
++        &self,
++        num_frames: usize,
++        extra_delay_frames: u32,
++        mut write_frame: impl FnMut(usize, usize),
++    ) -> RenderStatus {
++        if self.state.state.load(Ordering::Acquire) != pcm_state::RUNNING {
++            return RenderStatus::Stop;
++        }
++        let boundary = self.state.boundary.load(Ordering::Relaxed);
++        let buf_frames = self.params.buffer_frames as u64;
++        if boundary == 0 || buf_frames == 0 {
++            return RenderStatus::Continue;
++        }
++        let appl = self.state.appl_ptr.load(Ordering::Acquire);
++        let hw = self.state.hw_ptr.load(Ordering::Acquire);
++        let stop_threshold = self.state.stop_threshold.load(Ordering::Relaxed);
++        let freewheel = stop_threshold >= boundary;
++        let n = num_frames as u64;
++
++        // (frames of this callback skipped before storing, frames stored, hw_ptr advance)
++        let (skip, store, advance) = if freewheel {
++            let store = n.min(buf_frames);
++            (n - store, store, n)
++        } else {
++            let unread = capture_avail_frames(appl, hw, boundary).min(buf_frames);
++            let store = n.min(buf_frames - unread);
++            (0, store, store)
++        };
++        let buf_len = buf_frames as usize;
++        let mut ring_frame = (add_ptr(hw, skip, boundary) % buf_frames) as usize;
++        for i in 0..store as usize {
++            write_frame(skip as usize + i, ring_frame);
++            ring_frame += 1;
++            if ring_frame == buf_len {
++                ring_frame = 0;
++            }
++        }
++
++        let new_hw = add_ptr(hw, advance, boundary);
++        self.state.hw_ptr.store(new_hw, Ordering::Release);
++        self.state
++            .delay_frames
++            .store(extra_delay_frames, Ordering::Relaxed);
++        self.state.update_tstamp();
++
++        let post_avail = capture_avail_frames(appl, new_hw, boundary);
++        let prev_max = self.state.avail_max.load(Ordering::Relaxed);
++        if post_avail > prev_max {
++            self.state.avail_max.store(post_avail, Ordering::Relaxed);
++        }
++
++        let mut status = RenderStatus::Continue;
++        let mut force_wake = false;
++        if !freewheel && (store < n || post_avail >= stop_threshold) {
++            self.state.enter_xrun();
++            force_wake = true;
++            status = RenderStatus::Stop;
++        }
++
++        let avail_min = self.state.avail_min.load(Ordering::Relaxed).max(1);
++        let period = self.params.period_frames.max(1) as u64;
++        let crossed_period = (hw / period) != (new_hw / period);
++        if force_wake || post_avail >= avail_min || crossed_period {
++            self.state.signal_wake();
++        }
++
++        status
++    }
+ }
+ 
+ /// Host audio backend trait implemented by Android's AAudio backend and test mocks.
+@@ -825,6 +1139,24 @@ pub trait AudioBackend: Send + Sync {
+         ring: Arc<SharedRing>,
+     ) -> Result<Arc<dyn AudioStream>, Errno>;
+ 
++    /// Checks, when a guest opens `/dev/snd/pcmC0D0c`, that the host lets it record: `EACCES`
++    /// when the user has not allowed recording (Android's `RECORD_AUDIO`). Backends without
++    /// capture keep this default, so the open fails with `ENODEV`.
++    fn capture_access(&self) -> Result<(), Errno> {
++        Err(Errno::ENODEV)
++    }
++
++    /// Opens a capture stream filling `ring` with `params` (`params.direction` is
++    /// [`Direction::Capture`]).
++    fn open_capture(
++        &self,
++        params: &StreamParams,
++        ring: Arc<SharedRing>,
++    ) -> Result<Arc<dyn AudioStream>, Errno> {
++        let _ = (params, ring);
++        Err(Errno::ENODEV)
++    }
++
+     /// Immediately closes all active host streams during machine teardown.
+     fn shutdown(&self);
+ }
+@@ -835,7 +1167,8 @@ pub trait AudioStream: Send + Sync {
+     fn start(&self) -> Result<(), Errno>;
+     /// Immediately stops the host audio stream (ALSA `DROP`).
+     fn stop(&self);
+-    /// Pauses (`paused == true`) or unpauses (`paused == false`) playback without flushing pointers.
++    /// Pauses (`paused == true`) or unpauses (`paused == false`) the stream without flushing
++    /// pointers.
+     fn pause(&self, paused: bool) -> Result<(), Errno>;
+     /// Idempotent teardown, releasing native resources and any reconnect work.
+     fn close(&self);
+@@ -939,7 +1272,7 @@ impl ControlEvents {
+     }
+ }
+ 
+-/// Snapshot metadata stored per occupied playback substream slot for `/proc/asound` and `PCM_INFO`.
++/// Snapshot metadata stored per occupied substream slot for `/proc/asound` and `PCM_INFO`.
+ #[derive(Clone)]
+ pub(crate) struct SubstreamSlot {
+     pub owner_pid: Tid,
+@@ -956,7 +1289,8 @@ pub(crate) struct AudioCard {
+     master_volume: AtomicU32,
+     master_switch: AtomicBool,
+     master_gain: Arc<AtomicU32>,
+-    substreams: Mutex<[Option<SubstreamSlot>; MAX_PLAYBACK_SUBSTREAMS]>,
++    /// Substream slots of `pcmC0D0p` and `pcmC0D0c`, indexed by [`Direction::index`].
++    substreams: [Mutex<Box<[Option<SubstreamSlot>]>>; 2],
+     ctl_listeners: Mutex<Vec<Weak<ControlEvents>>>,
+ }
+ 
+@@ -967,7 +1301,8 @@ impl AudioCard {
+             master_volume: AtomicU32::new(100),
+             master_switch: AtomicBool::new(true),
+             master_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+-            substreams: Mutex::new(std::array::from_fn(|_| None)),
++            substreams: [Direction::Playback, Direction::Capture]
++                .map(|d| Mutex::new(vec![None; d.max_substreams()].into_boxed_slice())),
+             ctl_listeners: Mutex::new(Vec::new()),
+         })
+     }
+@@ -1043,16 +1378,23 @@ impl AudioCard {
+         });
+     }
+ 
+-    /// Allocates a free playback substream slot (`0..MAX_PLAYBACK_SUBSTREAMS`).
++    fn slots(
++        &self,
++        direction: Direction,
++    ) -> std::sync::MutexGuard<'_, Box<[Option<SubstreamSlot>]>> {
++        self.substreams[direction.index()]
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++    }
++
++    /// Allocates a free substream slot of `direction` (`0..direction.max_substreams()`).
+     pub(crate) fn alloc_substream(
+         &self,
++        direction: Direction,
+         preferred: Option<usize>,
+         owner_pid: Tid,
+     ) -> Option<usize> {
+-        let mut slots = self
+-            .substreams
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let mut slots = self.slots(direction);
+         let empty = SubstreamSlot {
+             owner_pid,
+             access: 0,
+@@ -1062,7 +1404,7 @@ impl AudioCard {
+             period_step: 1,
+         };
+         if let Some(pref) = preferred
+-            && pref < MAX_PLAYBACK_SUBSTREAMS
++            && pref < slots.len()
+             && slots[pref].is_none()
+         {
+             slots[pref] = Some(empty);
+@@ -1077,8 +1419,10 @@ impl AudioCard {
+         None
+     }
+ 
++    #[allow(clippy::too_many_arguments)]
+     pub(crate) fn update_substream(
+         &self,
++        direction: Direction,
+         index: usize,
+         access: u32,
+         ring: Option<Arc<SharedRing>>,
+@@ -1086,10 +1430,7 @@ impl AudioCard {
+         tstamp_mode: u32,
+         period_step: u32,
+     ) {
+-        let mut slots = self
+-            .substreams
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let mut slots = self.slots(direction);
+         if let Some(Some(slot)) = slots.get_mut(index) {
+             slot.access = access;
+             slot.ring = ring;
+@@ -1099,30 +1440,22 @@ impl AudioCard {
+         }
+     }
+ 
+-    pub(crate) fn release_substream(&self, index: usize) {
+-        let mut slots = self
+-            .substreams
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        if let Some(slot) = slots.get_mut(index) {
++    pub(crate) fn release_substream(&self, direction: Direction, index: usize) {
++        if let Some(slot) = self.slots(direction).get_mut(index) {
+             *slot = None;
+         }
+     }
+ 
+-    pub(crate) fn substream_snapshot(&self, index: usize) -> Option<SubstreamSlot> {
+-        let slots = self
+-            .substreams
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        slots.get(index).and_then(Clone::clone)
++    pub(crate) fn substream_snapshot(
++        &self,
++        direction: Direction,
++        index: usize,
++    ) -> Option<SubstreamSlot> {
++        self.slots(direction).get(index).and_then(Clone::clone)
+     }
+ 
+-    pub(crate) fn available_substreams(&self) -> u32 {
+-        let slots = self
+-            .substreams
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        slots.iter().filter(|s| s.is_none()).count() as u32
++    pub(crate) fn available_substreams(&self, direction: Direction) -> u32 {
++        self.slots(direction).iter().filter(|s| s.is_none()).count() as u32
+     }
+ 
+     pub(crate) fn shutdown(&self) {
+diff --git a/core/kernel/src/fd.rs b/core/kernel/src/fd.rs
+index ae8ded7..ac30ce3 100644
+--- a/core/kernel/src/fd.rs
++++ b/core/kernel/src/fd.rs
+@@ -176,7 +176,7 @@ pub enum FileKind {
+         ino: Ino,
+         file: Rc<crate::syscall::AlsaControlFile>,
+     },
+-    /// Virtual ALSA playback PCM substream (`/dev/snd/pcmC0D0p`, 116:16).
++    /// Virtual ALSA PCM substream (`/dev/snd/pcmC0D0p`, 116:16, or `/dev/snd/pcmC0D0c`, 116:24).
+     AlsaPcm {
+         ino: Ino,
+         file: Rc<crate::syscall::AlsaPcmFile>,
+diff --git a/core/kernel/src/pseudo.rs b/core/kernel/src/pseudo.rs
+index e220c93..a429f8a 100644
+--- a/core/kernel/src/pseudo.rs
++++ b/core/kernel/src/pseudo.rs
+@@ -319,6 +319,10 @@ const SYS_AUDIO: &[&[u8]] = &[
+     b"class/sound/controlC0/dev",
+     b"class/sound/controlC0/subsystem",
+     b"class/sound/controlC0/uevent",
++    b"class/sound/pcmC0D0c/",
++    b"class/sound/pcmC0D0c/dev",
++    b"class/sound/pcmC0D0c/subsystem",
++    b"class/sound/pcmC0D0c/uevent",
+     b"class/sound/pcmC0D0p/",
+     b"class/sound/pcmC0D0p/dev",
+     b"class/sound/pcmC0D0p/subsystem",
+@@ -329,6 +333,7 @@ const SYS_AUDIO: &[&[u8]] = &[
+     b"class/sound/timer/uevent",
+     b"dev/char/116:0",
+     b"dev/char/116:16",
++    b"dev/char/116:24",
+     b"dev/char/116:33",
+ ];
+ 
+@@ -338,6 +343,8 @@ const ASOUND_STATIC: &[&[u8]] = &[
+     b"asound/Appine",
+     b"asound/card0/",
+     b"asound/card0/id",
++    b"asound/card0/pcm0c/",
++    b"asound/card0/pcm0c/info",
+     b"asound/card0/pcm0p/",
+     b"asound/card0/pcm0p/info",
+     b"asound/cards",
+@@ -1109,9 +1116,9 @@ pub(crate) enum PseudoNode {
+     NetSysctl(&'static str, PinnedNet),
+     /// A static directory, file, or symlink under `/proc/asound/` (from [`ASOUND_STATIC`]).
+     Asound(&'static [u8]),
+-    /// `/proc/asound/card0/pcm0p/sub<n>` (empty name) or one of its files (`info`, `status`,
+-    /// `hw_params`, `sw_params`).
+-    AsoundSub(u8, &'static [u8]),
++    /// `/proc/asound/card0/pcm0{p,c}/sub<n>` (empty name) or one of its files (`info`,
++    /// `status`, `hw_params`, `sw_params`).
++    AsoundSub(crate::audio::Direction, u8, &'static [u8]),
+ }
+ 
+ /// The cgroup2 mount point `fs/cgroup` in sysfs (an empty directory when nothing is mounted).
+@@ -1380,8 +1387,8 @@ impl Pseudo for View<'_> {
+                 .or_else(|| tree_parent(SYS_AUDIO, path))
+                 .map_or(SysRoot, Sys),
+             Asound(path) => tree_parent(ASOUND_STATIC, path).map_or(ProcRoot, Asound),
+-            AsoundSub(_, b"") => Asound(b"asound/card0/pcm0p/"),
+-            AsoundSub(n, _) => AsoundSub(*n, b""),
++            AsoundSub(d, _, b"") => Asound(asound_pcm_dir(*d)),
++            AsoundSub(d, n, _) => AsoundSub(*d, *n, b""),
+             SysCpu(_, b"") => Sys(SYS_CPU_DIR),
+             SysCpu(n, path) => tree_parent(&CPU_FILES, path)
+                 .or_else(|| tree_parent(&HOST_CPU_FILES, path))
+@@ -1433,8 +1440,8 @@ impl Pseudo for View<'_> {
+             | PidSysctl(path, _)
+             | Asound(path)
+             | Sys(path) => tree_name(path).to_vec(),
+-            AsoundSub(n, b"") => format!("sub{n}").into_bytes(),
+-            AsoundSub(_, name) => name.to_vec(),
++            AsoundSub(_, n, b"") => format!("sub{n}").into_bytes(),
++            AsoundSub(_, _, name) => name.to_vec(),
+             SysRoot => b"sys".to_vec(),
+             MqRoot(_) => b"mqueue".to_vec(),
+             Mq(ns, ino) => self
+@@ -1539,18 +1546,15 @@ impl Pseudo for View<'_> {
+             Asound(path) if self.k.audio.is_some() => tree_lookup(ASOUND_STATIC, path, name)
+                 .map(Asound)
+                 .or_else(|| {
+-                    if *path != b"asound/card0/pcm0p/" {
+-                        return None;
+-                    }
++                    let d = asound_pcm_direction(path)?;
+                     let n = name.strip_prefix(b"sub").and_then(parse_num)?;
+                     let n = u8::try_from(n).ok()?;
+-                    ((n as usize) < crate::audio::MAX_PLAYBACK_SUBSTREAMS)
+-                        .then_some(AsoundSub(n, b""))
++                    ((n as usize) < d.max_substreams()).then_some(AsoundSub(d, n, b""))
+                 }),
+-            AsoundSub(n, b"") if self.k.audio.is_some() => ASOUND_SUB_FILES
++            AsoundSub(d, n, b"") if self.k.audio.is_some() => ASOUND_SUB_FILES
+                 .iter()
+                 .find(|&&f| f == name)
+-                .map(|&f| AsoundSub(*n, f)),
++                .map(|&f| AsoundSub(*d, *n, f)),
+             Static(path) if *path == NET_CONF4 || *path == NET_CONF6 => {
+                 let net = self.ns().net;
+                 crate::netdev::conf_dir_by_name(&net, name)
+@@ -1723,15 +1727,17 @@ impl Pseudo for View<'_> {
+                 | b"class/sound/card0/device/subsystem"
+                 | b"class/sound/card0/subsystem"
+                 | b"class/sound/controlC0/subsystem"
++                | b"class/sound/pcmC0D0c/subsystem"
+                 | b"class/sound/pcmC0D0p/subsystem"
+                 | b"class/sound/timer/subsystem"
+                 | b"dev/char/116:0"
+                 | b"dev/char/116:16"
++                | b"dev/char/116:24"
+                 | b"dev/char/116:33",
+             )
+             | Asound(b"asound/Appine") => mode::S_IFLNK,
+             Static(p) | Sys(p) | Asound(p) if p.ends_with(b"/") => mode::S_IFDIR,
+-            AsoundSub(_, b"") => mode::S_IFDIR,
++            AsoundSub(_, _, b"") => mode::S_IFDIR,
+             SysCpu(_, p) | SysNet(_, p) | SysBlock(_, p) if p.is_empty() || p.ends_with(b"/") => {
+                 mode::S_IFDIR
+             }
+@@ -1792,11 +1798,13 @@ impl Pseudo for View<'_> {
+             Sys(
+                 b"class/sound/card0/subsystem"
+                 | b"class/sound/controlC0/subsystem"
++                | b"class/sound/pcmC0D0c/subsystem"
+                 | b"class/sound/pcmC0D0p/subsystem"
+                 | b"class/sound/timer/subsystem",
+             ) => Ok(b"/sys/class/sound".to_vec()),
+             Sys(b"dev/char/116:0") => Ok(b"../../class/sound/controlC0".to_vec()),
+             Sys(b"dev/char/116:16") => Ok(b"../../class/sound/pcmC0D0p".to_vec()),
++            Sys(b"dev/char/116:24") => Ok(b"../../class/sound/pcmC0D0c".to_vec()),
+             Sys(b"dev/char/116:33") => Ok(b"../../class/sound/timer".to_vec()),
+             Asound(b"asound/Appine") => Ok(b"card0".to_vec()),
+             SelfLink => Ok(ns()
+@@ -2085,7 +2093,7 @@ impl View<'_> {
+             }
+             Static(path) => format!("/proc/{}{name_text}", text(path)),
+             Asound(path) => format!("/proc/{}{name_text}", text(path)),
+-            AsoundSub(_, b"") => format!("/proc/asound/card0/pcm0p/sub<n>/{name_text}"),
++            AsoundSub(d, _, b"") => format!("/proc/{}sub<n>/{name_text}", text(asound_pcm_dir(*d))),
+             NetConf(v6, _, b"", _) => {
+                 let v = if *v6 { 6 } else { 4 };
+                 format!("/proc/sys/net/ipv{v}/conf/<interface>/{name_text}")
+@@ -2584,16 +2592,14 @@ pub(crate) fn readdir(
+         Asound(path) => {
+             if ps.k.audio.is_some() {
+                 nodes.extend(tree_children(ASOUND_STATIC, path).map(Asound));
+-                if *path == b"asound/card0/pcm0p/" {
+-                    nodes.extend(
+-                        (0..crate::audio::MAX_PLAYBACK_SUBSTREAMS as u8).map(|n| AsoundSub(n, b"")),
+-                    );
++                if let Some(d) = asound_pcm_direction(path) {
++                    nodes.extend((0..d.max_substreams() as u8).map(|n| AsoundSub(d, n, b"")));
+                 }
+             }
+         }
+-        AsoundSub(n, b"") => {
++        AsoundSub(d, n, b"") => {
+             if ps.k.audio.is_some() {
+-                nodes.extend(ASOUND_SUB_FILES.iter().map(|&f| AsoundSub(*n, f)));
++                nodes.extend(ASOUND_SUB_FILES.iter().map(|&f| AsoundSub(*d, *n, f)));
+             }
+         }
+         SysRoot => {
+@@ -3449,7 +3455,7 @@ pub(crate) fn content(ps: &View<'_>, mnt: MountId, node: &PseudoNode) -> Result<
+         }
+         FdInfo(proc, tid, fd) => fdinfo(ps, &ns, *proc, *tid, *fd)?,
+         Asound(path) => asound_content(ps.k, path)?,
+-        AsoundSub(n, name) => asound_sub_content(ps.k, *n as usize, name)?,
++        AsoundSub(d, n, name) => asound_sub_content(ps.k, *d, *n as usize, name)?,
+         Sys(path) => match &path[..] {
+             p if p.starts_with(b"block/sda/") => root_block_file(ps.vfs, p)?,
+             b"dev/char/226:128/device/uevent" => "OF_FULLNAME=/appine-gpu\nOF_COMPATIBLE_N=1\nOF_COMPATIBLE_0=virtio,mmio\n".to_owned(),
+@@ -3459,6 +3465,8 @@ pub(crate) fn content(ps: &View<'_>, mnt: MountId, node: &PseudoNode) -> Result<
+             b"class/sound/card0/uevent" => "DEVTYPE=sound\nSUBSYSTEM=sound\n".to_owned(),
+             b"class/sound/controlC0/dev" => "116:0\n".to_owned(),
+             b"class/sound/controlC0/uevent" => "MAJOR=116\nMINOR=0\nDEVNAME=snd/controlC0\n".to_owned(),
++            b"class/sound/pcmC0D0c/dev" => "116:24\n".to_owned(),
++            b"class/sound/pcmC0D0c/uevent" => "MAJOR=116\nMINOR=24\nDEVNAME=snd/pcmC0D0c\n".to_owned(),
+             b"class/sound/pcmC0D0p/dev" => "116:16\n".to_owned(),
+             b"class/sound/pcmC0D0p/uevent" => "MAJOR=116\nMINOR=16\nDEVNAME=snd/pcmC0D0p\n".to_owned(),
+             b"class/sound/timer/dev" => "116:33\n".to_owned(),
+@@ -5281,8 +5289,25 @@ fn net_if_inet6(ifaces: &[appine_hal::net::Interface]) -> String {
+ 
+ // ---- sysfs ----
+ 
++/// The `/proc/asound/card0/pcm0p/` or `pcm0c/` directory of a stream direction.
++fn asound_pcm_dir(direction: crate::audio::Direction) -> &'static [u8] {
++    match direction {
++        crate::audio::Direction::Playback => b"asound/card0/pcm0p/",
++        crate::audio::Direction::Capture => b"asound/card0/pcm0c/",
++    }
++}
++
++/// The stream direction whose `sub<n>` directories `path` holds, if it is a PCM directory.
++fn asound_pcm_direction(path: &[u8]) -> Option<crate::audio::Direction> {
++    use crate::audio::Direction;
++    [Direction::Playback, Direction::Capture]
++        .into_iter()
++        .find(|&d| asound_pcm_dir(d) == path)
++}
++
+ /// Generates `/proc/asound/*` files when virtual audio is enabled.
+ fn asound_content(k: &Kernel, path: &[u8]) -> Result<String, Errno> {
++    use crate::audio::Direction;
+     let Some(card) = &k.audio else {
+         return Err(Errno::ENOENT);
+     };
+@@ -5298,52 +5323,67 @@ fn asound_content(k: &Kernel, path: &[u8]) -> Result<String, Errno> {
+         b"asound/devices" => concat!(
+             "  0: [ 0]   : control\n",
+             " 16: [ 0- 0]: digital audio playback\n",
++            " 24: [ 0- 0]: digital audio capture\n",
+             " 33:        : timer\n",
+         )
+         .to_owned(),
+         b"asound/pcm" => format!(
+-            "00-00: Appine PCM : Appine PCM : playback {}\n",
+-            crate::audio::MAX_PLAYBACK_SUBSTREAMS
++            "00-00: Appine PCM : Appine PCM : playback {} : capture {}\n",
++            crate::audio::MAX_PLAYBACK_SUBSTREAMS,
++            crate::audio::MAX_CAPTURE_SUBSTREAMS
+         ),
+         b"asound/timers" => "G0: system timer : 1000.000us (10000000 ticks)\n".to_owned(),
+         b"asound/card0/id" => "Appine\n".to_owned(),
+-        b"asound/card0/pcm0p/info" => format!(
+-            "card: 0\n\
+-             device: 0\n\
+-             subdevice: 0\n\
+-             stream: PLAYBACK\n\
+-             id: Appine PCM\n\
+-             name: Appine PCM\n\
+-             subname: subdevice #0\n\
+-             class: 0\n\
+-             subclass: 0\n\
+-             subdevices_count: {}\n\
+-             subdevices_avail: {}\n",
+-            crate::audio::MAX_PLAYBACK_SUBSTREAMS,
+-            card.available_substreams()
+-        ),
++        b"asound/card0/pcm0p/info" | b"asound/card0/pcm0c/info" => {
++            let d = if path == b"asound/card0/pcm0c/info" {
++                Direction::Capture
++            } else {
++                Direction::Playback
++            };
++            format!(
++                "card: 0\n\
++                 device: 0\n\
++                 subdevice: 0\n\
++                 stream: {}\n\
++                 id: Appine PCM\n\
++                 name: Appine PCM\n\
++                 subname: subdevice #0\n\
++                 class: 0\n\
++                 subclass: 0\n\
++                 subdevices_count: {}\n\
++                 subdevices_avail: {}\n",
++                d.proc_name(),
++                d.max_substreams(),
++                card.available_substreams(d)
++            )
++        }
+         p if p.ends_with(b"/") => return Err(Errno::EISDIR),
+         _ => return Err(Errno::EINVAL),
+     })
+ }
+ 
+-/// Generates `/proc/asound/card0/pcm0p/sub<n>/{info,status,hw_params,sw_params}`.
+-fn asound_sub_content(k: &Kernel, index: usize, name: &[u8]) -> Result<String, Errno> {
++/// Generates `/proc/asound/card0/pcm0{p,c}/sub<n>/{info,status,hw_params,sw_params}`.
++fn asound_sub_content(
++    k: &Kernel,
++    direction: crate::audio::Direction,
++    index: usize,
++    name: &[u8],
++) -> Result<String, Errno> {
+     use std::sync::atomic::Ordering;
+     let Some(card) = &k.audio else {
+         return Err(Errno::ENOENT);
+     };
+-    if index >= crate::audio::MAX_PLAYBACK_SUBSTREAMS {
++    if index >= direction.max_substreams() {
+         return Err(Errno::ENOENT);
+     }
+-    let slot = card.substream_snapshot(index);
++    let slot = card.substream_snapshot(direction, index);
+     Ok(match name {
+         b"" => return Err(Errno::EISDIR),
+         b"info" => format!(
+             "card: 0\n\
+              device: 0\n\
+              subdevice: {index}\n\
+-             stream: PLAYBACK\n\
++             stream: {}\n\
+              id: Appine PCM\n\
+              name: Appine PCM\n\
+              subname: subdevice #{index}\n\
+@@ -5351,6 +5391,7 @@ fn asound_sub_content(k: &Kernel, index: usize, name: &[u8]) -> Result<String, E
+              subclass: 0\n\
+              subdevices_count: 1\n\
+              subdevices_avail: {}\n",
++            direction.proc_name(),
+             u32::from(slot.is_none())
+         ),
+         b"status" => match slot {
+@@ -5364,8 +5405,8 @@ fn asound_sub_content(k: &Kernel, index: usize, name: &[u8]) -> Result<String, E
+                     let trig_ns = st.trigger_nsec.load(Ordering::Acquire);
+                     let ts_s = st.tstamp_sec.load(Ordering::Relaxed);
+                     let ts_ns = st.tstamp_nsec.load(Ordering::Acquire);
+-                    let delay = ring.playback_delay();
+-                    let avail = ring.playback_avail();
++                    let delay = ring.delay();
++                    let avail = ring.avail();
+                     let avail_max = st.avail_max.load(Ordering::Relaxed);
+                     let hw_ptr = st.hw_ptr.load(Ordering::Acquire);
+                     let appl_ptr = st.appl_ptr.load(Ordering::Acquire);
+diff --git a/core/kernel/src/syscall/audio.rs b/core/kernel/src/syscall/audio.rs
+index 496a8d0..8e75294 100644
+--- a/core/kernel/src/syscall/audio.rs
++++ b/core/kernel/src/syscall/audio.rs
+@@ -1,7 +1,9 @@
+-//! Virtual ALSA syscalls (`/dev/snd/controlC0`, `/dev/snd/pcmC0D0p`, `/dev/snd/timer`).
++//! Virtual ALSA syscalls (`/dev/snd/controlC0`, `/dev/snd/pcmC0D0p`, `/dev/snd/pcmC0D0c`,
++//! `/dev/snd/timer`).
+ //!
+ //! Uses Linux 6.12 aarch64 UAPI layouts (`include/uapi/sound/asound.h`). All host audio backend
+-//! calls (`open_playback`, `start`, `stop`, `pause`, `close`) execute outside the BKL.
++//! calls (`capture_access`, `open_playback`, `open_capture`, `start`, `stop`, `pause`, `close`)
++//! execute outside the BKL.
+ 
+ mod control;
+ mod hw_params;
+@@ -13,7 +15,7 @@ mod timer;
+ pub(crate) use control::AlsaControlFile;
+ pub(super) use control::{control_ioctl, control_read, open_control};
+ pub(crate) use pcm::AlsaPcmFile;
+-pub(super) use pcm::{open_pcm_playback, pcm_ioctl, pcm_write_slice};
++pub(super) use pcm::{open_pcm, pcm_ioctl, pcm_read_slice, pcm_write_slice};
+ pub(crate) use timer::AlsaTimerFile;
+ pub(super) use timer::{open_timer, timer_ioctl, timer_read};
+ 
+@@ -92,7 +94,10 @@ pub(crate) const SNDRV_PCM_MMAP_OFFSET_DATA: u64 = 0x0000_0000;
+ pub(crate) const SNDRV_PCM_MMAP_OFFSET_STATUS: u64 = 0x8000_0000;
+ pub(crate) const SNDRV_PCM_MMAP_OFFSET_CONTROL: u64 = 0x8100_0000;
+ 
++#[cfg(test)]
+ const SNDRV_PCM_STREAM_PLAYBACK: u32 = 0;
++#[cfg(test)]
++const SNDRV_PCM_STREAM_CAPTURE: u32 = 1;
+ 
+ const SNDRV_PCM_ACCESS_MMAP_INTERLEAVED: u32 = 0;
+ const SNDRV_PCM_ACCESS_RW_INTERLEAVED: u32 = 3;
+diff --git a/core/kernel/src/syscall/audio/control.rs b/core/kernel/src/syscall/audio/control.rs
+index 1df93cf..012cf2d 100644
+--- a/core/kernel/src/syscall/audio/control.rs
++++ b/core/kernel/src/syscall/audio/control.rs
+@@ -5,7 +5,9 @@ use std::rc::Rc;
+ use std::sync::Arc;
+ 
+ use super::*;
+-use crate::audio::{AudioCard, ControlEvents, CtlEvent, MAX_PLAYBACK_SUBSTREAMS};
++use crate::audio::{
++    AudioCard, ControlEvents, CtlEvent, Direction, MAX_CAPTURE_SUBSTREAMS, MAX_PLAYBACK_SUBSTREAMS,
++};
+ use crate::errno::Errno;
+ use crate::kernel::{Cx, wake};
+ use crate::syscall::{SysResult, get, put};
+@@ -158,11 +160,11 @@ pub(in crate::syscall) fn control_read(
+     }
+ }
+ 
+-pub(super) fn fill_pcm_info(buf: &mut [u8], subdevice: u32, avail: u32) {
++pub(super) fn fill_pcm_info(buf: &mut [u8], direction: Direction, subdevice: u32, avail: u32) {
+     buf.fill(0);
+     w_u32(buf, 0, 0); // device 0
+     w_u32(buf, 4, subdevice);
+-    w_u32(buf, 8, SNDRV_PCM_STREAM_PLAYBACK);
++    w_u32(buf, 8, direction.alsa_stream());
+     w_i32(buf, 12, 0); // card 0
+     w_cstr(&mut buf[16..80], b"Appine PCM");
+     w_cstr(&mut buf[80..160], b"Appine PCM");
+@@ -170,7 +172,7 @@ pub(super) fn fill_pcm_info(buf: &mut [u8], subdevice: u32, avail: u32) {
+     w_cstr(&mut buf[160..192], subname.as_bytes());
+     w_i32(buf, 192, 0); // dev_class: generic
+     w_i32(buf, 196, 0); // dev_subclass: generic mix
+-    w_u32(buf, 200, MAX_PLAYBACK_SUBSTREAMS as u32);
++    w_u32(buf, 200, direction.max_substreams() as u32);
+     w_u32(buf, 204, avail);
+ }
+ 
+@@ -212,19 +214,20 @@ pub(in crate::syscall) fn control_ioctl(
+             let device = r_u32(&info, 0);
+             let subdevice = r_u32(&info, 4);
+             let stream = r_u32(&info, 8);
+-            if device != 0
+-                || stream != SNDRV_PCM_STREAM_PLAYBACK
+-                || subdevice as usize >= MAX_PLAYBACK_SUBSTREAMS
+-            {
++            let Some(direction) = Direction::from_alsa_stream(stream) else {
++                return Err(Errno::ENOENT);
++            };
++            if device != 0 || subdevice as usize >= direction.max_substreams() {
+                 return Err(Errno::ENOENT);
+             }
+-            fill_pcm_info(&mut info, subdevice, ctl.card.available_substreams());
++            let avail = ctl.card.available_substreams(direction);
++            fill_pcm_info(&mut info, direction, subdevice, avail);
+             put(cx, arg, info)?;
+             Ok(0)
+         }
+         SNDRV_CTL_IOCTL_PCM_PREFER_SUBDEVICE => {
+             let pref = i32::from_le_bytes(get(cx, arg)?);
+-            if pref < -1 || pref >= MAX_PLAYBACK_SUBSTREAMS as i32 {
++            if pref < -1 || pref >= MAX_PLAYBACK_SUBSTREAMS.max(MAX_CAPTURE_SUBSTREAMS) as i32 {
+                 return Err(Errno::EINVAL);
+             }
+             ctl.prefer_subdevice.set(pref);
+diff --git a/core/kernel/src/syscall/audio/hw_params.rs b/core/kernel/src/syscall/audio/hw_params.rs
+index 418a5ae..de44de3 100644
+--- a/core/kernel/src/syscall/audio/hw_params.rs
++++ b/core/kernel/src/syscall/audio/hw_params.rs
+@@ -562,7 +562,7 @@ impl HwParams {
+         Ok(())
+     }
+ 
+-    pub(super) fn choose(&mut self) -> Result<(u32, StreamParams), Errno> {
++    pub(super) fn choose(&mut self, direction: Direction) -> Result<(u32, StreamParams), Errno> {
+         self.refine()?;
+ 
+         // Choose single access, format, subformat.
+@@ -631,7 +631,7 @@ impl HwParams {
+         Ok((
+             access,
+             StreamParams {
+-                direction: Direction::Playback,
++                direction,
+                 format,
+                 channels,
+                 rate,
+diff --git a/core/kernel/src/syscall/audio/pcm.rs b/core/kernel/src/syscall/audio/pcm.rs
+index 990b913..8fd70c7 100644
+--- a/core/kernel/src/syscall/audio/pcm.rs
++++ b/core/kernel/src/syscall/audio/pcm.rs
+@@ -1,4 +1,8 @@
+-//! Virtual ALSA PCM playback device (`/dev/snd/pcmC0D0p`).
++//! Virtual ALSA PCM devices: playback `/dev/snd/pcmC0D0p` and capture `/dev/snd/pcmC0D0c`.
++//!
++//! Both directions share one substream type with Linux's state machine, `mmap` and `SYNC_PTR`;
++//! they differ in who advances which pointer (the guest writes and the host consumes for playback,
++//! the host produces and the guest reads for capture), in poll events, start and drain rules.
+ 
+ use std::os::fd::RawFd;
+ use std::rc::Rc;
+@@ -8,7 +12,9 @@ use std::sync::atomic::Ordering;
+ use super::control::fill_pcm_info;
+ use super::hw_params::HwParams;
+ use super::*;
+-use crate::audio::{AudioCard, AudioStream, SharedRing, add_ptr, pcm_state, sub_ptr, tstamp_type};
++use crate::audio::{
++    AudioCard, AudioStream, Direction, SharedRing, add_ptr, pcm_state, sub_ptr, tstamp_type,
++};
+ use crate::cell::RefCell;
+ use crate::errno::Errno;
+ use crate::kernel::{Cx, request_wake_object, wake};
+@@ -31,6 +37,7 @@ struct PcmInner {
+ 
+ pub(crate) struct AlsaPcmFile {
+     card: Arc<AudioCard>,
++    direction: Direction,
+     substream: usize,
+     inner: RefCell<PcmInner>,
+ }
+@@ -47,7 +54,7 @@ impl Drop for AlsaPcmFile {
+             }
+             inner.stream.take()
+         };
+-        self.card.release_substream(self.substream);
++        self.card.release_substream(self.direction, self.substream);
+         if let Some(stream) = stream {
+             // Defer host AudioStream::close until the BKL is released so AAudio Binder IPC never
+             // runs under the BKL.
+@@ -56,12 +63,22 @@ impl Drop for AlsaPcmFile {
+     }
+ }
+ 
+-pub(in crate::syscall) fn open_pcm_playback(
+-    cx: &Cx<'_>,
++/// Opens a substream of `/dev/snd/pcmC0D0p` or `/dev/snd/pcmC0D0c`.
++///
++/// Capture first asks the host whether the guest may record ([`crate::audio::AudioBackend::
++/// capture_access`], Binder IPC on Android, so off the BKL): `EACCES` without the user's
++/// permission.
++pub(in crate::syscall) fn open_pcm(
++    cx: &mut Cx<'_>,
++    direction: Direction,
+     nonblock: bool,
+ ) -> Result<Rc<AlsaPcmFile>, Errno> {
+     let card = cx.kr().audio.clone().ok_or(Errno::ENXIO)?;
+-    let Some(substream) = card.alloc_substream(None, cx.task.tgid) else {
++    if direction == Direction::Capture {
++        let backend = card.backend().clone();
++        cx.unlocked(move || backend.capture_access())?;
++    }
++    let Some(substream) = card.alloc_substream(direction, None, cx.task.tgid) else {
+         return Err(if nonblock {
+             Errno::EAGAIN
+         } else {
+@@ -70,6 +87,7 @@ pub(in crate::syscall) fn open_pcm_playback(
+     };
+     Ok(Rc::new(AlsaPcmFile {
+         card,
++        direction,
+         substream,
+         inner: RefCell::new(PcmInner {
+             access: SNDRV_PCM_ACCESS_RW_INTERLEAVED,
+@@ -120,24 +138,36 @@ impl AlsaPcmFile {
+         request_wake_object(self.wake_object());
+     }
+ 
+-    /// Computes ALSA playback poll readiness without blocking.
++    /// Computes ALSA poll readiness without blocking: `POLLOUT` when a playback substream can take
++    /// `avail_min` frames, `POLLIN` when a capture substream holds `avail_min` frames to read
++    /// (Linux `snd_pcm_poll`).
+     pub(crate) fn readiness(&self) -> i16 {
++        let ok = match self.direction {
++            Direction::Playback => POLLOUT | POLLWRNORM,
++            Direction::Capture => POLLIN | POLLRDNORM,
++        };
+         let inner = self.inner.borrow();
+         let Some(ring) = &inner.ring else {
+-            return POLLOUT | POLLWRNORM | POLLERR;
++            return ok | POLLERR;
+         };
+         let state = ring.state().state.load(Ordering::Acquire);
+-        match state {
+-            pcm_state::PREPARED | pcm_state::RUNNING => {
+-                let avail_min = ring.state().avail_min.load(Ordering::Relaxed).max(1);
+-                if ring.playback_avail() >= avail_min {
+-                    POLLOUT | POLLWRNORM
++        let enough = || {
++            let avail_min = ring.state().avail_min.load(Ordering::Relaxed).max(1);
++            if ring.avail() >= avail_min { ok } else { 0 }
++        };
++        match (self.direction, state) {
++            (_, pcm_state::PREPARED | pcm_state::RUNNING) => enough(),
++            (Direction::Playback, pcm_state::PAUSED | pcm_state::DRAINING) => 0,
++            (Direction::Capture, pcm_state::PAUSED) => enough(),
++            // A drained capture stream still has frames to read; once empty it reports an error.
++            (Direction::Capture, pcm_state::DRAINING) => {
++                if ring.capture_avail() == 0 {
++                    ok | POLLERR
+                 } else {
+-                    0
++                    ok
+                 }
+             }
+-            pcm_state::PAUSED | pcm_state::DRAINING => 0,
+-            _ => POLLOUT | POLLWRNORM | POLLERR,
++            _ => ok | POLLERR,
+         }
+     }
+ 
+@@ -166,6 +196,7 @@ impl AlsaPcmFile {
+     fn sync_card_slot(&self) {
+         let inner = self.inner.borrow();
+         self.card.update_substream(
++            self.direction,
+             self.substream,
+             inner.access,
+             inner.ring.clone(),
+@@ -181,7 +212,13 @@ impl AlsaPcmFile {
+         Ok((ring, inner.stream.clone()))
+     }
+ 
++    /// Starts a prepared playback stream once `start_threshold` frames are buffered. Capture
++    /// starts only on `START` or a large enough read (as on Linux, appl_ptr updates never start
++    /// it).
+     fn maybe_auto_start(&self, cx: &mut Cx<'_>, ring: &Arc<SharedRing>) -> Result<(), Errno> {
++        if self.direction == Direction::Capture {
++            return Ok(());
++        }
+         let start_threshold = self.inner.borrow().start_threshold;
+         if ring.state().state.load(Ordering::Acquire) == pcm_state::PREPARED
+             && start_threshold > 0
+@@ -210,10 +247,7 @@ impl AlsaPcmFile {
+         let stream = match existing_stream {
+             Some(s) => s,
+             None => {
+-                let backend = self.card.backend().clone();
+-                let params = *ring.params();
+-                let ring_clone = ring.clone();
+-                let opened = cx.unlocked(move || backend.open_playback(&params, ring_clone))?;
++                let opened = self.open_host(cx, &ring)?;
+                 let mut inner = self.inner.borrow_mut();
+                 if inner.ring.as_ref().is_none_or(|r| !Arc::ptr_eq(r, &ring)) {
+                     drop(inner);
+@@ -242,6 +276,23 @@ impl AlsaPcmFile {
+         self.note_guest_change();
+         Ok(())
+     }
++
++    /// Opens the host stream for `ring` in this substream's direction, off the BKL.
++    fn open_host(&self, cx: &mut Cx<'_>, ring: &Arc<SharedRing>) -> Result<StreamHandle, Errno> {
++        let backend = self.card.backend().clone();
++        let params = *ring.params();
++        let ring = ring.clone();
++        let direction = self.direction;
++        cx.unlocked(move || match direction {
++            Direction::Playback => backend.open_playback(&params, ring),
++            Direction::Capture => backend.open_capture(&params, ring),
++        })
++    }
++
++    /// Checks the state for `HWSYNC`/`DELAY`/`REWIND`: Linux refuses a draining capture stream.
++    fn check_hwsync_state(&self, state: u32) -> Result<(), Errno> {
++        check_pcm_active_state(state, self.direction == Direction::Playback)
++    }
+ }
+ 
+ fn check_pcm_active_state(state: u32, allow_draining: bool) -> Result<(), Errno> {
+@@ -332,6 +383,9 @@ fn pcm_write_frames(
+     user_buf: u64,
+     frames: u64,
+ ) -> Result<u64, Errno> {
++    if pcm.direction != Direction::Playback {
++        return Err(Errno::EINVAL);
++    }
+     let ring = pcm.inner.borrow().ring.clone().ok_or(Errno::EBADFD)?;
+     if frames == 0 {
+         return Ok(0);
+@@ -367,6 +421,10 @@ pub(in crate::syscall) fn pcm_write_slice(
+     nonblock: bool,
+     data: &[u8],
+ ) -> Result<usize, Errno> {
++    // A capture device has no write(2) (Linux: no `write` file operation).
++    if pcm.direction != Direction::Playback {
++        return Err(Errno::EINVAL);
++    }
+     let ring = pcm.inner.borrow().ring.clone().ok_or(Errno::EBADFD)?;
+     let fb = ring.frame_bytes();
+     if fb == 0 || data.len() < fb {
+@@ -390,6 +448,163 @@ pub(in crate::syscall) fn pcm_write_slice(
+     Ok((written as usize) * fb)
+ }
+ 
++/// Shared capture read loop used by both `SNDRV_PCM_IOCTL_READI_FRAMES` and `read(2)`, following
++/// Linux `__snd_pcm_lib_xfer`: a prepared stream starts when the request covers
++/// `start_threshold`; a draining stream returns what is left and then goes to `SETUP`.
++fn pcm_read_loop(
++    cx: &mut Cx<'_>,
++    pcm: &AlsaPcmFile,
++    nonblock: bool,
++    ring: &Arc<SharedRing>,
++    frames: u64,
++    max_chunk_frames: u64,
++    mut read_chunk: impl FnMut(&mut Cx<'_>, u64, u64, u64) -> Result<(), Errno>,
++) -> Result<u64, Errno> {
++    let buf_frames = ring.buffer_frames() as u64;
++    let boundary = ring.state().boundary.load(Ordering::Relaxed);
++    if ring.state().state.load(Ordering::Acquire) == pcm_state::PREPARED
++        && frames >= pcm.inner.borrow().start_threshold
++    {
++        pcm.ensure_started(cx)?;
++    }
++    let mut read = 0u64;
++
++    while read < frames {
++        let state = ring.state().state.load(Ordering::Acquire);
++        if let Err(e) = check_pcm_active_state(state, true) {
++            return if read > 0 { Ok(read) } else { Err(e) };
++        }
++
++        // Frames captured before a pause stay readable, as on Linux.
++        let avail = ring.capture_avail().min(buf_frames);
++        if avail > 0 {
++            let chunk = (frames - read).min(avail).min(max_chunk_frames);
++            let appl = ring.state().appl_ptr.load(Ordering::Acquire);
++            if let Err(e) = read_chunk(cx, appl, read, chunk) {
++                return if read > 0 { Ok(read) } else { Err(e) };
++            }
++            ring.state()
++                .appl_ptr
++                .store(add_ptr(appl, chunk, boundary), Ordering::Release);
++            read += chunk;
++            continue;
++        }
++
++        if state == pcm_state::DRAINING {
++            let _ = ring.state().state.compare_exchange(
++                pcm_state::DRAINING,
++                pcm_state::SETUP,
++                Ordering::AcqRel,
++                Ordering::Relaxed,
++            );
++            pcm.note_guest_change();
++            return Ok(read);
++        }
++        if nonblock {
++            return if read > 0 {
++                Ok(read)
++            } else {
++                Err(Errno::EAGAIN)
++            };
++        }
++        if cx.interrupted() {
++            return if read > 0 {
++                Ok(read)
++            } else {
++                Err(Errno::ERESTARTSYS)
++            };
++        }
++
++        // Drain wakeup eventfd, then re-check before parking so no callback wakeup is lost. A
++        // prepared stream below start_threshold waits for another thread's START, as on Linux.
++        ring.state().drain_wake();
++        let st_now = ring.state().state.load(Ordering::Acquire);
++        if st_now != pcm_state::PAUSED
++            && st_now != pcm_state::PREPARED
++            && (st_now != pcm_state::RUNNING || ring.capture_avail() > 0)
++        {
++            continue;
++        }
++        let mut pfd = [(ring.state().wake_raw_fd(), POLLIN, 0)];
++        cx.wait_objects(None, &mut pfd, wake::FILE, &[pcm.wake_object()])?;
++    }
++
++    Ok(read)
++}
++
++/// Transfers up to `frames` captured frames from `pcm`'s ring into guest memory `user_buf`.
++fn pcm_read_frames(
++    cx: &mut Cx<'_>,
++    pcm: &AlsaPcmFile,
++    nonblock: bool,
++    user_buf: u64,
++    frames: u64,
++) -> Result<u64, Errno> {
++    if pcm.direction != Direction::Capture {
++        return Err(Errno::EINVAL);
++    }
++    let ring = pcm.inner.borrow().ring.clone().ok_or(Errno::EBADFD)?;
++    if frames == 0 {
++        return Ok(0);
++    }
++    let fb = ring.frame_bytes();
++    if fb == 0 {
++        return Err(Errno::EINVAL);
++    }
++    let max_chunk_frames = (65_536usize / fb).max(1) as u64;
++    let mut scratch = Vec::new();
++    pcm_read_loop(
++        cx,
++        pcm,
++        nonblock,
++        &ring,
++        frames,
++        max_chunk_frames,
++        |cx, appl, read, chunk| {
++            let byte_len = (chunk as usize).checked_mul(fb).ok_or(Errno::EINVAL)?;
++            let byte_off = (read as usize).checked_mul(fb).ok_or(Errno::EFAULT)?;
++            let dst_addr = user_buf.checked_add(byte_off as u64).ok_or(Errno::EFAULT)?;
++            scratch.resize(byte_len, 0);
++            ring.read_frames(appl, &mut scratch);
++            cx.write_user(UserSlice::new(dst_addr, byte_len), &scratch)
++        },
++    )
++}
++
++/// `read(2)` on a capture substream: whole frames into `buf`.
++pub(in crate::syscall) fn pcm_read_slice(
++    cx: &mut Cx<'_>,
++    pcm: &AlsaPcmFile,
++    nonblock: bool,
++    buf: &mut [u8],
++) -> Result<usize, Errno> {
++    // A playback device has no read(2) (Linux: no `read` file operation).
++    if pcm.direction != Direction::Capture {
++        return Err(Errno::EINVAL);
++    }
++    let ring = pcm.inner.borrow().ring.clone().ok_or(Errno::EBADFD)?;
++    let fb = ring.frame_bytes();
++    if fb == 0 || buf.len() < fb {
++        return Err(Errno::EINVAL);
++    }
++    let frames = (buf.len() / fb) as u64;
++    let read = pcm_read_loop(
++        cx,
++        pcm,
++        nonblock,
++        &ring,
++        frames,
++        frames,
++        |_cx, appl, read, chunk| {
++            let byte_off = (read as usize) * fb;
++            let byte_len = (chunk as usize) * fb;
++            ring.read_frames(appl, &mut buf[byte_off..byte_off + byte_len]);
++            Ok(())
++        },
++    )?;
++    Ok((read as usize) * fb)
++}
++
+ fn encode_pcm_status(pcm: &AlsaPcmFile) -> [u8; 152] {
+     let mut out = [0u8; 152];
+     let inner = pcm.inner.borrow();
+@@ -405,8 +620,8 @@ fn encode_pcm_status(pcm: &AlsaPcmFile) -> [u8; 152] {
+     let ts_ns = st.tstamp_nsec.load(Ordering::Acquire);
+     let appl = st.appl_ptr.load(Ordering::Acquire);
+     let hw = st.hw_ptr.load(Ordering::Acquire);
+-    let delay = ring.playback_delay();
+-    let avail = ring.playback_avail();
++    let delay = ring.delay();
++    let avail = ring.avail();
+     let avail_max = st.avail_max.load(Ordering::Relaxed);
+ 
+     w_u32(&mut out, 0, state);
+@@ -446,8 +661,9 @@ pub(in crate::syscall) fn pcm_ioctl(
+             let mut info = [0u8; 288];
+             fill_pcm_info(
+                 &mut info,
++                pcm.direction,
+                 pcm.substream as u32,
+-                pcm.card.available_substreams(),
++                pcm.card.available_substreams(pcm.direction),
+             );
+             put(cx, arg, info)?;
+             Ok(0)
+@@ -488,7 +704,7 @@ pub(in crate::syscall) fn pcm_ioctl(
+             cx.read_user(UserSlice::new(arg, raw.len()), &mut raw)?;
+             let orig = HwParams::from_bytes(&raw);
+             let mut hp = HwParams::from_bytes(&raw);
+-            let (access, params) = hp.choose()?;
++            let (access, params) = hp.choose(pcm.direction)?;
+             hp.write_to(&mut raw, &orig);
+ 
+             let prev_stream = {
+@@ -605,11 +821,7 @@ pub(in crate::syscall) fn pcm_ioctl(
+             // Lazily open the host stream if none is open yet (or after a disconnect).
+             let need_open = prev_stream.is_none();
+             if need_open {
+-                let backend = pcm.card.backend().clone();
+-                let params = *ring.params();
+-                let ring_clone = ring.clone();
+-                let opened = cx.unlocked(move || backend.open_playback(&params, ring_clone));
+-                match opened {
++                match pcm.open_host(cx, &ring) {
+                     Ok(stream) => {
+                         let mut inner = pcm.inner.borrow_mut();
+                         if inner.ring.as_ref().is_some_and(|r| Arc::ptr_eq(r, &ring)) {
+@@ -657,6 +869,34 @@ pub(in crate::syscall) fn pcm_ioctl(
+             pcm.note_guest_change();
+             Ok(0)
+         }
++        SNDRV_PCM_IOCTL_DRAIN if pcm.direction == Direction::Capture => {
++            // Linux `snd_pcm_do_drain_init` for capture: stop the stream at once; frames still in
++            // the ring stay readable (DRAINING) until a read empties it, else SETUP. Never waits.
++            let (ring, stream) = pcm.ring_and_stream()?;
++            let st = ring.state();
++            match st.state.load(Ordering::Acquire) {
++                pcm_state::RUNNING | pcm_state::PAUSED => {
++                    let next = if ring.capture_avail() > 0 {
++                        pcm_state::DRAINING
++                    } else {
++                        pcm_state::SETUP
++                    };
++                    st.state.store(next, Ordering::Release);
++                    st.record_trigger_tstamp();
++                    st.update_tstamp();
++                    st.signal_wake();
++                    if let Some(s) = stream {
++                        cx.unlocked(|| s.stop());
++                    }
++                    pcm.note_guest_change();
++                }
++                pcm_state::DISCONNECTED => return Err(Errno::ENODEV),
++                pcm_state::SUSPENDED => return Err(Errno::ESTRPIPE),
++                pcm_state::OPEN => return Err(Errno::EBADFD),
++                _ => {}
++            }
++            Ok(0)
++        }
+         SNDRV_PCM_IOCTL_DRAIN => {
+             let (ring, stream) = pcm.ring_and_stream()?;
+             let cur = ring.state().state.load(Ordering::Acquire);
+@@ -821,14 +1061,14 @@ pub(in crate::syscall) fn pcm_ioctl(
+         }
+         SNDRV_PCM_IOCTL_HWSYNC => {
+             let ring = pcm.inner.borrow().ring.clone().ok_or(Errno::EBADFD)?;
+-            check_pcm_active_state(ring.state().state.load(Ordering::Acquire), true)?;
++            pcm.check_hwsync_state(ring.state().state.load(Ordering::Acquire))?;
+             ring.state().update_tstamp();
+             Ok(0)
+         }
+         SNDRV_PCM_IOCTL_DELAY => {
+             let ring = pcm.inner.borrow().ring.clone().ok_or(Errno::EBADFD)?;
+-            check_pcm_active_state(ring.state().state.load(Ordering::Acquire), true)?;
+-            let delay = ring.playback_delay();
++            pcm.check_hwsync_state(ring.state().state.load(Ordering::Acquire))?;
++            let delay = ring.delay();
+             put(cx, arg, delay.to_le_bytes())?;
+             Ok(0)
+         }
+@@ -901,10 +1141,9 @@ pub(in crate::syscall) fn pcm_ioctl(
+             let req = u64::from_le_bytes(get(cx, arg)?);
+             let ring = pcm.inner.borrow().ring.clone().ok_or(Errno::EBADFD)?;
+             let st = ring.state();
+-            check_pcm_active_state(st.state.load(Ordering::Acquire), true)?;
++            pcm.check_hwsync_state(st.state.load(Ordering::Acquire))?;
+             let boundary = st.boundary.load(Ordering::Relaxed);
+-            let buffered = ring.playback_buffered();
+-            let actual = req.min(buffered);
++            let actual = req.min(ring.rewindable());
+             let appl = st.appl_ptr.load(Ordering::Acquire);
+             st.appl_ptr
+                 .store(sub_ptr(appl, actual, boundary), Ordering::Release);
+@@ -918,8 +1157,7 @@ pub(in crate::syscall) fn pcm_ioctl(
+             let st = ring.state();
+             check_pcm_active_state(st.state.load(Ordering::Acquire), false)?;
+             let boundary = st.boundary.load(Ordering::Relaxed);
+-            let avail = ring.playback_avail();
+-            let actual = req.min(avail);
++            let actual = req.min(ring.forwardable());
+             let appl = st.appl_ptr.load(Ordering::Acquire);
+             st.appl_ptr
+                 .store(add_ptr(appl, actual, boundary), Ordering::Release);
+@@ -935,7 +1173,14 @@ pub(in crate::syscall) fn pcm_ioctl(
+             put(cx, arg, (written as i64).to_le_bytes())?;
+             Ok(0)
+         }
+-        SNDRV_PCM_IOCTL_READI_FRAMES => Err(Errno::EINVAL),
++        SNDRV_PCM_IOCTL_READI_FRAMES => {
++            let xfer: [u8; 24] = get(cx, arg)?;
++            let buf = r_u64(&xfer, 8);
++            let frames = r_u64(&xfer, 16);
++            let read = pcm_read_frames(cx, pcm, nonblock, buf, frames)?;
++            put(cx, arg, (read as i64).to_le_bytes())?;
++            Ok(0)
++        }
+         SNDRV_PCM_IOCTL_UNLINK => Ok(0),
+         _ => {
+             crate::stub::ioctl(cx, cmd, "alsa_pcm");
+diff --git a/core/kernel/src/syscall/audio/tests.rs b/core/kernel/src/syscall/audio/tests.rs
+index a1c2ec7..099b605 100644
+--- a/core/kernel/src/syscall/audio/tests.rs
++++ b/core/kernel/src/syscall/audio/tests.rs
+@@ -1,13 +1,14 @@
+ use std::rc::Rc;
+-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::time::Duration;
+ 
+ use super::hw_params::SndInterval;
+ use super::*;
+ use crate::audio::{
+-    AudioBackend, AudioCard, AudioStream, LatencyHint, MAX_PLAYBACK_SUBSTREAMS, RenderStatus,
+-    SampleFormat, SharedRing, StreamParams, pcm_state, tstamp_type,
++    AudioBackend, AudioCard, AudioStream, Direction, LatencyHint, MAX_CAPTURE_SUBSTREAMS,
++    MAX_PLAYBACK_SUBSTREAMS, RenderStatus, SampleFormat, SharedRing, StreamParams, pcm_state,
++    tstamp_type,
+ };
+ use crate::errno::Errno;
+ use crate::fd::oflags;
+@@ -43,6 +44,17 @@ impl MockAudioStream {
+         self.captured_i16.lock().unwrap().extend_from_slice(&buf);
+         (buf, status)
+     }
++
++    /// Plays the host microphone for a capture stream: produces interleaved `input` frames.
++    fn produce_f32(&self, input: &[f32], extra_delay: u32) -> RenderStatus {
++        assert_eq!(self.params.direction, Direction::Capture);
++        self.ring.capture_f32(input, extra_delay)
++    }
++
++    fn produce_i16(&self, input: &[i16], extra_delay: u32) -> RenderStatus {
++        assert_eq!(self.params.direction, Direction::Capture);
++        self.ring.capture_i16(input, extra_delay)
++    }
+ }
+ 
+ impl AudioStream for MockAudioStream {
+@@ -75,6 +87,8 @@ struct MockAudioBackend {
+     opened_count: AtomicUsize,
+     closed_count: Arc<AtomicUsize>,
+     shutdown_count: AtomicUsize,
++    /// Errno `capture_access` returns (0: recording allowed), like a missing Android permission.
++    capture_denied: AtomicI32,
+ }
+ 
+ impl MockAudioBackend {
+@@ -84,20 +98,11 @@ impl MockAudioBackend {
+             opened_count: AtomicUsize::new(0),
+             closed_count: Arc::new(AtomicUsize::new(0)),
+             shutdown_count: AtomicUsize::new(0),
++            capture_denied: AtomicI32::new(0),
+         })
+     }
+ 
+-    fn latest_stream(&self) -> Option<Arc<MockAudioStream>> {
+-        self.streams.lock().unwrap().last().cloned()
+-    }
+-}
+-
+-impl AudioBackend for MockAudioBackend {
+-    fn open_playback(
+-        &self,
+-        params: &StreamParams,
+-        ring: Arc<SharedRing>,
+-    ) -> Result<Arc<dyn AudioStream>, Errno> {
++    fn open_stream(&self, params: &StreamParams, ring: Arc<SharedRing>) -> Arc<MockAudioStream> {
+         self.opened_count.fetch_add(1, Ordering::SeqCst);
+         let s = Arc::new(MockAudioStream {
+             params: *params,
+@@ -111,7 +116,38 @@ impl AudioBackend for MockAudioBackend {
+             captured_i16: Mutex::new(Vec::new()),
+         });
+         self.streams.lock().unwrap().push(s.clone());
+-        Ok(s)
++        s
++    }
++
++    fn latest_stream(&self) -> Option<Arc<MockAudioStream>> {
++        self.streams.lock().unwrap().last().cloned()
++    }
++}
++
++impl AudioBackend for MockAudioBackend {
++    fn open_playback(
++        &self,
++        params: &StreamParams,
++        ring: Arc<SharedRing>,
++    ) -> Result<Arc<dyn AudioStream>, Errno> {
++        assert_eq!(params.direction, Direction::Playback);
++        Ok(self.open_stream(params, ring))
++    }
++
++    fn capture_access(&self) -> Result<(), Errno> {
++        match self.capture_denied.load(Ordering::SeqCst) {
++            0 => Ok(()),
++            e => Err(Errno(e)),
++        }
++    }
++
++    fn open_capture(
++        &self,
++        params: &StreamParams,
++        ring: Arc<SharedRing>,
++    ) -> Result<Arc<dyn AudioStream>, Errno> {
++        assert_eq!(params.direction, Direction::Capture);
++        Ok(self.open_stream(params, ring))
+     }
+ 
+     fn shutdown(&self) {
+@@ -320,6 +356,7 @@ fn devices_proc_sys_present_only_with_audio_backend() {
+         for (path, rdev_val) in [
+             (&b"/tmp/ctl"[..], dev::ALSA_CONTROL_RDEV),
+             (&b"/tmp/pcm"[..], dev::ALSA_PCM_PLAYBACK_RDEV),
++            (&b"/tmp/cap"[..], dev::ALSA_PCM_CAPTURE_RDEV),
+             (&b"/tmp/tmr"[..], dev::ALSA_TIMER_RDEV),
+         ] {
+             fs::tests::write_cstr(cx, addr, path);
+@@ -338,10 +375,11 @@ fn devices_proc_sys_present_only_with_audio_backend() {
+     // With audio + GPU as unprivileged UID 1000: all nodes accessible and deduplicated.
+     let mock = MockAudioBackend::new();
+     with_audio_guest(1000, true, Some(mock), |cx, addr| {
+-        // Unprivileged UID 1000 can open all three /dev/snd/* devices (0666).
++        // Unprivileged UID 1000 can open all four /dev/snd/* devices (0666).
+         for path in [
+             &b"/dev/snd/controlC0"[..],
+             &b"/dev/snd/pcmC0D0p"[..],
++            &b"/dev/snd/pcmC0D0c"[..],
+             &b"/dev/snd/timer"[..],
+         ] {
+             let fd = open_path(cx, addr, path, oflags::O_RDWR).unwrap();
+@@ -358,9 +396,10 @@ fn devices_proc_sys_present_only_with_audio_backend() {
+         assert!(cards.contains("Appine Virtual Audio"));
+         let devices = read_file_text(cx, addr, b"/proc/asound/devices").unwrap();
+         assert!(devices.contains("control") && devices.contains("digital audio playback"));
++        assert!(devices.contains(" 24: [ 0- 0]: digital audio capture\n"));
+         assert_eq!(
+             read_file_text(cx, addr, b"/proc/asound/pcm").unwrap(),
+-            "00-00: Appine PCM : Appine PCM : playback 16\n"
++            "00-00: Appine PCM : Appine PCM : playback 16 : capture 16\n"
+         );
+         assert!(
+             read_file_text(cx, addr, b"/proc/asound/timers")
+@@ -380,6 +419,28 @@ fn devices_proc_sys_present_only_with_audio_backend() {
+             read_file_text(cx, addr, b"/proc/asound/card0/pcm0p/sub0/status").unwrap(),
+             "closed\n"
+         );
++        let cap_info = read_file_text(cx, addr, b"/proc/asound/card0/pcm0c/info").unwrap();
++        assert!(
++            cap_info.contains("stream: CAPTURE\n") && cap_info.contains("subdevices_avail: 16")
++        );
++        assert!(
++            read_file_text(cx, addr, b"/proc/asound/card0/pcm0c/sub15/info")
++                .unwrap()
++                .contains("stream: CAPTURE\n")
++        );
++        assert_eq!(
++            read_file_text(cx, addr, b"/proc/asound/card0/pcm0c/sub0/status").unwrap(),
++            "closed\n"
++        );
++        assert_eq!(
++            open_path(
++                cx,
++                addr,
++                b"/proc/asound/card0/pcm0c/sub16/info",
++                oflags::O_RDONLY
++            ),
++            Err(Errno::ENOENT)
++        );
+ 
+         // /sys/class/sound/* and /sys/dev/char/116:*
+         assert_eq!(
+@@ -402,6 +463,14 @@ fn devices_proc_sys_present_only_with_audio_backend() {
+             read_file_text(cx, addr, b"/sys/dev/char/116:33/dev").unwrap(),
+             "116:33\n"
+         );
++        assert_eq!(
++            read_file_text(cx, addr, b"/sys/class/sound/pcmC0D0c/dev").unwrap(),
++            "116:24\n"
++        );
++        assert_eq!(
++            read_file_text(cx, addr, b"/sys/dev/char/116:24/uevent").unwrap(),
++            "MAJOR=116\nMINOR=24\nDEVNAME=snd/pcmC0D0c\n"
++        );
+ 
+         // Ensure /sys/dev/char and /sys have no duplicate entries when GPU + audio coexist.
+         let sys_fd = open_path(cx, addr, b"/sys", oflags::O_RDONLY | oflags::O_DIRECTORY).unwrap();
+@@ -470,10 +539,17 @@ fn control_mixer_tlv_chmap_and_events_across_two_fds() {
+         assert_eq!(r_u32(&pi, 200), 16);
+         assert_eq!(r_u32(&pi, 204), 16);
+ 
+-        // Capture stream returns ENOENT.
++        // Capture stream answers with its own direction; unknown streams return ENOENT.
+         let mut cap = [0u8; 288];
+-        w_u32(&mut cap, 8, 1);
++        w_u32(&mut cap, 8, SNDRV_PCM_STREAM_CAPTURE);
+         put(cx, addr, cap).unwrap();
++        fs::ioctl(cx, ctl1, SNDRV_CTL_IOCTL_PCM_INFO, addr).unwrap();
++        let cap: [u8; 288] = get(cx, addr).unwrap();
++        assert_eq!(r_u32(&cap, 8), SNDRV_PCM_STREAM_CAPTURE);
++        assert_eq!(r_u32(&cap, 200), MAX_CAPTURE_SUBSTREAMS as u32);
++        let mut bad = [0u8; 288];
++        w_u32(&mut bad, 8, 2);
++        put(cx, addr, bad).unwrap();
+         assert_eq!(
+             fs::ioctl(cx, ctl1, SNDRV_CTL_IOCTL_PCM_INFO, addr),
+             Err(Errno::ENOENT)
+@@ -1265,7 +1341,14 @@ fn pcm_fork_mmap_lifetime_and_machine_shutdown_zero_leaks() {
+                 .started
+                 .load(Ordering::SeqCst)
+         );
+-        assert_eq!(cx.kr().audio.as_ref().unwrap().available_substreams(), 15);
++        assert_eq!(
++            cx.kr()
++                .audio
++                .as_ref()
++                .unwrap()
++                .available_substreams(Direction::Playback),
++            15
++        );
+ 
+         // Simulate process death clearing the fd table (as happens on SIGKILL).
+         let group = cx.t.group.clone();
+@@ -1282,7 +1365,14 @@ fn pcm_fork_mmap_lifetime_and_machine_shutdown_zero_leaks() {
+         // Drop all open fds of the dying process, then release BKL (simulating thread exit).
+         let closed = cx.fds_mut().close_range(0, usize::MAX, false);
+         drop(closed);
+-        assert_eq!(cx.kr().audio.as_ref().unwrap().available_substreams(), 16);
++        assert_eq!(
++            cx.kr()
++                .audio
++                .as_ref()
++                .unwrap()
++                .available_substreams(Direction::Playback),
++            16
++        );
+     });
+     assert_eq!(mock_kill.opened_count.load(Ordering::SeqCst), 1);
+     assert_eq!(mock_kill.closed_count.load(Ordering::SeqCst), 1);
+@@ -1302,6 +1392,564 @@ fn pcm_fork_mmap_lifetime_and_machine_shutdown_zero_leaks() {
+     let _ = std::fs::remove_dir_all(&dir);
+ }
+ 
++/// `SNDRV_PCM_IOCTL_STATUS`: (state, appl_ptr, hw_ptr, delay, avail).
++fn pcm_status(cx: &mut Cx<'_>, addr: u64, fd: i32) -> (u32, u64, u64, i64, u64) {
++    fs::ioctl(cx, fd, SNDRV_PCM_IOCTL_STATUS, addr).unwrap();
++    let st: [u8; 152] = get(cx, addr).unwrap();
++    (
++        r_u32(&st, 0),
++        r_u64(&st, 40),
++        r_u64(&st, 48),
++        r_i64(&st, 56),
++        r_u64(&st, 64),
++    )
++}
++
++/// `SNDRV_PCM_IOCTL_READI_FRAMES` of `frames` into guest memory at `data_addr`.
++fn readi(cx: &mut Cx<'_>, addr: u64, fd: i32, data_addr: u64, frames: u64) -> Result<u64, Errno> {
++    let mut xferi = [0u8; 24];
++    w_u64(&mut xferi, 8, data_addr);
++    w_u64(&mut xferi, 16, frames);
++    put(cx, addr, xferi).unwrap();
++    fs::ioctl(cx, fd, SNDRV_PCM_IOCTL_READI_FRAMES, addr)?;
++    let out: [u8; 24] = get(cx, addr).unwrap();
++    Ok(r_i64(&out, 0) as u64)
++}
++
++/// Decodes guest PCM bytes of `fmt` to `f32` samples.
++fn decode_samples(fmt: SampleFormat, raw: &[u8]) -> Vec<f32> {
++    raw.chunks_exact(fmt.bytes_per_sample())
++        .map(|b| match fmt {
++            SampleFormat::U8 => (b[0] as i32 - 128) as f32 / 128.0,
++            SampleFormat::S16Le => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
++            SampleFormat::S24Le => {
++                ((i32::from_le_bytes([b[0], b[1], b[2], b[3]]) << 8) >> 8) as f32 / 8388608.0
++            }
++            SampleFormat::S24_3Le => {
++                ((i32::from_le_bytes([b[0], b[1], b[2], 0]) << 8) >> 8) as f32 / 8388608.0
++            }
++            SampleFormat::S32Le => {
++                i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2147483648.0
++            }
++            SampleFormat::FloatLe => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
++        })
++        .collect()
++}
++
++fn i16_samples(raw: &[u8]) -> Vec<i16> {
++    raw.chunks_exact(2)
++        .map(|b| i16::from_le_bytes([b[0], b[1]]))
++        .collect()
++}
++
++/// Consecutive mono `i16` samples `start, start + 1, ...`, to find frames again in the ring.
++fn ramp(start: i16, n: usize) -> Vec<i16> {
++    (0..n).map(|i| start + i as i16).collect()
++}
++
++#[test]
++fn capture_open_permission_slots_and_pcm_info_direction() {
++    let mock = MockAudioBackend::new();
++    with_audio_guest(1000, false, Some(mock.clone()), |cx, addr| {
++        let card = cx.kr().audio.clone().unwrap();
++
++        // Without the host's permission (Android's RECORD_AUDIO) the open fails cleanly with
++        // EACCES and takes no slot; playback needs no permission.
++        mock.capture_denied.store(Errno::EACCES.0, Ordering::SeqCst);
++        assert_eq!(
++            open_path(cx, addr, b"/dev/snd/pcmC0D0c", oflags::O_RDWR),
++            Err(Errno::EACCES)
++        );
++        assert_eq!(card.available_substreams(Direction::Capture), 16);
++        let play = open_path(cx, addr, b"/dev/snd/pcmC0D0p", oflags::O_RDWR).unwrap();
++        mock.capture_denied.store(0, Ordering::SeqCst);
++
++        // 16 capture substreams, independent of playback's 16.
++        let mut caps = Vec::new();
++        for _ in 0..MAX_CAPTURE_SUBSTREAMS {
++            caps.push(open_path(cx, addr, b"/dev/snd/pcmC0D0c", oflags::O_RDWR).unwrap());
++        }
++        assert_eq!(
++            open_path(cx, addr, b"/dev/snd/pcmC0D0c", oflags::O_RDWR),
++            Err(Errno::EBUSY)
++        );
++        assert_eq!(
++            open_path(
++                cx,
++                addr,
++                b"/dev/snd/pcmC0D0c",
++                oflags::O_RDWR | oflags::O_NONBLOCK
++            ),
++            Err(Errno::EAGAIN)
++        );
++        assert_eq!(card.available_substreams(Direction::Capture), 0);
++        assert_eq!(card.available_substreams(Direction::Playback), 15);
++        assert!(
++            read_file_text(cx, addr, b"/proc/asound/card0/pcm0c/info")
++                .unwrap()
++                .contains("subdevices_avail: 0")
++        );
++        assert!(
++            read_file_text(cx, addr, b"/proc/asound/card0/pcm0c/sub0/status")
++                .unwrap()
++                .starts_with("state: OPEN\n")
++        );
++
++        // PCM INFO on each fd reports its own direction and availability.
++        fs::ioctl(cx, caps[3], SNDRV_PCM_IOCTL_INFO, addr).unwrap();
++        let info: [u8; 288] = get(cx, addr).unwrap();
++        assert_eq!(r_u32(&info, 4), 3);
++        assert_eq!(r_u32(&info, 8), SNDRV_PCM_STREAM_CAPTURE);
++        assert_eq!(r_u32(&info, 200), MAX_CAPTURE_SUBSTREAMS as u32);
++        assert_eq!(r_u32(&info, 204), 0);
++        fs::ioctl(cx, play, SNDRV_PCM_IOCTL_INFO, addr).unwrap();
++        let info: [u8; 288] = get(cx, addr).unwrap();
++        assert_eq!(r_u32(&info, 8), SNDRV_PCM_STREAM_PLAYBACK);
++        assert_eq!(r_u32(&info, 204), 15);
++
++        // Control PCM_INFO for the capture stream (what `arecord -l` enumerates).
++        let ctl = open_path(cx, addr, b"/dev/snd/controlC0", oflags::O_RDWR).unwrap();
++        let mut pi = [0u8; 288];
++        w_u32(&mut pi, 4, 5);
++        w_u32(&mut pi, 8, SNDRV_PCM_STREAM_CAPTURE);
++        put(cx, addr, pi).unwrap();
++        fs::ioctl(cx, ctl, SNDRV_CTL_IOCTL_PCM_INFO, addr).unwrap();
++        let pi: [u8; 288] = get(cx, addr).unwrap();
++        assert_eq!(r_u32(&pi, 4), 5);
++        assert_eq!(r_u32(&pi, 8), SNDRV_PCM_STREAM_CAPTURE);
++        assert_eq!(cstr_bytes(&pi[16..80]), b"Appine PCM");
++        assert_eq!(r_u32(&pi, 204), 0);
++        let mut pi = [0u8; 288];
++        w_u32(&mut pi, 4, MAX_CAPTURE_SUBSTREAMS as u32);
++        w_u32(&mut pi, 8, SNDRV_PCM_STREAM_CAPTURE);
++        put(cx, addr, pi).unwrap();
++        assert_eq!(
++            fs::ioctl(cx, ctl, SNDRV_CTL_IOCTL_PCM_INFO, addr),
++            Err(Errno::ENOENT)
++        );
++
++        // Wrong-direction transfers: a capture fd cannot be written, a playback fd cannot be read.
++        assert_eq!(fs::write(cx, caps[0], addr + 4096, 64), Err(Errno::EINVAL));
++        assert_eq!(fs::read(cx, play, addr + 4096, 64), Err(Errno::EINVAL));
++        assert_eq!(readi(cx, addr, play, addr + 4096, 16), Err(Errno::EINVAL));
++
++        for fd in caps {
++            fs::close(cx, fd).unwrap();
++        }
++        fs::close(cx, play).unwrap();
++        fs::close(cx, ctl).unwrap();
++        assert_eq!(card.available_substreams(Direction::Capture), 16);
++        assert_eq!(card.available_substreams(Direction::Playback), 16);
++    });
++    // No host stream was opened: AAudio input opens lazily on PREPARE.
++    assert_eq!(mock.opened_count.load(Ordering::SeqCst), 0);
++}
++
++#[test]
++fn capture_rw_reads_mock_frames_in_all_six_formats_and_advances_hw_ptr() {
++    let mock = MockAudioBackend::new();
++    with_audio_guest(1000, false, Some(mock.clone()), |cx, addr| {
++        let frames = 256usize;
++        let rate = 48_000u32;
++
++        // Reference stereo sine wave in [-0.75, 0.75], as the host microphone delivers it.
++        let mut input = Vec::with_capacity(frames * 2);
++        for i in 0..frames {
++            let phase = 2.0 * std::f32::consts::PI * 440.0 * (i as f32) / (rate as f32);
++            input.push(0.75 * phase.sin());
++            input.push(-0.5 * phase.cos());
++        }
++        let formats = [
++            (SampleFormat::U8, 0.01f32),
++            (SampleFormat::S16Le, 0.0001f32),
++            (SampleFormat::S24Le, 0.0001f32),
++            (SampleFormat::S24_3Le, 0.0001f32),
++            (SampleFormat::S32Le, 0.0001f32),
++            (SampleFormat::FloatLe, 0.0f32),
++        ];
++
++        for (fmt, tol) in formats {
++            let pcm = open_path(cx, addr, b"/dev/snd/pcmC0D0c", oflags::O_RDWR).unwrap();
++            configure_pcm(
++                cx,
++                addr,
++                pcm,
++                SNDRV_PCM_ACCESS_RW_INTERLEAVED,
++                fmt,
++                2,
++                rate,
++                256,
++                4, // buffer = 1024 frames
++            );
++            configure_sw_params(cx, addr, pcm, 256, 1, 1024);
++            fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_PREPARE, 0).unwrap();
++
++            // PREPARE opened the host input stream lazily, without starting it.
++            let stream = mock.latest_stream().unwrap();
++            assert_eq!(stream.params.direction, Direction::Capture);
++            assert_eq!(stream.params.format, fmt);
++            assert_eq!(stream.params.rate, rate);
++            assert!(!stream.started.load(Ordering::SeqCst));
++            assert_eq!(pcm_status(cx, addr, pcm), (pcm_state::PREPARED, 0, 0, 0, 0));
++            assert_eq!(poll_one(cx, addr, pcm, POLLIN | POLLRDNORM), 0);
++
++            fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_START, 0).unwrap();
++            assert!(stream.started.load(Ordering::SeqCst));
++            assert_eq!(stream.produce_f32(&input, 32), RenderStatus::Continue);
++
++            // hw_ptr advanced by the produced frames; avail and delay count unread frames.
++            assert_eq!(
++                pcm_status(cx, addr, pcm),
++                (pcm_state::RUNNING, 0, 256, 256 + 32, 256)
++            );
++            assert_eq!(
++                poll_one(cx, addr, pcm, POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM),
++                POLLIN | POLLRDNORM
++            );
++
++            let data_addr = addr + 4096;
++            assert_eq!(readi(cx, addr, pcm, data_addr, frames as u64), Ok(256));
++            let mut raw = vec![0u8; frames * 2 * fmt.bytes_per_sample()];
++            cx.read_user(UserSlice::new(data_addr, raw.len()), &mut raw)
++                .unwrap();
++            for (i, (&got, &want)) in decode_samples(fmt, &raw).iter().zip(&input).enumerate() {
++                assert!(
++                    (got - want).abs() <= tol,
++                    "format {fmt:?} sample {i}: got {got}, want {want}"
++                );
++            }
++            let (state, appl, hw, _, avail) = pcm_status(cx, addr, pcm);
++            assert_eq!((state, appl, hw, avail), (pcm_state::RUNNING, 256, 256, 0));
++            assert_eq!(poll_one(cx, addr, pcm, POLLIN | POLLRDNORM), 0);
++            fs::close(cx, pcm).unwrap();
++        }
++
++        // A non-blocking read of at least start_threshold frames starts a prepared stream
++        // (Linux `__snd_pcm_lib_xfer`; arecord's start_threshold is 1) and finds nothing yet.
++        let pcm = open_path(
++            cx,
++            addr,
++            b"/dev/snd/pcmC0D0c",
++            oflags::O_RDWR | oflags::O_NONBLOCK,
++        )
++        .unwrap();
++        configure_pcm(
++            cx,
++            addr,
++            pcm,
++            SNDRV_PCM_ACCESS_RW_INTERLEAVED,
++            SampleFormat::S16Le,
++            1,
++            rate,
++            128,
++            4,
++        );
++        configure_sw_params(cx, addr, pcm, 128, 1, 512);
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_PREPARE, 0).unwrap();
++        assert_eq!(fs::read(cx, pcm, addr + 4096, 256), Err(Errno::EAGAIN));
++        assert!(mock.latest_stream().unwrap().started.load(Ordering::SeqCst));
++        assert_eq!(pcm_status(cx, addr, pcm).0, pcm_state::RUNNING);
++        fs::close(cx, pcm).unwrap();
++
++        // A blocking read(2) through the i16 host fallback waits for the producer to deliver
++        // all requested frames, and auto-starts the stream itself.
++        let pcm = open_path(cx, addr, b"/dev/snd/pcmC0D0c", oflags::O_RDWR).unwrap();
++        configure_pcm(
++            cx,
++            addr,
++            pcm,
++            SNDRV_PCM_ACCESS_RW_INTERLEAVED,
++            SampleFormat::S16Le,
++            1,
++            rate,
++            128,
++            4,
++        );
++        configure_sw_params(cx, addr, pcm, 128, 1, 512);
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_PREPARE, 0).unwrap();
++        let producer = mock.latest_stream().unwrap();
++        let feeder = std::thread::spawn(move || {
++            let t0 = std::time::Instant::now();
++            while !producer.started.load(Ordering::SeqCst) {
++                assert!(t0.elapsed() < Duration::from_secs(10), "read never started");
++                std::thread::sleep(Duration::from_millis(1));
++            }
++            std::thread::sleep(Duration::from_millis(15));
++            assert_eq!(
++                producer.produce_i16(&ramp(1, 100), 0),
++                RenderStatus::Continue
++            );
++            std::thread::sleep(Duration::from_millis(15));
++            assert_eq!(
++                producer.produce_i16(&ramp(101, 100), 0),
++                RenderStatus::Continue
++            );
++        });
++        assert_eq!(fs::read(cx, pcm, addr + 4096, 400).unwrap(), 400);
++        feeder.join().unwrap();
++        let mut raw = vec![0u8; 400];
++        cx.read_user(UserSlice::new(addr + 4096, 400), &mut raw)
++            .unwrap();
++        assert_eq!(i16_samples(&raw), ramp(1, 200));
++        let (state, appl, hw, _, avail) = pcm_status(cx, addr, pcm);
++        assert_eq!((state, appl, hw, avail), (pcm_state::RUNNING, 200, 200, 0));
++        fs::close(cx, pcm).unwrap();
++    });
++    assert_eq!(mock.closed_count.load(Ordering::SeqCst), 8);
++}
++
++#[test]
++fn capture_xrun_freewheel_rewind_forward_pause_drain_and_drop() {
++    let mock = MockAudioBackend::new();
++    with_audio_guest(1000, false, Some(mock.clone()), |cx, addr| {
++        let pcm = open_path(cx, addr, b"/dev/snd/pcmC0D0c", oflags::O_RDWR).unwrap();
++        configure_pcm(
++            cx,
++            addr,
++            pcm,
++            SNDRV_PCM_ACCESS_RW_INTERLEAVED,
++            SampleFormat::S16Le,
++            1,
++            48_000,
++            128,
++            4, // buffer = 512 frames
++        );
++        let boundary = configure_sw_params(cx, addr, pcm, 64, 1, 512);
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_PREPARE, 0).unwrap();
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_START, 0).unwrap();
++        let stream = mock.latest_stream().unwrap();
++        let ring_samples = || {
++            let mut raw = vec![0u8; 512 * 2];
++            stream.ring.read_frames(0, &mut raw);
++            i16_samples(&raw)
++        };
++
++        // Overrun: 400 frames fit; of the next 200 only 112 do. The producer keeps the 400 unread
++        // frames, fills the buffer, and enters XRUN (stop_threshold == buffer_size).
++        assert_eq!(stream.produce_i16(&ramp(1, 400), 0), RenderStatus::Continue);
++        assert_eq!(stream.produce_i16(&ramp(1001, 200), 0), RenderStatus::Stop);
++        let (state, appl, hw, _, avail) = pcm_status(cx, addr, pcm);
++        assert_eq!((state, appl, hw, avail), (pcm_state::XRUN, 0, 512, 512));
++        let ring = ring_samples();
++        assert_eq!(ring[..400], ramp(1, 400)[..]);
++        assert_eq!(ring[400..], ramp(1001, 112)[..]);
++        assert_eq!(
++            poll_one(cx, addr, pcm, POLLIN | POLLRDNORM),
++            POLLIN | POLLRDNORM | POLLERR
++        );
++        assert_eq!(readi(cx, addr, pcm, addr + 4096, 64), Err(Errno::EPIPE));
++        assert_eq!(fs::read(cx, pcm, addr + 4096, 128), Err(Errno::EPIPE));
++        // An overrun stream takes no more input.
++        assert_eq!(stream.produce_i16(&ramp(1, 10), 0), RenderStatus::Stop);
++        assert_eq!(pcm_status(cx, addr, pcm).2, 512);
++
++        // PREPARE recovers with fresh pointers.
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_PREPARE, 0).unwrap();
++        assert_eq!(pcm_status(cx, addr, pcm), (pcm_state::PREPARED, 0, 0, 0, 0));
++
++        // Freewheeling (stop_threshold == boundary, PulseAudio/PipeWire): hw_ptr runs past the
++        // reader, the oldest frames are overwritten, and the stream keeps RUNNING.
++        configure_sw_params(cx, addr, pcm, 64, 1, boundary);
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_START, 0).unwrap();
++        assert_eq!(stream.produce_i16(&ramp(1, 600), 0), RenderStatus::Continue);
++        let (state, appl, hw, _, avail) = pcm_status(cx, addr, pcm);
++        assert_eq!((state, appl, hw, avail), (pcm_state::RUNNING, 0, 600, 600));
++        let ring = ring_samples();
++        assert_eq!(ring[87], 600); // frame 599 at 599 % 512
++        assert_eq!(ring[88], 89); // frame 88, the oldest one kept
++
++        // FORWARD skips unread frames; REWIND returns over frames already read, up to the buffer.
++        put(cx, addr, 1000u64.to_le_bytes()).unwrap();
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_FORWARD, addr).unwrap();
++        assert_eq!(u64::from_le_bytes(get(cx, addr).unwrap()), 600);
++        put(cx, addr, 1000u64.to_le_bytes()).unwrap();
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_REWIND, addr).unwrap();
++        assert_eq!(u64::from_le_bytes(get(cx, addr).unwrap()), 512);
++        put(cx, addr, 412u64.to_le_bytes()).unwrap();
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_FORWARD, addr).unwrap();
++        assert_eq!(u64::from_le_bytes(get(cx, addr).unwrap()), 412);
++        let (_, appl, hw, _, avail) = pcm_status(cx, addr, pcm);
++        assert_eq!((appl, hw, avail), (500, 600, 100));
++
++        // PAUSE: the producer is refused, frames captured before stay readable (Linux).
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_PAUSE, 1).unwrap();
++        assert!(stream.paused.load(Ordering::SeqCst));
++        assert_eq!(stream.produce_i16(&ramp(1, 10), 0), RenderStatus::Stop);
++        assert_eq!(
++            poll_one(cx, addr, pcm, POLLIN | POLLRDNORM),
++            POLLIN | POLLRDNORM
++        );
++        assert_eq!(readi(cx, addr, pcm, addr + 4096, 50), Ok(50));
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_PAUSE, 0).unwrap();
++        assert!(!stream.paused.load(Ordering::SeqCst));
++        assert_eq!(pcm_status(cx, addr, pcm).0, pcm_state::RUNNING);
++
++        // DRAIN stops the host stream at once; the 50 unread frames stay readable (DRAINING),
++        // then a read that empties the ring ends in SETUP.
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_DRAIN, 0).unwrap();
++        assert!(stream.stopped.load(Ordering::SeqCst));
++        assert_eq!(pcm_status(cx, addr, pcm).0, pcm_state::DRAINING);
++        assert_eq!(
++            poll_one(cx, addr, pcm, POLLIN | POLLRDNORM),
++            POLLIN | POLLRDNORM
++        );
++        assert_eq!(
++            fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_DELAY, addr),
++            Err(Errno::EBADFD)
++        );
++        assert_eq!(stream.produce_i16(&ramp(1, 10), 0), RenderStatus::Stop);
++        assert_eq!(readi(cx, addr, pcm, addr + 4096, 128), Ok(50));
++        assert_eq!(pcm_status(cx, addr, pcm).0, pcm_state::SETUP);
++        assert_eq!(readi(cx, addr, pcm, addr + 4096, 128), Err(Errno::EBADFD));
++        assert_eq!(
++            poll_one(cx, addr, pcm, POLLIN | POLLRDNORM),
++            POLLIN | POLLRDNORM | POLLERR
++        );
++
++        // DROP stops a running stream and leaves nothing to read.
++        configure_sw_params(cx, addr, pcm, 64, 1, 512);
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_PREPARE, 0).unwrap();
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_START, 0).unwrap();
++        assert!(stream.started.load(Ordering::SeqCst));
++        assert_eq!(stream.produce_i16(&ramp(1, 64), 0), RenderStatus::Continue);
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_DROP, 0).unwrap();
++        assert!(stream.stopped.load(Ordering::SeqCst));
++        assert_eq!(pcm_status(cx, addr, pcm).0, pcm_state::SETUP);
++        assert_eq!(readi(cx, addr, pcm, addr + 4096, 64), Err(Errno::EBADFD));
++
++        // DRAIN with nothing unread goes straight to SETUP; a prepared stream stays PREPARED.
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_PREPARE, 0).unwrap();
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_START, 0).unwrap();
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_DRAIN, 0).unwrap();
++        assert_eq!(pcm_status(cx, addr, pcm).0, pcm_state::SETUP);
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_PREPARE, 0).unwrap();
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_DRAIN, 0).unwrap();
++        assert_eq!(pcm_status(cx, addr, pcm).0, pcm_state::PREPARED);
++
++        fs::close(cx, pcm).unwrap();
++    });
++    // One host stream across every PREPARE, closed with the fd.
++    assert_eq!(mock.opened_count.load(Ordering::SeqCst), 1);
++    assert_eq!(mock.closed_count.load(Ordering::SeqCst), 1);
++}
++
++#[test]
++fn capture_mmap_sync_ptr_and_pollin_epoll() {
++    let mock = MockAudioBackend::new();
++    with_audio_guest(1000, false, Some(mock.clone()), |cx, addr| {
++        let pcm = open_path(cx, addr, b"/dev/snd/pcmC0D0c", oflags::O_RDWR).unwrap();
++        configure_pcm(
++            cx,
++            addr,
++            pcm,
++            SNDRV_PCM_ACCESS_MMAP_INTERLEAVED,
++            SampleFormat::S16Le,
++            2,
++            48_000,
++            256,
++            4, // buffer = 1024 frames = 4096 bytes
++        );
++        configure_sw_params(cx, addr, pcm, 256, 1, 1024);
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_PREPARE, 0).unwrap();
++
++        // Status/control mmap returns ENXIO (SYNC_PTR instead); the data ring maps at offset 0.
++        assert_eq!(
++            mem::mmap(
++                cx,
++                0,
++                4096,
++                appine_engine::prot::READ,
++                crate::mm::flags::MAP_SHARED,
++                pcm,
++                SNDRV_PCM_MMAP_OFFSET_STATUS,
++            ),
++            Err(Errno::ENXIO)
++        );
++        let ring_va = mem::mmap(
++            cx,
++            0,
++            4096,
++            appine_engine::prot::READ | appine_engine::prot::WRITE,
++            crate::mm::flags::MAP_SHARED,
++            pcm,
++            SNDRV_PCM_MMAP_OFFSET_DATA,
++        )
++        .unwrap();
++
++        // Moving appl_ptr through SYNC_PTR never starts capture (alsa-lib issues START).
++        let mut sp = [0u8; 136];
++        w_u32(&mut sp, 0, SNDRV_PCM_SYNC_PTR_AVAIL_MIN);
++        w_u64(&mut sp, 72, 0);
++        put(cx, addr, sp).unwrap();
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_SYNC_PTR, addr).unwrap();
++        let sp: [u8; 136] = get(cx, addr).unwrap();
++        assert_eq!(r_u32(&sp, 8), pcm_state::PREPARED);
++        assert!(!mock.latest_stream().unwrap().started.load(Ordering::SeqCst));
++
++        // Level-triggered epoll on EPOLLIN stays quiet until frames arrive.
++        let ep = poll::epoll_create1(cx, 0).unwrap() as i32;
++        let mut ev = [0u8; 16];
++        w_u32(&mut ev, 0, POLLIN as u32);
++        w_u64(&mut ev, 8, 0xcafe);
++        put(cx, addr, ev).unwrap();
++        poll::epoll_ctl(cx, ep, 1, pcm, addr).unwrap();
++        let now = || Some(std::time::Instant::now());
++        assert_eq!(
++            poll::epoll_pwait(cx, ep, addr + 256, 4, now(), 0, 0).unwrap(),
++            0
++        );
++
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_START, 0).unwrap();
++        let stream = mock.latest_stream().unwrap();
++        let input: Vec<f32> = (0..300).flat_map(|_| [0.5f32, -0.5]).collect();
++        assert_eq!(stream.produce_f32(&input, 0), RenderStatus::Continue);
++        assert_eq!(
++            poll::epoll_pwait(cx, ep, addr + 256, 4, now(), 0, 0).unwrap(),
++            1
++        );
++        let out_ev: [u8; 16] = get(cx, addr + 256).unwrap();
++        assert_eq!(r_u32(&out_ev, 0), POLLIN as u32);
++        assert_eq!(r_u64(&out_ev, 8), 0xcafe);
++
++        // SYNC_PTR reads hw_ptr; the guest reads the frames straight from its mapping.
++        let mut sp = [0u8; 136];
++        w_u32(
++            &mut sp,
++            0,
++            SNDRV_PCM_SYNC_PTR_HWSYNC | SNDRV_PCM_SYNC_PTR_APPL | SNDRV_PCM_SYNC_PTR_AVAIL_MIN,
++        );
++        put(cx, addr, sp).unwrap();
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_SYNC_PTR, addr).unwrap();
++        let sp: [u8; 136] = get(cx, addr).unwrap();
++        assert_eq!(r_u32(&sp, 8), pcm_state::RUNNING);
++        assert_eq!(r_u64(&sp, 16), 300);
++        assert_eq!(r_u64(&sp, 72), 0);
++        let mut raw = vec![0u8; 300 * 4];
++        cx.read_user(UserSlice::new(ring_va, raw.len()), &mut raw)
++            .unwrap();
++        let samples = i16_samples(&raw);
++        assert!(samples.chunks_exact(2).all(|f| f == [16384, -16384]));
++
++        // Committing appl_ptr consumes them: no more POLLIN.
++        let mut sp = [0u8; 136];
++        w_u32(&mut sp, 0, SNDRV_PCM_SYNC_PTR_AVAIL_MIN);
++        w_u64(&mut sp, 72, 300);
++        put(cx, addr, sp).unwrap();
++        fs::ioctl(cx, pcm, SNDRV_PCM_IOCTL_SYNC_PTR, addr).unwrap();
++        let (_, appl, hw, _, avail) = pcm_status(cx, addr, pcm);
++        assert_eq!((appl, hw, avail), (300, 300, 0));
++        assert_eq!(poll_one(cx, addr, pcm, POLLIN | POLLRDNORM), 0);
++        assert_eq!(
++            poll::epoll_pwait(cx, ep, addr + 256, 4, now(), 0, 0).unwrap(),
++            0
++        );
++
++        fs::close(cx, ep).unwrap();
++        mem::munmap(cx, ring_va, 4096).unwrap();
++        fs::close(cx, pcm).unwrap();
++    });
++}
++
+ #[test]
+ fn timer_system_clock_start_stop_poll_and_read_ticks() {
+     let mock = MockAudioBackend::new();
+diff --git a/core/kernel/src/syscall/fs.rs b/core/kernel/src/syscall/fs.rs
+index ea2cce7..7bbed28 100644
+--- a/core/kernel/src/syscall/fs.rs
++++ b/core/kernel/src/syscall/fs.rs
+@@ -1862,10 +1862,17 @@ pub(super) fn open_char_device(
+             ino,
+             file: super::audio::open_control(cx)?,
+         },
+-        dev::ALSA_PCM_PLAYBACK_RDEV => FileKind::AlsaPcm {
+-            ino,
+-            file: super::audio::open_pcm_playback(cx, flags & oflags::O_NONBLOCK != 0)?,
+-        },
++        dev::ALSA_PCM_PLAYBACK_RDEV | dev::ALSA_PCM_CAPTURE_RDEV => {
++            let direction = if dev_num == dev::ALSA_PCM_CAPTURE_RDEV {
++                crate::audio::Direction::Capture
++            } else {
++                crate::audio::Direction::Playback
++            };
++            FileKind::AlsaPcm {
++                ino,
++                file: super::audio::open_pcm(cx, direction, flags & oflags::O_NONBLOCK != 0)?,
++            }
++        }
+         dev::ALSA_TIMER_RDEV => FileKind::AlsaTimer {
+             ino,
+             file: super::audio::open_timer(cx)?,
+@@ -3288,7 +3295,7 @@ enum IoPath {
+     FuseDev,
+     /// Virtual ALSA control device (`/dev/snd/controlC0`): reads queued `snd_ctl_event` records.
+     AlsaControl(Rc<super::AlsaControlFile>),
+-    /// Virtual ALSA playback PCM (`/dev/snd/pcmC0D0p`): writes interleaved PCM frames.
++    /// Virtual ALSA PCM (`/dev/snd/pcmC0D0p` / `pcmC0D0c`): writes or reads interleaved frames.
+     AlsaPcm(Rc<super::AlsaPcmFile>),
+     /// Virtual ALSA global system timer (`/dev/snd/timer`): reads timer ticks.
+     AlsaTimer(Rc<super::AlsaTimerFile>),
+@@ -5967,7 +5974,7 @@ fn read_bytes_inner(
+             Ok(message.len())
+         }
+         IoPath::AlsaControl(ctl) => super::audio::control_read(cx, &ctl, nonblock, buf),
+-        IoPath::AlsaPcm(_) => Err(Errno::EINVAL),
++        IoPath::AlsaPcm(pcm) => super::audio::pcm_read_slice(cx, &pcm, nonblock, buf),
+         IoPath::AlsaTimer(timer) => super::audio::timer_read(cx, &timer, nonblock, buf),
+         IoPath::Mem(mm) => {
+             let _pos = PosGuard::lock_if(cx, file, !pos_held && offset.is_none())?;
+diff --git a/core/kernel/src/vfs/dev.rs b/core/kernel/src/vfs/dev.rs
+index 47fd27a..c74f6ff 100644
+--- a/core/kernel/src/vfs/dev.rs
++++ b/core/kernel/src/vfs/dev.rs
+@@ -73,6 +73,8 @@ pub const ALSA_MAJOR: u32 = 116;
+ pub const ALSA_CONTROL_RDEV: u64 = rdev(ALSA_MAJOR, 0);
+ /// `/dev/snd/pcmC0D0p` (card 0 device 0 playback PCM).
+ pub const ALSA_PCM_PLAYBACK_RDEV: u64 = rdev(ALSA_MAJOR, 16);
++/// `/dev/snd/pcmC0D0c` (card 0 device 0 capture PCM).
++pub const ALSA_PCM_CAPTURE_RDEV: u64 = rdev(ALSA_MAJOR, 24);
+ /// `/dev/snd/timer` (ALSA global system timer).
+ pub const ALSA_TIMER_RDEV: u64 = rdev(ALSA_MAJOR, 33);
+ 
+@@ -217,6 +219,7 @@ pub(crate) fn populate_audio(store: &Store, dev: Ino) -> Result<(), Errno> {
+         for (name, node) in [
+             (&b"controlC0"[..], ALSA_CONTROL_RDEV),
+             (&b"pcmC0D0p"[..], ALSA_PCM_PLAYBACK_RDEV),
++            (&b"pcmC0D0c"[..], ALSA_PCM_CAPTURE_RDEV),
+             (&b"timer"[..], ALSA_TIMER_RDEV),
+         ] {
+             s.mknod(snd, name, mode::S_IFCHR | 0o666, node, 0, 0)?;
+diff --git a/docs/audio.md b/docs/audio.md
+index f28bde1..9372a6c 100644
+--- a/docs/audio.md
++++ b/docs/audio.md
+@@ -1,8 +1,8 @@
+ # Guest Audio Support Design
+ 
+-> **Status**: Proposed (2026-12-12).
++> **Status**: Proposed (2026-12-12). Microphone capture (`pcmC0D0c`) added 2026-12-23.
+ >
+-> **Scope**: Native virtual ALSA playback in `core/kernel` (`/dev/snd/*`, `/proc/asound/*`, `/sys/class/sound/*`) paired with an in-process NDK AAudio backend in `hosts/android` (`android/native`), leaving extension points for future microphone capture.
++> **Scope**: Native virtual ALSA playback and microphone capture in `core/kernel` (`/dev/snd/*`, `/proc/asound/*`, `/sys/class/sound/*`) paired with an in-process NDK AAudio backend (output and input streams) in `hosts/android` (`android/native`).
+ >
+ > **Key references**: `core/kernel/src/{gpu.rs,fd.rs,mm.rs,machine.rs,pseudo.rs}`, `core/kernel/src/vfs/dev.rs`, `core/kernel/src/syscall/{gpu.rs,fs.rs,mem.rs,poll.rs}`, `hosts/android/src/{lib.rs,gpu.rs}`, `hosts/android/build.rs`, `docs/mobile-gpu.md`, and `.agents/maps/{kernel/files,kernel/vfs,kernel/mm,kernel/hostmem,kernel/poll,kernel/procfs,kernel/sysfs,android/native,android/service}.md`.
+ 
+@@ -12,15 +12,17 @@
+ 
+ | Area | Decision | Rationale |
+ | --- | --- | --- |
+-| **Direction and scope** | Playback first; reserve capture extension points | Covers `aplay`, `mpv`, `ffmpeg`, TTS, and audio libraries with zero new Android permissions or foreground service types. Keeping `Direction` in the kernel trait and device layout lets `pcmC0D0c` slot in later without redesigning the ABI. |
++| **Direction and scope** | Playback (`pcmC0D0p`) and microphone capture (`pcmC0D0c`) on the same card and device | Playback covers `aplay`, `mpv`, `ffmpeg`, TTS, and audio libraries with zero Android permissions. Capture lets `arecord`, PulseAudio and PipeWire sources, and speech tools record from the Android microphone; it is the only part that needs a permission (`RECORD_AUDIO`). `Direction` in the kernel trait selects the slot table, pointer rules, and AAudio direction. |
+ | **Guest interface** | Native virtual ALSA devices (`/dev/snd/*`, `/proc/asound/*`, `/sys/class/sound/*`) | Matches Appine's user-space kernel model (parallel to `/dev/dri/renderD128` for GPU). Works with unmodified Alpine and Debian programs without a guest daemon, custom `.so` plugins, or `PULSE_SERVER` setup. |
+ | **Host coverage** | Real backend on Android only; mock backend for tests; `appine-run` CLI disabled by default | Matches GPU host scoping. Keeps CI and the Docker dev container free of host audio dependencies while letting kernel tests inspect rendered PCM frames directly. |
+ | **Android backend** | Direct NDK `libaaudio` (`AAUDIO_SHARING_MODE_SHARED`), in-process | `minSdk` is 30 (Android 11), where NDK 29 ships stable AAudio with system resampling and native mixing. Avoids third-party C++ dependencies, extra notice maintenance, JNI data copies, and a separate helper process. |
+-| **Concurrency and transfer** | 16 concurrent playback substreams; `RW_INTERLEAVED` and `MMAP_INTERLEAVED` (with `SYNC_PTR`) | Each open playback substream binds its own `SHARED` AAudio stream so Android's AudioFlinger mixes multiple guest processes natively. Supporting `MMAP_INTERLEAVED` alongside `RW_INTERLEAVED` enables `mpv`, `dmix`, PulseAudio, and PipeWire. |
++| **Concurrency and transfer** | 16 concurrent playback and 16 concurrent capture substreams; `RW_INTERLEAVED` and `MMAP_INTERLEAVED` (with `SYNC_PTR`) in both directions | Each open substream binds its own `SHARED` AAudio stream so Android's AudioFlinger mixes multiple guest players and shares the microphone between several guest recorders. Supporting `MMAP_INTERLEAVED` alongside `RW_INTERLEAVED` enables `mpv`, `dmix`, `dsnoop`, PulseAudio, and PipeWire. |
+ | **Formats and mixer** | Native `U8`, `S16_LE`, `S24_LE`, `S24_3LE`, `S32_LE`, `FLOAT_LE`; 1–2 channels; 8–192 kHz; internal software Master volume and mute | Accepting common PCM formats directly lets `hw:0,0` and `default` work without modifying `/etc/asound.conf`. Software Master gain and mute stay scoped to Appine and never mutate Android's system media volume. |
+ | **Daemon compatibility** | Full ALSA scheduling semantics, control events + TLV, and `/dev/snd/timer` | Supports guest-installed PulseAudio or PipeWire using the virtual card as an ALSA sink (`stop_threshold >= boundary`, `REWIND`/`FORWARD`, monotonic timestamps, dB TLV, control `poll`/`read`, and system timer). |
+ | **Performance mode** | Adaptive: `NONE` by default, `LOW_LATENCY` when requested period/buffer <= 10 ms | Keeps battery usage low and absorbs Tier 1 DBT compilation jitter during media playback while granting low latency to interactive clients that ask for short periods. |
+-| **Settings and lifecycle** | Enabled by default, lazy AAudio open, no Settings toggle | Opening AAudio streams only when a guest prepares playback costs zero idle resources and requires no permissions, so no toggle is needed in Settings. |
++| **Settings and lifecycle** | Enabled by default, lazy AAudio open, no Settings toggle | Opening AAudio streams only when a guest prepares a substream costs zero idle resources, so no toggle is needed in Settings. The Android microphone permission is the switch for capture. |
++| **Microphone permission** | Manifest declares `RECORD_AUDIO`; opening `pcmC0D0c` fails with `EACCES` unless the user granted it; no runtime dialog in v1 | A guest `open` runs on a kernel thread with no activity to show a dialog from. A live check (`APermissionManager_checkPermission`) makes a grant in Settings or `pm grant` take effect without restarting the guest, and a refused open is a clean error that `arecord` prints, instead of a stream that records silence. |
++| **Microphone source** | AAudio input, `SHARED`, `AAUDIO_INPUT_PRESET_VOICE_RECOGNITION` | Android's CDD asks this source for flat frequency response with noise suppression and automatic gain off, the closest to a plain microphone that Linux programs (which do their own processing) expect. It is also AAudio's default preset and the lowest-latency input on many devices. `GENERIC` (`MIC`) may run vendor processing. |
+ | **Focus, routing, background** | `USAGE_MEDIA` without grabbing AudioFocus; automatic route-change reconnect; continues in background and under Privacy Mode lock | Short chimes and TTS do not pause other music apps. Bluetooth/headset changes reconnect transparently in AAudio's error handler. Background playback follows existing `RunPolicy` and stops cleanly on kernel shutdown or restart. |
+ | **Guest permissions** | `/dev/snd/*` mode `0666` (`0:0`); no `/etc/asound.conf` edits or bundled packages | Unprivileged UID 1000 shells play audio out of the box without group changes, matching `/dev/dri/renderD128`. |
+ 
+@@ -35,6 +37,7 @@ Guest processes (aplay, mpv, ffmpeg, sox, PipeWire, PulseAudio)
+ core/kernel
+   ├─ /dev/snd/controlC0 (116:0)  ──► Card info, software Master volume/mute, TLV, chmap, ctl events
+   ├─ /dev/snd/pcmC0D0p (116:16)  ──► Up to 16 independent playback substreams (RW + MMAP + SYNC_PTR)
++  ├─ /dev/snd/pcmC0D0c (116:24)  ──► Up to 16 independent capture substreams (RW + MMAP + SYNC_PTR)
+   ├─ /dev/snd/timer    (116:33)  ──► System clock timer for dmix / audio daemons
+   ├─ /proc/asound/* & /sys/class/sound/* & /sys/dev/char/116:*
+   └─ AudioBackend / AudioStream traits (lock-free atomic ring + host eventfd wakeup)
+@@ -44,6 +47,8 @@ core/kernel
+               ├─ Main/syscall thread: open/prepare/start/pause/drop/close streams off the BKL
+               ├─ AAudio RT callback: lock-free ring read -> format convert -> atomic gain -> write out
+               │                      -> update hw_ptr & monotonic tstamp -> signal eventfd
++              ├─ AAudio input callback: microphone frames -> format convert -> lock-free ring write
++              │                      -> update hw_ptr & monotonic tstamp -> signal eventfd
+               └─ Reconnect worker: handles AAUDIO_ERROR_DISCONNECTED on Bluetooth/headset switch
+ ```
+ 
+@@ -57,8 +62,8 @@ Define a host-agnostic backend trait in `core/kernel`, following the same bounda
+ 
+ ```rust
+ pub enum Direction {
+-    Playback,
+-    // Reserved for future pcmC0D0c capture support.
++    Playback, // pcmC0D0p
++    Capture,  // pcmC0D0c
+ }
+ 
+ pub enum SampleFormat {
+@@ -90,14 +95,14 @@ pub struct StreamParams {
+ 
+ Each prepared PCM substream allocates one page-aligned shared ring buffer (`SharedRing`) backed by an anonymous host memory mapping (or `memfd` mapping compatible with `kernel/hostmem` and `Mm::mmap_gpu`-style foreign/shared mappings):
+ 
+-- **Ring payload**: Guest writes interleaved frames into the ring either via `SNDRV_PCM_IOCTL_WRITEI_FRAMES` / `write(2)` (kernel copies from user memory) or directly through `mmap(2)` (`MAP_SHARED`, offset `0`).
++- **Ring payload**: For playback, the guest writes interleaved frames into the ring either via `SNDRV_PCM_IOCTL_WRITEI_FRAMES` / `write(2)` (kernel copies from user memory) or directly through `mmap(2)` (`MAP_SHARED`, offset `0`). For capture, the host input callback writes microphone frames in the guest's format and the guest reads them through `SNDRV_PCM_IOCTL_READI_FRAMES` / `read(2)` or the same `mmap`.
+ - **Atomic control block** (`Arc<RingState>`): Shared between the kernel substream and the host audio callback, holding only atomics (`Acquire`/`Release` ordering):
+-  - `appl_ptr: AtomicU64` (monotonic frame count written by the guest, modulo `boundary` in ALSA ABI)
+-  - `hw_ptr: AtomicU64` (monotonic frame count consumed by the host callback)
++  - `appl_ptr: AtomicU64` (monotonic frame count written (playback) or read (capture) by the guest, modulo `boundary` in ALSA ABI)
++  - `hw_ptr: AtomicU64` (monotonic frame count consumed (playback) or produced (capture) by the host callback)
+   - `tstamp_sec: AtomicI64`, `tstamp_nsec: AtomicI64` (`CLOCK_MONOTONIC` / `CLOCK_MONOTONIC_RAW` snapshot at the last `hw_ptr` update)
+   - `state: AtomicU32` (`OPEN`, `SETUP`, `PREPARED`, `RUNNING`, `XRUN`, `DRAINING`, `PAUSED`, `DISCONNECTED`)
+   - `stop_threshold: AtomicU64`, `avail_min: AtomicU64`, `silence_threshold: AtomicU64`, `silence_size: AtomicU64`
+-  - `delay_frames: AtomicU32` (extra host pipeline latency reported by `AAudioStream_getTimestamp` or burst size)
++  - `delay_frames: AtomicU32` (extra host pipeline latency: for playback from `AAudioStream_getTimestamp` or burst size, for capture the frames AAudio captured that the callback has not delivered yet)
+   - `master_gain: AtomicU32` (card-wide reference to the linear `f32` gain bits derived from Master volume + mute switch)
+   - `wake_fd: RawFd` (non-blocking host `eventfd` signaled when `avail` crosses `avail_min`, a period finishes, drain completes, or `XRUN` triggers)
+ 
+@@ -105,6 +110,8 @@ Each prepared PCM substream allocates one page-aligned shared ring buffer (`Shar
+ 
+ - `AudioBackend: Send + Sync`:
+   - `open_playback(&self, params: &StreamParams, ring: Arc<SharedRing>) -> Result<Arc<dyn AudioStream>, Errno>`
++  - `capture_access(&self) -> Result<(), Errno>` (asked when the guest opens `pcmC0D0c`, off the BKL; default `ENODEV`, Android returns `EACCES` without `RECORD_AUDIO`)
++  - `open_capture(&self, params: &StreamParams, ring: Arc<SharedRing>) -> Result<Arc<dyn AudioStream>, Errno>` (default `ENODEV`: a backend without a microphone keeps the node but every open fails)
+   - `shutdown(&self)` (closes active streams immediately during machine teardown)
+ - `AudioStream: Send + Sync`:
+   - `start(&self) -> Result<(), Errno>`
+@@ -112,7 +119,7 @@ Each prepared PCM substream allocates one page-aligned shared ring buffer (`Shar
+   - `pause(&self, paused: bool) -> Result<(), Errno>`
+   - `close(&self)` (idempotent teardown, joins or detaches reconnect work)
+ 
+-`Machine::start_with_devices` (generalizing `Machine::start_with_renderer` in `core/kernel/src/machine.rs`) accepts both `gpu: Option<Arc<dyn Renderer>>` and `audio: Option<Arc<dyn AudioBackend>>`. `Kernel` holds `audio: Option<Arc<AudioCard>>` where `AudioCard` owns the card-wide mixer state, control event queues, substream slot table (16 playback slots), and `Arc<dyn AudioBackend>`.
++`Machine::start_with_devices` (generalizing `Machine::start_with_renderer` in `core/kernel/src/machine.rs`) accepts both `gpu: Option<Arc<dyn Renderer>>` and `audio: Option<Arc<dyn AudioBackend>>`. `Kernel` holds `audio: Option<Arc<AudioCard>>` where `AudioCard` owns the card-wide mixer state, control event queues, substream slot tables (16 playback and 16 capture slots), and `Arc<dyn AudioBackend>`.
+ 
+ ---
+ 
+@@ -129,7 +136,7 @@ When `audio.is_some()`, boot devtmpfs population creates `/dev/snd` (`0755`, `0:
+ | `/dev/snd/controlC0` | `116:0` | `0666` | `0:0` | Card 0 control and mixer interface |
+ | `/dev/snd/pcmC0D0p` | `116:16` | `0666` | `0:0` | Card 0, device 0 playback PCM (16 substreams) |
+ | `/dev/snd/timer` | `116:33` | `0666` | `0:0` | ALSA global timer |
+-| *(`/dev/snd/pcmC0D0c`)* | *(`116:24`)* | *(`0666`)* | *(`0:0`)* | *Reserved for future capture support* |
++| `/dev/snd/pcmC0D0c` | `116:24` | `0666` | `0:0` | Card 0, device 0 capture PCM (16 substreams) |
+ 
+ When `audio` is `None` (CLI default or tests without audio), none of `/dev/snd/*`, `/proc/asound/*`, or `/sys/class/sound/*` exist, and opening a manually `mknod`ed major `116` node returns `ENXIO`.
+ 
+@@ -143,12 +150,13 @@ Expose read-only synthetic files queried by `aplay -l`, `alsa-lib`, `amixer`, Pu
+    0 [Appine         ]: Appine - Appine Virtual Audio
+                         Appine Virtual Audio
+   ```
+-- `/proc/asound/devices`: lists control (`0-0`), playback (`0-0`), and timer (`33`).
+-- `/proc/asound/pcm`: `00-00: Appine PCM : Appine PCM : playback 16`
++- `/proc/asound/devices`: lists control (`0-0`), playback (`0-0`, minor `16`), capture (`0-0`, minor `24`), and timer (`33`).
++- `/proc/asound/pcm`: `00-00: Appine PCM : Appine PCM : playback 16 : capture 16`
+ - `/proc/asound/timers`: `G0: system timer : 1000.000us (10000000 ticks)`
+ - `/proc/asound/Appine` -> symlink to `card0`
+ - `/proc/asound/card0/id`: `Appine\n`
+ - `/proc/asound/card0/pcm0p/info` and `/proc/asound/card0/pcm0p/sub<0..15>/{info,status,hw_params,sw_params}`
++- `/proc/asound/card0/pcm0c/info` and `/proc/asound/card0/pcm0c/sub<0..15>/{info,status,hw_params,sw_params}` (`stream: CAPTURE`)
+ 
+ #### `/sys/class/sound` and `/sys/dev/char` (`core/kernel/src/pseudo.rs`, `kernel/sysfs`)
+ 
+@@ -157,8 +165,9 @@ PulseAudio (`module-alsa-card` / `acp`) and PipeWire (`spa-alsa`) inspect sysfs
+ - `/sys/class/sound/card0/{id,number,uevent}` (and `device` / `subsystem` symlinks matching the conditional platform pattern used by `SYS_GPU`)
+ - `/sys/class/sound/controlC0/{dev,uevent}` (`116:0`)
+ - `/sys/class/sound/pcmC0D0p/{dev,uevent}` (`116:16`)
++- `/sys/class/sound/pcmC0D0c/{dev,uevent}` (`116:24`)
+ - `/sys/class/sound/timer/{dev,uevent}` (`116:33`)
+-- `/sys/dev/char/116:{0,16,33}` symlinks pointing to the corresponding `/sys/class/sound/*` nodes
++- `/sys/dev/char/116:{0,16,24,33}` symlinks pointing to the corresponding `/sys/class/sound/*` nodes
+ 
+ ---
+ 
+@@ -174,7 +183,7 @@ Supports enumeration, software mixer controls, dB TLV metadata, channel maps, an
+   - `SNDRV_CTL_IOCTL_PVERSION` (`0x00020009`, ALSA control protocol 2.0.9)
+   - `SNDRV_CTL_IOCTL_CARD_INFO` (card `0`, id `"Appine"`, driver `"Appine"`, name `"Appine Virtual Audio"`, longname `"Appine Virtual Audio"`, mixername `"Appine Mixer"`)
+   - `SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE` (returns `0`, then `-1`)
+-  - `SNDRV_CTL_IOCTL_PCM_INFO` (playback device `0`, `subdevices_count = 16`, live `subdevices_avail`, `SNDRV_PCM_STREAM_PLAYBACK`; returns `ENOENT` for capture stream until implemented)
++  - `SNDRV_CTL_IOCTL_PCM_INFO` (device `0`, `SNDRV_PCM_STREAM_PLAYBACK` or `SNDRV_PCM_STREAM_CAPTURE`, `subdevices_count = 16` each, live per-direction `subdevices_avail`; `ENOENT` for any other device, stream, or subdevice)
+   - `SNDRV_CTL_IOCTL_PCM_PREFER_SUBDEVICE` (records per-fd preferred subdevice, `-1` for auto)
+   - `SNDRV_CTL_IOCTL_ELEM_LIST`, `ELEM_INFO`, `ELEM_READ`, `ELEM_WRITE`, `TLV_READ`
+   - `SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS`
+@@ -225,6 +234,20 @@ Each `open("/dev/snd/pcmC0D0p", ...)` allocates a free substream slot (`0..16`).
+   - **Drain**: `DRAIN` sets `state = DRAINING` (starting the stream first if `PREPARED` with buffered frames) and waits (releasing the BKL while blocked, interruptible by signals unless non-blocking) until `hw_ptr >= appl_ptr`, then stops the stream and enters `SETUP`.
+   - **Pause**: `PAUSE(1)` pauses the AAudio stream and preserves `hw_ptr`/`appl_ptr`; `PAUSE(0)` resumes playback.
+ 
++#### B2. PCM Capture Device (`/dev/snd/pcmC0D0c`)
++
++The capture node shares the substream type, hardware/software parameter space, `mmap` and `SYNC_PTR` handling, `STATUS`, `PAUSE`, `DROP`, `RESET`, and `HW_FREE` with playback; the host advances `hw_ptr` as it stores microphone frames and the guest advances `appl_ptr` as it reads. The rules below follow Linux 6.12 (`sound/core/pcm_lib.c`, `pcm_native.c`).
++
++- **Open**: `open` first asks `AudioBackend::capture_access()` (off the BKL), then takes one of 16 capture slots (`EAGAIN` / `EBUSY` when all are busy). Without the user's microphone permission the open fails with `EACCES` and no slot is taken.
++- **Host stream**: `AudioBackend::open_capture` runs lazily on `PREPARE` (or the first start), off the BKL, like `open_playback`.
++- **Transfer**: `SNDRV_PCM_IOCTL_READI_FRAMES` and `read(2)` copy whole frames out of the ring; `WRITEI_FRAMES` / `write(2)` on a capture fd and `READI_FRAMES` / `read(2)` on a playback fd return `EINVAL`. `avail = hw_ptr - appl_ptr` (modulo `boundary`); `delay = avail + delay_frames` while running.
++- **Start**: a read starts a `PREPARED` stream when the request covers `start_threshold` frames (`arecord` sets it to 1); `START` starts it explicitly. `SYNC_PTR` and `FORWARD` never start capture. A blocking read below `start_threshold` waits for another thread's `START`, as on Linux.
++- **Overrun and freewheeling**: the input callback stores frames while the ring has room. When the ring is full (or `avail >= stop_threshold`) it enters `XRUN`, wakes the reader, and stops; the next read returns `EPIPE`. With `stop_threshold >= boundary` (PulseAudio, PipeWire) it never enters `XRUN`: it keeps the newest frames and advances `hw_ptr` past the ones the guest did not read.
++- **Pause**: `PAUSE(1)` pauses the AAudio stream; frames already in the ring stay readable.
++- **Drain**: `DRAIN` on capture never waits: it stops the host stream at once and enters `DRAINING` while frames remain (reads return them, the read that empties the ring moves the stream to `SETUP`) or `SETUP` when the ring is empty. `HWSYNC`, `DELAY`, and `REWIND` return `EBADFD` while draining.
++- **Rewind / Forward**: `REWIND` moves `appl_ptr` back over frames already read (up to `buffer_size - avail`); `FORWARD` skips up to `avail` unread frames.
++- **Not exposed**: capture mixer controls (`Capture Volume` / `Capture Switch`) and a `Capture Channel Map`; channel order of a stereo capture is AAudio's interleaved left/right.
++
+ #### C. Poll and Epoll Integration (`core/kernel/src/syscall/poll.rs`)
+ 
+ - Each PCM substream holds a non-blocking host `eventfd` (`EFD_NONBLOCK | EFD_CLOEXEC`).
+@@ -232,6 +255,10 @@ Each `open("/dev/snd/pcmC0D0p", ...)` allocates a free substream slot (`0..16`).
+   - `PREPARED` / `RUNNING`: `POLLOUT | POLLWRNORM` when `avail >= avail_min`
+   - `XRUN` / `DISCONNECTED` / `OPEN` / `SETUP`: `POLLOUT | POLLWRNORM | POLLERR`
+   - `PAUSED` / `DRAINING`: `0` (not writable until resumed/drained)
++- Capture substreams report `POLLIN | POLLRDNORM` instead (Linux `snd_pcm_poll`):
++  - `PREPARED` / `RUNNING` / `PAUSED`: when `avail >= avail_min`
++  - `DRAINING`: always, plus `POLLERR` once the ring is empty
++  - `XRUN` / `DISCONNECTED` / `OPEN` / `SETUP`: `POLLIN | POLLRDNORM | POLLERR`
+ - Because `eventfd` reports host `POLLIN` while ALSA playback wants guest `POLLOUT`, `poll.rs` registers the `eventfd` for wakeup in `Epoll::host_epoll` (or `ppoll` host wait) and re-evaluates ALSA `readiness()` upon wakeup (draining the `eventfd` counter when re-arming). This keeps `ppoll`, `pselect6`, and level/edge-triggered `epoll` accurate without ever translating host `POLLIN` into guest `POLLIN`.
+ 
+ #### D. Timer Device (`/dev/snd/timer`)
+@@ -267,6 +294,22 @@ When `open_playback` runs (outside the BKL, lazily on `PREPARE` / `START`):
+   - `AAUDIO_PERFORMANCE_MODE_NONE` otherwise
+ - No `AudioManager.requestAudioFocus()` call: Appine mixes into Android media output without pausing other audio apps.
+ 
++When `open_capture` runs (same lazy, off-BKL path), the builder differs only in:
++
++- `direction`: `AAUDIO_DIRECTION_INPUT`
++- `inputPreset`: `AAUDIO_INPUT_PRESET_VOICE_RECOGNITION` (no `usage` / `contentType`)
++- `format`, `sampleRate`, `channelCount`, `performanceMode`, `sharingMode`: as for playback, so mono or stereo at any guest rate (48 kHz is the main case) is resampled and up/down-mixed by AAudio.
++
++#### Microphone Permission (`RECORD_AUDIO`)
++
++- `android/app/src/main/AndroidManifest.xml` declares `android.permission.RECORD_AUDIO` and `<uses-feature android:name="android.hardware.microphone" android:required="false" />` (devices without a microphone can still install Appine).
++- The app never shows the runtime permission dialog for the guest in v1: the guest's `open` runs on a kernel thread, which has no activity to ask from. `AudioBackend::capture_access` calls `APermissionManager_checkPermission` (libandroid, API 31+, looked up with `dlsym` because `minSdk` is 30) on every capture open; without the grant the open fails with `EACCES` and logcat gets one line naming the permission. The user grants it in Settings → Apps → Appine → Permissions → Microphone, or with `adb shell pm grant <package> android.permission.RECORD_AUDIO`; the next open succeeds without restarting the guest.
++- On API 30 (no `APermissionManager`) the open is allowed and AAudio's own check decides: without the grant, `PREPARE` fails with `ENODEV`.
++
++#### Lock-Free Real-Time Input Callback
++
++The input data callback follows the same real-time invariants as the output callback. It stores the burst AAudio hands it into the ring at `hw_ptr` (converting `f32` or `i16` to the guest format), updates `hw_ptr`, `delay_frames` (frames written by the device minus frames read by the app), the timestamp and `avail_max`, signals `wake_fd` when `avail >= avail_min` or a period boundary is crossed, and applies the overrun rules of the capture device. It returns `AAUDIO_CALLBACK_RESULT_STOP` when the substream is no longer `RUNNING`. The software `Master` gain applies to playback only.
++
+ #### Lock-Free Real-Time Data Callback
+ 
+ The AAudio data callback executes on Android's high-priority audio thread and obeys strict real-time invariants:
+@@ -297,6 +340,7 @@ When Bluetooth headphones connect/disconnect or wired audio routing changes, And
+ - **Shutdown / Stop / Restart**: `Machine::shutdown`, `Machine::stop`, and `Machine::drop` call `AudioBackend::shutdown()`, which closes every open `AAudioStream` (outside the BKL) and terminates any pending reconnect worker before releasing shared ring mappings.
+ - **Background, lock screen, and Privacy Mode**:
+   - Active playback continues in the background and while the screen is off.
++  - Capture is a foreground feature in v1. `TerminalService` keeps its `specialUse` foreground-service type; Android only gives the microphone to an app in the background through a foreground service of type `microphone` started while the app is visible, so a recording that continues after the user leaves Appine is expected to receive silence (Android's while-in-use rule) rather than fail.
+   - Wake locks continue to follow `Settings.runPolicy` (`SLEEP` / `BUSY` / `ALWAYS`) unchanged; under `BUSY`, active audio decoding/playback registers guest CPU time and keeps the wake lock alive until 30 s after playback stops.
+   - Privacy Mode locking (`Privacy.locked`) shields UI, clipboard, notifications, and file access without muting or interrupting guest audio streams.
+ 
+@@ -304,10 +348,10 @@ When Bluetooth headphones connect/disconnect or wired audio routing changes, And
+ 
+ ## Key Invariants and Edge Cases
+ 
+-1. **BKL isolation**: `AudioBackend::open_playback`, `AudioStream::start/stop/pause/close`, and `DRAIN` waits all run **outside** the Big Kernel Lock. Calling AAudio Binder IPC under the BKL would trigger the 2 s BKL watchdog during audio routing changes or audioserver stalls.
+-2. **Shared mapping lifetime**: A guest process can `mmap` `/dev/snd/pcmC0D0p`, `fork`, `close` the fd, or call `HW_FREE` while the VMA stays mapped. `SharedRing` owns its backing host allocation behind an `Arc`; `HW_FREE` detaches the stream from the card while existing VMAs stay backed until `munmap` or `Mm::release`.
++1. **BKL isolation**: `AudioBackend::open_playback`, `capture_access`, `open_capture`, `AudioStream::start/stop/pause/close`, and `DRAIN` waits all run **outside** the Big Kernel Lock. Calling AAudio Binder IPC under the BKL would trigger the 2 s BKL watchdog during audio routing changes or audioserver stalls.
++2. **Shared mapping lifetime**: A guest process can `mmap` `/dev/snd/pcmC0D0p` (or `pcmC0D0c`), `fork`, `close` the fd, or call `HW_FREE` while the VMA stays mapped. `SharedRing` owns its backing host allocation behind an `Arc`; `HW_FREE` detaches the stream from the card while existing VMAs stay backed until `munmap` or `Mm::release`.
+ 3. **16 KiB host page alignment**: On 16 KiB-page Android devices, `SharedRing`'s backing allocation rounds up to the host page size (`hal::page_size()`) so `mmap` satisfies host and guest page-alignment invariants without partial-page exposure.
+-4. **Non-blocking and signal interruption**: Blocking `WRITEI_FRAMES` / `write` / `DRAIN` sleeps use Appine's standard interruptible wait loop (`EINTR` / `ERESTARTSYS` handling) and re-check `state` on wakeup so `Ctrl-C` stops `aplay` or `mpv` without delay.
++4. **Non-blocking and signal interruption**: Blocking `WRITEI_FRAMES` / `write` / `READI_FRAMES` / `read` / `DRAIN` sleeps use Appine's standard interruptible wait loop (`EINTR` / `ERESTARTSYS` handling) and re-check `state` on wakeup so `Ctrl-C` stops `aplay` or `mpv` without delay.
+ 5. **Substream cleanup on process kill**: When a guest process dies (`SIGKILL` or OOM kill), closing its fd table drops `FileKind::AlsaPcm`, stops its AAudio stream, and frees its substream slot without leaking audio threads or hardware sessions.
+ 
+ ---
+@@ -318,9 +362,10 @@ When Bluetooth headphones connect/disconnect or wired audio routing changes, And
+ 
+ Implement a deterministic `MockAudioBackend` in `core/kernel` tests that captures rendered PCM samples in memory and steps `hw_ptr` on demand:
+ 
+-- **Device & discovery**: `/dev/snd/{controlC0,pcmC0D0p,timer}`, `/proc/asound/*`, and `/sys/class/sound/*` appear only when an `AudioBackend` is attached; absent in default `Machine::start`.
++- **Device & discovery**: `/dev/snd/{controlC0,pcmC0D0p,pcmC0D0c,timer}`, `/proc/asound/*` (including `pcm0c`), and `/sys/class/sound/*` appear only when an `AudioBackend` is attached; absent in default `Machine::start`.
+ - **Control & mixer**: `CARD_INFO`, `PCM_INFO`, `ELEM_LIST`/`INFO`/`READ`/`WRITE`, `TLV_READ` dB bounds, `Playback Channel Map`, `SUBSCRIBE_EVENTS` + `poll`/`read` delivery across two control fds, and Master volume/mute scaling verified directly against captured samples.
+ - **PCM RW and MMAP**: `HW_REFINE`/`HW_PARAMS` constraint convergence, `S16_LE`/`S32_LE`/`FLOAT_LE`/`U8`/`S24_LE`/`S24_3LE` sine-wave round-trip fidelity, `MMAP_INTERLEAVED` + `SYNC_PTR` (`ENXIO` on status/control mmap), `POLLOUT` readiness, `DRAIN`, `DROP`, `PAUSE`/`RESUME`, `XRUN` (`EPIPE` recovery), freewheeling (`stop_threshold == boundary`) + `REWIND`/`FORWARD`, and 16 concurrent substreams + 17th `EBUSY`.
++- **Capture** (the mock stream produces microphone frames through `SharedRing::capture_f32` / `capture_i16`): `EACCES` from `capture_access`, 16 capture slots independent of playback, `PCM_INFO` for both streams (`stream` field and counts), `READI_FRAMES` / `read` of all six formats with `hw_ptr` / `avail` / `delay`, auto-start by `start_threshold`, wrong-direction `EINVAL`, `XRUN` on a full ring (`EPIPE`), freewheeling (`stop_threshold == boundary`) + `REWIND` / `FORWARD`, `PAUSE`, `DRAIN` (`DRAINING` then `SETUP`), `DROP`, `MMAP_INTERLEAVED` + `SYNC_PTR` reads, and `POLLIN` through `poll` and `epoll`.
+ - **Lifecycle**: `SIGKILL` mid-playback, `fork` with mmapped ring buffer, and `Machine::shutdown` close all mock streams with zero leaks.
+ - **Timer**: `/dev/snd/timer` system timer `START`/`STOP`/`poll`/`read` ticks.
+ 
+@@ -335,6 +380,8 @@ Test on physical ARM64 hardware (including Bluetooth/headset route changes and b
+ | `amixer`, `alsamixer` | `alsa-utils` | Master volume dB curve, mute toggle, live control event updates, system volume untouched |
+ | Concurrent playback (`aplay` + `speaker-test` together) | `alsa-utils` | Multi-substream AudioFlinger mixing without `EBUSY` |
+ | `mpv --ao=alsa`, `ffmpeg -f alsa default`, `sox` | `mpv`, `ffmpeg`, `sox` | Real decoders, arbitrary sample rates, seeking (`DROP`/`PREPARE`), `PAUSE`, `DELAY` |
++| `arecord -l`, `arecord -D hw:0,0 -f S16_LE -r 48000 -c 1 -d 5 mic.wav`, `arecord -M` | `alsa-utils` | Capture discovery, `RECORD_AUDIO` (`EACCES` before the grant), RW and `MMAP_INTERLEAVED` reads, close mid-stream (`-d` timeout, `Ctrl-C`) |
++| Guest PulseAudio / PipeWire source | `pulseaudio` / `pipewire` + `wireplumber` | `alsa_input` source on the card, freewheeling capture (`stop_threshold >= boundary`), `REWIND` / `FORWARD` |
+ | Guest PulseAudio / PipeWire sink | `pulseaudio` / `pipewire` + `wireplumber` | Daemon ALSA discovery, `stop_threshold >= boundary`, `REWIND`, monotonic timestamps, `/dev/snd/timer`, control events |
+ | Route switch & lifecycle | Physical Bluetooth/USB-C headset | Seamless playback across route disconnect/reconnect, background/lockscreen playback, clean stream release on `Exit all` and restart |
+ 
+@@ -342,7 +389,7 @@ Test on physical ARM64 hardware (including Bluetooth/headset route changes and b
+ 
+ ## Out of Scope / Future Work
+ 
+-- **Microphone capture (`/dev/snd/pcmC0D0c`, minor `24`)**: Extends `AudioBackend` with `open_capture`, adds `RECORD_AUDIO` runtime permission and Android 14+ microphone foreground-service handling, and exposes capture mixer controls on `controlC0`.
++- **Microphone follow-ups**: a runtime permission dialog when the guest first opens `pcmC0D0c` with Appine in the foreground; recording in the background (foreground-service type `microphone` on `TerminalService`, started while the app is visible, plus the `FOREGROUND_SERVICE_MICROPHONE` permission); capture mixer controls (`Capture Volume` / `Capture Switch`) and a `Capture Channel Map` on `controlC0`.
+ - **Linux CLI (`appine-run`) audio**: Adding an opt-in `--audio` flag backed by host ALSA or PipeWire/PulseAudio.
+ - **Terminal bell (`\x07`)**: Stays on existing foreground haptics and background notifications.
+ - **MIDI (`/dev/snd/seq`, `/dev/snd/midi*`)**: Not planned in this design.
+diff --git a/hosts/android/src/audio.rs b/hosts/android/src/audio.rs
+index b8a0667..fcb0302 100644
+--- a/hosts/android/src/audio.rs
++++ b/hosts/android/src/audio.rs
+@@ -1,19 +1,24 @@
+-//! In-process Android NDK `libaaudio` playback backend (`AAUDIO_SHARING_MODE_SHARED`).
++//! In-process Android NDK `libaaudio` playback and capture backend
++//! (`AAUDIO_SHARING_MODE_SHARED`).
+ //!
+-//! Each open guest PCM playback substream binds its own shared AAudio stream so Android's
+-//! AudioFlinger mixes multiple guest processes natively. The real-time data callback executes
+-//! completely lock-free and allocation-free, while disconnect/route-change recovery runs on a
+-//! dedicated background worker thread obeying AAudio's threading contract.
++//! Each open guest PCM substream binds its own shared AAudio stream: playback streams let
++//! Android's AudioFlinger mix multiple guest processes natively, and capture streams
++//! (`AAUDIO_DIRECTION_INPUT`, `VOICE_RECOGNITION` preset) each get the microphone. The real-time
++//! data callback executes completely lock-free and allocation-free, while disconnect/route-change
++//! recovery runs on a dedicated background worker thread obeying AAudio's threading contract.
++//! Capture needs the app's `RECORD_AUDIO` runtime permission, checked when the guest opens
++//! `/dev/snd/pcmC0D0c`.
+ 
+ use std::ffi::{CStr, c_char, c_void};
+ use std::ptr;
+ use std::sync::atomic::{AtomicBool, Ordering};
+-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
++use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+ use std::thread::{self, JoinHandle};
+ use std::time::{Duration, Instant};
+ 
+ use appine_kernel::audio::{
+-    AudioBackend, AudioStream, LatencyHint, RenderStatus, SharedRing, StreamParams, pcm_state,
++    AudioBackend, AudioStream, Direction, LatencyHint, RenderStatus, SharedRing, StreamParams,
++    pcm_state,
+ };
+ use appine_kernel::errno::Errno;
+ 
+@@ -36,6 +41,7 @@ type AAudioSharingMode = i32;
+ type AAudioPerformanceMode = i32;
+ type AAudioUsage = i32;
+ type AAudioContentType = i32;
++type AAudioInputPreset = i32;
+ type AAudioDataCallbackResult = i32;
+ 
+ const AAUDIO_OK: AAudioResult = 0;
+@@ -43,6 +49,7 @@ const AAUDIO_ERROR_DISCONNECTED: AAudioResult = -899;
+ const AAUDIO_ERROR_INVALID_FORMAT: AAudioResult = -890;
+ 
+ const AAUDIO_DIRECTION_OUTPUT: AAudioDirection = 0;
++const AAUDIO_DIRECTION_INPUT: AAudioDirection = 1;
+ const AAUDIO_FORMAT_PCM_I16: AAudioFormat = 1;
+ const AAUDIO_FORMAT_PCM_FLOAT: AAudioFormat = 2;
+ const AAUDIO_SHARING_MODE_SHARED: AAudioSharingMode = 1;
+@@ -50,6 +57,11 @@ const AAUDIO_PERFORMANCE_MODE_NONE: AAudioPerformanceMode = 10;
+ const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: AAudioPerformanceMode = 12;
+ const AAUDIO_USAGE_MEDIA: AAudioUsage = 1;
+ const AAUDIO_CONTENT_TYPE_MUSIC: AAudioContentType = 2;
++/// Android's speech-recognition source: the CDD asks it to have flat frequency response and no
++/// noise suppression or automatic gain by default, the closest to a plain microphone that Linux
++/// programs (which do their own processing) expect; it is also AAudio's default input preset and
++/// the lowest-latency one on many devices.
++const AAUDIO_INPUT_PRESET_VOICE_RECOGNITION: AAudioInputPreset = 6;
+ 
+ const AAUDIO_CALLBACK_RESULT_CONTINUE: AAudioDataCallbackResult = 0;
+ const AAUDIO_CALLBACK_RESULT_STOP: AAudioDataCallbackResult = 1;
+@@ -80,6 +92,10 @@ unsafe extern "C" {
+         builder: *mut AAudioStreamBuilder,
+         content_type: AAudioContentType,
+     );
++    fn AAudioStreamBuilder_setInputPreset(
++        builder: *mut AAudioStreamBuilder,
++        input_preset: AAudioInputPreset,
++    );
+     fn AAudioStreamBuilder_setFormat(builder: *mut AAudioStreamBuilder, format: AAudioFormat);
+     fn AAudioStreamBuilder_setSampleRate(builder: *mut AAudioStreamBuilder, sample_rate: i32);
+     fn AAudioStreamBuilder_setChannelCount(builder: *mut AAudioStreamBuilder, channel_count: i32);
+@@ -110,6 +126,7 @@ unsafe extern "C" {
+     fn AAudioStream_getFormat(stream: *mut AAudioStream) -> AAudioFormat;
+     fn AAudioStream_getFramesPerBurst(stream: *mut AAudioStream) -> i32;
+     fn AAudioStream_getFramesWritten(stream: *mut AAudioStream) -> i64;
++    fn AAudioStream_getFramesRead(stream: *mut AAudioStream) -> i64;
+     fn AAudioStream_getTimestamp(
+         stream: *mut AAudioStream,
+         clockid: libc::clockid_t,
+@@ -133,18 +150,68 @@ fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+     m.lock().unwrap_or_else(PoisonError::into_inner)
+ }
+ 
++// ---- RECORD_AUDIO permission (NDK libandroid, API 31+) ----
++
++type CheckPermission = unsafe extern "C" fn(
++    permission: *const c_char,
++    pid: libc::pid_t,
++    uid: libc::uid_t,
++    out_result: *mut i32,
++) -> i32;
++
++const PERMISSION_MANAGER_PERMISSION_GRANTED: i32 = 0;
++const PERMISSION_MANAGER_STATUS_OK: i32 = 0;
++
++/// `APermissionManager_checkPermission`, looked up at run time because it is API 31 and minSdk
++/// is 30.
++fn check_permission_fn() -> Option<CheckPermission> {
++    static CHECK: OnceLock<Option<CheckPermission>> = OnceLock::new();
++    *CHECK.get_or_init(|| {
++        // SAFETY: libandroid is a public NDK library already loaded in every app process.
++        let lib = unsafe { libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW) };
++        if lib.is_null() {
++            return None;
++        }
++        let sym = unsafe { libc::dlsym(lib, c"APermissionManager_checkPermission".as_ptr()) };
++        // SAFETY: the symbol has the C signature declared in <android/permission_manager.h>.
++        (!sym.is_null())
++            .then(|| unsafe { std::mem::transmute::<*mut c_void, CheckPermission>(sym) })
++    })
++}
++
++/// Whether this app holds `RECORD_AUDIO` right now (a Binder call to the permission service, so
++/// it sees `pm grant` and Settings changes at once). `None` when the platform cannot tell (API 30,
++/// service unavailable): AAudio's own check then decides when the stream opens.
++fn record_audio_granted() -> Option<bool> {
++    let check = check_permission_fn()?;
++    let mut result = -1;
++    // SAFETY: valid NUL-terminated permission name and out pointer for the duration of the call.
++    let status = unsafe {
++        check(
++            c"android.permission.RECORD_AUDIO".as_ptr(),
++            libc::getpid(),
++            libc::getuid(),
++            &mut result,
++        )
++    };
++    (status == PERMISSION_MANAGER_STATUS_OK)
++        .then_some(result == PERMISSION_MANAGER_PERMISSION_GRANTED)
++}
++
+ // ---- Callback context & native stream wrapper ----
+ 
+ /// Context passed as `userData` to AAudio callbacks. Owned by [`NativeStream`] via a raw `Box`
+ /// pointer that is reconstructed and dropped only after `AAudioStream_close` returns.
+ struct CallbackCtx {
+     ring: Arc<SharedRing>,
++    direction: Direction,
+     use_i16: bool,
+     channels: usize,
+     owner: Weak<AndroidAudioStream>,
+ }
+ 
+-/// Real-time AAudio output callback.
++/// Real-time AAudio data callback: renders guest frames for output streams, stores microphone
++/// frames for input streams.
+ ///
+ /// Strict real-time invariants: zero BKL, zero mutexes, zero heap allocations, zero blocking calls.
+ unsafe extern "C" fn data_callback(
+@@ -162,6 +229,26 @@ unsafe extern "C" fn data_callback(
+         return AAUDIO_CALLBACK_RESULT_CONTINUE;
+     }
+ 
++    if ctx.direction == Direction::Capture {
++        // Frames the device captured that this app has not consumed yet: the host part of the
++        // ALSA capture delay.
++        let backlog = unsafe {
++            AAudioStream_getFramesWritten(stream).saturating_sub(AAudioStream_getFramesRead(stream))
++        }
++        .clamp(0, 65_536) as u32;
++        let status = if ctx.use_i16 {
++            let input = unsafe { std::slice::from_raw_parts(audio_data.cast::<i16>(), samples) };
++            ctx.ring.capture_i16(input, backlog)
++        } else {
++            let input = unsafe { std::slice::from_raw_parts(audio_data.cast::<f32>(), samples) };
++            ctx.ring.capture_f32(input, backlog)
++        };
++        return match status {
++            RenderStatus::Continue => AAUDIO_CALLBACK_RESULT_CONTINUE,
++            RenderStatus::Stop => AAUDIO_CALLBACK_RESULT_STOP,
++        };
++    }
++
+     // Estimate host pipeline delay from AAudio timestamp, falling back to burst size.
+     let mut frame_pos: i64 = 0;
+     let mut time_ns: i64 = 0;
+@@ -251,6 +338,7 @@ impl NativeStream {
+ 
+         let ctx_raw = Box::into_raw(Box::new(CallbackCtx {
+             ring: ring.clone(),
++            direction: params.direction,
+             use_i16: req_format == AAUDIO_FORMAT_PCM_I16,
+             channels: params.channels as usize,
+             owner: owner.clone(),
+@@ -262,10 +350,21 @@ impl NativeStream {
+         };
+ 
+         unsafe {
+-            AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
++            match params.direction {
++                Direction::Playback => {
++                    AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
++                    AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_MEDIA);
++                    AAudioStreamBuilder_setContentType(builder, AAUDIO_CONTENT_TYPE_MUSIC);
++                }
++                Direction::Capture => {
++                    AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_INPUT);
++                    AAudioStreamBuilder_setInputPreset(
++                        builder,
++                        AAUDIO_INPUT_PRESET_VOICE_RECOGNITION,
++                    );
++                }
++            }
+             AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+-            AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_MEDIA);
+-            AAudioStreamBuilder_setContentType(builder, AAUDIO_CONTENT_TYPE_MUSIC);
+             AAudioStreamBuilder_setFormat(builder, req_format);
+             AAudioStreamBuilder_setSampleRate(builder, params.rate as i32);
+             AAudioStreamBuilder_setChannelCount(builder, params.channels as i32);
+@@ -426,8 +525,12 @@ impl AndroidAudioStream {
+                         drop(new_native);
+                         return;
+                     }
++                    // A draining capture stream is already stopped; draining playback still plays.
+                     let ring_state = self.ring.state().state.load(Ordering::Acquire);
+-                    if ring_state == pcm_state::RUNNING || ring_state == pcm_state::DRAINING {
++                    if ring_state == pcm_state::RUNNING
++                        || (ring_state == pcm_state::DRAINING
++                            && self.params.direction == Direction::Playback)
++                    {
+                         let rc = unsafe { AAudioStream_requestStart(new_native.raw) };
+                         if rc != AAUDIO_OK {
+                             last_err = rc;
+@@ -587,8 +690,9 @@ fn reconnect_loop(queue: Arc<ReconnectQueue>, shutdown: Arc<AtomicBool>) {
+     }
+ }
+ 
+-impl AudioBackend for AndroidAudioBackend {
+-    fn open_playback(
++impl AndroidAudioBackend {
++    /// Opens a shared AAudio stream in `params.direction` bound to `ring` (playback or capture).
++    fn open_stream(
+         &self,
+         params: &StreamParams,
+         ring: Arc<SharedRing>,
+@@ -615,7 +719,8 @@ impl AudioBackend for AndroidAudioBackend {
+             Ok(n) => n,
+             Err(rc) => {
+                 eprintln!(
+-                    "appine-audio: cannot open AAudio stream ({} Hz, {} ch): {}",
++                    "appine-audio: cannot open AAudio {:?} stream ({} Hz, {} ch): {}",
++                    params.direction,
+                     params.rate,
+                     params.channels,
+                     result_text(rc)
+@@ -640,6 +745,45 @@ impl AudioBackend for AndroidAudioBackend {
+         }
+         Ok(stream)
+     }
++}
++
++impl AudioBackend for AndroidAudioBackend {
++    fn open_playback(
++        &self,
++        params: &StreamParams,
++        ring: Arc<SharedRing>,
++    ) -> Result<Arc<dyn AudioStream>, Errno> {
++        self.open_stream(params, ring)
++    }
++
++    /// Recording needs the user's `RECORD_AUDIO` grant. Asking for it would need an activity in
++    /// the foreground, which a guest `open` on a kernel thread does not have, so the open fails
++    /// with `EACCES` until the user allows the microphone in the app's settings (or
++    /// `pm grant <package> android.permission.RECORD_AUDIO`).
++    fn capture_access(&self) -> Result<(), Errno> {
++        if self.shutdown.load(Ordering::Acquire) {
++            return Err(Errno::ENODEV);
++        }
++        if record_audio_granted() == Some(false) {
++            static LOGGED: AtomicBool = AtomicBool::new(false);
++            if !LOGGED.swap(true, Ordering::Relaxed) {
++                eprintln!(
++                    "appine-audio: microphone refused to the guest: RECORD_AUDIO is not granted \
++                     (allow Microphone in the app's permissions)"
++                );
++            }
++            return Err(Errno::EACCES);
++        }
++        Ok(())
++    }
++
++    fn open_capture(
++        &self,
++        params: &StreamParams,
++        ring: Arc<SharedRing>,
++    ) -> Result<Arc<dyn AudioStream>, Errno> {
++        self.open_stream(params, ring)
++    }
+ 
+     fn shutdown(&self) {
+         self.shutdown.store(true, Ordering::Release);

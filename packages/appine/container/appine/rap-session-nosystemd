@@ -1,0 +1,172 @@
+#!/bin/sh
+# Without a systemd user manager startplasma takes Plasma's classic boot: plasma_session starts
+# "kwin_wayland_wrapper --xwayland" by name, so /usr/local/bin/kwin_wayland_wrapper dispatches to
+# android-host (desktop/kwin) or nested (rap-display-scale + stock nested Wayland backend).
+set -eu
+backend=${1:-android-host}
+uid=1000
+home=$(getent passwd $uid | cut -d: -f6)
+run=/run/user/$uid
+log=/var/log/rap-session
+mkdir -p "$log"
+mkdir -p /run/dbus
+[ -S /run/dbus/system_bus_socket ] || dbus-daemon --system --fork
+mkdir -p "$run" && chown $uid:$uid "$run" && chmod 0700 "$run"
+rm -f "$run/rap-kwin-gpu-tried"
+# As systemd-tmpfiles (x11.conf) would: KWin's Xwayland needs /tmp/.X11-unix, and without an X
+# server ksmserver (an X client) fails and plasma_session never reaches plasmashell's phase.
+mkdir -p /tmp/.X11-unix /tmp/.ICE-unix && chmod 1777 /tmp/.X11-unix /tmp/.ICE-unix
+mkdir -p "$home/Shared" /mnt/android-shared && chown $uid:$uid /mnt/android-shared
+mountpoint -q "$home/Shared" || mount --bind /mnt/android-shared "$home/Shared"
+mkdir -p /var/lib/rungic-host
+[ -s /var/lib/rungic-host/audio-cookie ] || head -c 256 /dev/urandom > /var/lib/rungic-host/audio-cookie
+chown $uid:$uid /var/lib/rungic-host/audio-cookie && chmod 0600 /var/lib/rungic-host/audio-cookie
+if [ "$backend" = android-host ]; then
+    sed 's|--no-lockscreen$|--no-lockscreen "$@"|' /usr/libexec/rungic-plasma-kwin > /usr/local/libexec/rap-kwin
+else
+    cat <<'EOF' > /usr/local/libexec/rap-kwin
+#!/bin/sh
+set -eu
+scale_vars=$(/usr/local/libexec/rap-display-scale /mnt/android-wayland/android-display.ini)
+eval "$scale_vars"
+[ ! -f /etc/plasma/gpu-env ] || . /etc/plasma/gpu-env
+export KWIN_IM_SHOW_ALWAYS=1
+exec /usr/bin/kwin_wayland_wrapper --wayland-display=/mnt/android-wayland/wayland-0 \
+    --width="$width" --height="$height" --scale="$scale" --no-lockscreen "$@"
+EOF
+fi
+cat <<'EOF' > /usr/local/bin/kwin_wayland_wrapper
+#!/bin/sh
+set -eu
+
+kwin_bin=${RAP_KWIN_BIN:-/usr/local/libexec/rap-kwin}
+run_dir=${XDG_RUNTIME_DIR:-/run/user/1000}
+mode_file="$run_dir/rap-gpu-mode"
+tried_file="$run_dir/rap-kwin-gpu-tried"
+log_file=${RAP_LAUNCHER_LOG:-/var/log/rap-session/launcher.log}
+
+forced_mode=${RAP_GPU_MODE:-}
+mode=""
+if [ "$forced_mode" != "gpu" ] && [ "$forced_mode" != "sw" ]; then
+    if [ -f "$mode_file" ] && [ -r "$mode_file" ]; then
+        IFS= read -r mode < "$mode_file" || :
+    fi
+fi
+
+if [ "$mode" = "gpu" ] && [ ! -e "$tried_file" ]; then
+    : > "$tried_file"
+    child_pid=""
+    got_sig=""
+    sig_count=0
+
+    forward_sig() {
+        got_sig=$1
+        sig_count=$((sig_count + 1))
+        if [ -n "$child_pid" ]; then
+            kill "-$1" "$child_pid" 2>/dev/null || :
+        fi
+    }
+
+    trap 'forward_sig TERM' TERM
+    trap 'forward_sig INT' INT
+    trap 'forward_sig HUP' HUP
+
+    "$kwin_bin" "$@" &
+    child_pid=$!
+    if [ -n "$got_sig" ]; then
+        kill "-$got_sig" "$child_pid" 2>/dev/null || :
+    fi
+
+    rc=0
+    while :; do
+        sig_before=$sig_count
+        if wait "$child_pid"; then
+            rc=0
+            break
+        else
+            wrc=$?
+            if [ "$wrc" -ne 127 ]; then
+                rc=$wrc
+            fi
+            if [ "$sig_count" -ne "$sig_before" ]; then
+                continue
+            fi
+            break
+        fi
+    done
+
+    trap - TERM INT HUP
+
+    case "$rc" in
+        0|129|130|143)
+            exit "$rc"
+            ;;
+    esac
+    if [ -n "$got_sig" ]; then
+        exit "$rc"
+    fi
+
+    printf 'sw\n' > "$mode_file"
+    msg="rap-kwin-wrapper: GPU kwin exited rc=$rc on first try; falling back to software mode"
+    printf '%s\n' "$msg" >&2
+    printf '%s\n' "$msg" >> "$log_file" 2>/dev/null || :
+    exec env RAP_GPU_MODE=sw "$kwin_bin" "$@"
+fi
+
+exec "$kwin_bin" "$@"
+EOF
+chmod 0755 /usr/local/libexec/rap-kwin /usr/local/bin/kwin_wayland_wrapper
+if [ "$backend" = nested ] && [ -x /usr/local/libexec/rap-display-scale ]; then
+    scale_summary=$(/usr/local/libexec/rap-display-scale /mnt/android-wayland/android-display.ini | tr '\n' ' ')
+    echo "rap-session: KWin backend $backend ($scale_summary): $(tail -2 /usr/local/libexec/rap-kwin | tr -s ' \\\n' ' ')" > "$log/launcher.log"
+else
+    echo "rap-session: KWin backend $backend: $(tail -2 /usr/local/libexec/rap-kwin | tr -s ' \\\n' ' ')" > "$log/launcher.log"
+fi
+
+case "${RAP_GPU_MODE:-}" in
+    gpu|sw)
+        gpu_mode=$RAP_GPU_MODE
+        printf 'rap-session: GPU mode forced by RAP_GPU_MODE=%s (probe skipped)\n' "$gpu_mode" >> "$log/launcher.log"
+        ;;
+    *)
+        if probe_out=$(timeout -k 1 2 setpriv --reuid=$uid --regid=$uid --init-groups --reset-env \
+            env HOME="$home" USER=rungic LOGNAME=rungic PATH=/usr/local/bin:/usr/bin:/bin \
+                XDG_RUNTIME_DIR="$run" \
+            sh -c '. /etc/plasma/gpu-env-gpu && exec /usr/local/libexec/rap-gpu-probe' 2>&1); then
+            probe_rc=0
+            gpu_mode=gpu
+        else
+            probe_rc=$?
+            gpu_mode=sw
+        fi
+        printf 'rap-session: GPU probe rc=%s mode=%s: %s\n' \
+            "$probe_rc" "$gpu_mode" "$(printf '%s' "$probe_out" | tr '\n' ' ')" >> "$log/launcher.log"
+        ;;
+esac
+printf '%s\n' "$gpu_mode" > "$run/rap-gpu-mode"
+chown $uid:$uid "$run/rap-gpu-mode" && chmod 0644 "$run/rap-gpu-mode"
+chown $uid:$uid "$log" "$log/launcher.log"
+
+set -- HOME="$home" USER=rungic LOGNAME=rungic SHELL=/bin/bash \
+    PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR="$run" XDG_SEAT=seat0
+if [ -n "${TZ:-}" ]; then
+    set -- "$@" "TZ=$TZ"
+fi
+if [ -n "${RAP_GPU_MODE:-}" ]; then
+    set -- "$@" "RAP_GPU_MODE=$RAP_GPU_MODE"
+fi
+if [ -n "${RAP_DISPLAY_SCALE:-}" ]; then
+    set -- "$@" "RAP_DISPLAY_SCALE=$RAP_DISPLAY_SCALE"
+fi
+
+exec setpriv --reuid=$uid --regid=$uid --init-groups --reset-env \
+    env "$@" sh -c '
+set -eu
+dbus-daemon --session --address=unix:path=$XDG_RUNTIME_DIR/bus --fork --nopidfile
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+pulseaudio --daemonize=yes --exit-idle-time=-1 --log-target=file:/var/log/rap-session/pulse.log -nF /etc/plasma/pulse.pa || echo "rap-session: PulseAudio did not start"
+if [ -x /usr/local/libexec/rap-plasmashell-watchdog ]; then
+    /usr/local/libexec/rap-plasmashell-watchdog "$$" >> /var/log/rap-session/launcher.log 2>&1 &
+fi
+exec /usr/libexec/rungic-plasma-session > /var/log/rap-session/session.log 2>&1
+'

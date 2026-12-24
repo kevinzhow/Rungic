@@ -1,0 +1,531 @@
+From: Martin <martin@rungic.local>
+Date: Thu, 24 Dec 2026 14:07:07 +0900
+Subject: fix(android): filter host-visible memory types by AHB BLOB support
+ and guard vkAllocateMemory
+
+On Adreno 829 (proprietary Vulkan driver 0842.43.1), AHARDWAREBUFFER_FORMAT_BLOB
+only supports memory type bitmask 0x12 (types 1 and 4), while
+vkr_physical_device_init_memory_properties previously kept
+HOST_VISIBLE | HOST_COHERENT exposed on types 5, 6, and 7. When a Vulkan
+client such as Qt Quick (QSG_RHI_BACKEND=vulkan / QRhiVulkan) allocates a
+host-visible uniform buffer on one of those incompatible memory types,
+android-blob.patch attaches VkExportMemoryAllocateInfo with
+VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID and
+qglinternal::vkAllocateMemory crashes with a NULL-pointer SIGSEGV inside
+__memmove_aarch64_nt.
+
+Probe AHB BLOB memory type support once during physical device initialization
+and guard the android_blob allocation path:
+- Add appine_probe_ahb_blob_memory_types() in android_blob.{h,c} to create a
+  temporary VkDevice with VK_ANDROID_external_memory_android_hardware_buffer,
+  allocate a 1-page AHARDWAREBUFFER_FORMAT_BLOB, query
+  vkGetAndroidHardwareBufferPropertiesANDROID, release the AHB, destroy the
+  temporary device, and return props.memoryTypeBits (or 0 on failure).
+- Store appine_ahb_blob_memory_types on struct vkr_physical_device (placed next
+  to memory_properties so dmabuf.patch applies with --fuzz=0 and keeping the
+  vkr_physical_device_init_memory_properties signature unchanged).
+- In vkr_physical_device_init_memory_properties: default to ~0u; for reverse
+  route set 1u << route->gpu_type when UUID matches and gpu_type < 32; for
+  forward route probe AHB BLOB memory types and strip HOST_VISIBLE,
+  HOST_COHERENT, and HOST_CACHED from any memory type outside the returned
+  bitmask.
+- In vkr_dispatch_vkAllocateMemory (android_blob path): reject any memory type
+  index >= 32 or outside physical_dev->appine_ahb_blob_memory_types with
+  vkr_log and VK_ERROR_OUT_OF_DEVICE_MEMORY before attaching local_export_info
+  or calling host vkAllocateMemory.
+- Add decoder_test --blob-filter (invoked by hosts/android/gpu/tests/run on
+  both base and dmabuf builds) covering the Adreno 829 0x12 mask, type 4
+  allocation, type 5 guard rejection without calling host vkAllocateMemory,
+  and graceful fallback when the probe fails.
+
+Origin: vendor
+Forwarded: no
+Last-Update: 2026-12-24
+X-Rungic-Status: Pending [fixes Run 5 QSG_RHI_BACKEND=vulkan SIGSEGV in qglinternal::vkAllocateMemory on Adreno 829; upstream candidate]
+X-Rungic-Tests: L1: hosts/android/gpu/tests/run (dmabuf_test, decoder_test base/dmabuf/--blob-filter, worker_test, default and ASan+UBSan)
+X-Rungic-Docs: docs/127
+---
+ .agents/maps/android/native.md                 |  4 +-
+ hosts/android/gpu/android-blob.patch           | 69 +++++++++++++++-----
+ hosts/android/gpu/android_blob.c               | 85 +++++++++++++++++++++++++
+ hosts/android/gpu/android_blob.h               |  9 +++
+ hosts/android/gpu/tests/decoder/decoder_test.c | 87 ++++++++++++++++++++++++++
+ hosts/android/gpu/tests/decoder/fake_host.c    |  6 ++
+ hosts/android/gpu/tests/decoder/fake_host.h    |  2 +
+ hosts/android/gpu/tests/run                    |  3 +
+ 8 files changed, 247 insertions(+), 18 deletions(-)
+
+diff --git a/.agents/maps/android/native.md b/.agents/maps/android/native.md
+index 4885385..afe3a2a 100644
+--- a/.agents/maps/android/native.md
++++ b/.agents/maps/android/native.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-12-16 (full mapping, 15 claims independently verified; 3 confirmed bugs, 3 hardware/device residuals)
+ >
+-> Maintained: 2026-12-24 (targeted verification only since the full mapping; latest change: `debug.appine.venus.dmabuf` defaults to enabled on qualifying hosts with `=0` as an explicit kill-switch, parsed by `dmabuf_switch::dmabuf_switch_enabled`)
++> Maintained: 2026-12-24 (targeted verification only since the full mapping; latest change: `android-blob.patch` probes AHB BLOB memory types on physical device init, hides `HOST_VISIBLE` on unsupported types, and guards `vkr_dispatch_vkAllocateMemory`)
+ 
+ ## Responsibilities
+ 
+@@ -101,7 +101,7 @@ Browse opens a fresh `Store` per call (live kernels commit on open and suspend d
+ ### Commands, shared memory, fences and teardown (`gpu.rs`, `hosts/android/gpu/`)
+ 
+ - Contexts open off-BKL (`VIRTGPU_CONTEXT_INIT`) with a service thread, seqpacket stream, context mutex, `SIGPIPE` blocked, and threaded virglrenderer callbacks. `GPU_SUBMIT` accepts up to 1 MiB in 16 KiB chunks (rings 0–63). `GPU_REVERSE_ALLOCATOR` (5 s timeouts, `"venus-allocate"` thread) allocates coherent pages by Venus memory ID.
+-- `mapper.c` verifies `F_SEAL_SHRINK | F_SEAL_GROW` for `SHM` and passes gralloc handles over an auxiliary Unix stream socket with a 2 s `SO_RCVTIMEO` (`appine_gpu_map`); `android-blob.patch` exports page-rounded AHB blobs (`<= UINT32_MAX - page_size`); `android_blob.c` performs single-layer height-1 AHB checks; `gpu.rs` verifies a 4096-aligned `backing.base` and `size <= backing.size`. Reverse clears host-visible/coherent/cached flags on all types and assigns the CPU type's bits to the GPU import index.
++- `mapper.c` verifies `F_SEAL_SHRINK | F_SEAL_GROW` for `SHM` and passes gralloc handles over an auxiliary Unix stream socket with a 2 s `SO_RCVTIMEO` (`appine_gpu_map`); `android-blob.patch` probes `AHARDWAREBUFFER_FORMAT_BLOB` memory types once during `vkr_physical_device_init_memory_properties` (`appine_probe_ahb_blob_memory_types`), hides `HOST_VISIBLE`/`HOST_COHERENT`/`HOST_CACHED` on unsupported types, guards `vkr_dispatch_vkAllocateMemory` (`VK_ERROR_OUT_OF_DEVICE_MEMORY` before host allocation if a disallowed type is requested), and exports page-rounded AHB blobs (`<= UINT32_MAX - page_size`); `android_blob.c` performs single-layer height-1 AHB checks; `gpu.rs` verifies a 4096-aligned `backing.base` and `size <= backing.size`. Reverse clears host-visible/coherent/cached flags on all types and assigns the CPU type's bits to the GPU import index.
+ - `"venus-retire"` polls fence pipe writers indefinitely (`EINTR` retried), sending `GPU_RELEASE` under context lock on mapping (`AndroidMapping`) or `ContextResource` drop; `Deferred::Fence` holds the submission's `Resource`s. Context drop shuts command IPC immediately and queues `Deferred::Disconnect`; `venus-teardown.patch` finalizes `ring_monitor` before ring teardown and preserves `dev->object_mutex`.
+ 
+ ### dma-buf emulation over AHB (`dmabuf.{c,h}`, `dmabuf_ahb.{c,h}`, `dmabuf.patch`)
+diff --git a/hosts/android/gpu/android-blob.patch b/hosts/android/gpu/android-blob.patch
+index 8a6ea21..ac2d6fd 100644
+--- a/hosts/android/gpu/android-blob.patch
++++ b/hosts/android/gpu/android-blob.patch
+@@ -56,7 +56,7 @@
+  
+  #include "venus-protocol/vn_protocol_renderer_transport.h"
+  
+-@@ -281,7 +282,30 @@
++@@ -281,7 +282,37 @@
+     int udmabuf_fd = -1;
+     void *gbm_bo = NULL;
+     VkExportMemoryAllocateInfo local_export_info;
+@@ -72,6 +72,13 @@
+ +      return;
+ +   }
+ +   if (android_blob) {
+++      if (mem_type_index >= 32 ||
+++          !(physical_dev->appine_ahb_blob_memory_types & (1u << mem_type_index))) {
+++         vkr_log("appine android blob: memory type %u not supported by AHB BLOB (mask 0x%x)",
+++                 mem_type_index, physical_dev->appine_ahb_blob_memory_types);
+++         args->ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+++         return;
+++      }
+ +      const uint64_t page = getpagesize();
+ +      if (!alloc_info->allocationSize || alloc_info->allocationSize > UINT32_MAX - page) {
+ +         args->ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+@@ -88,7 +95,7 @@
+        /* An implementation can support dma_buf import along with opaque fd export/import.
+         * If the client driver is using external memory and requesting dma_buf, without
+         * dma_buf fd export support, we must use gbm bo import path instead of forcing
+-@@ -365,7 +389,40 @@
++@@ -365,7 +396,40 @@
+           valid_fd_types |= 1 << VIRGL_RESOURCE_FD_DMABUF;
+     }
+ 
+@@ -130,7 +137,7 @@
+     if (!mem) {
+        if (local_import_info.fd >= 0)
+           close(local_import_info.fd);
+-@@ -375,6 +432,7 @@
++@@ -375,6 +439,7 @@
+     }
+  
+     mem->device = dev;
+@@ -138,7 +145,7 @@
+     mem->might_export = might_export;
+     mem->property_flags = property_flags;
+     mem->valid_fd_types = valid_fd_types;
+-@@ -488,6 +546,8 @@
++@@ -488,6 +553,8 @@
+  void
+  vkr_device_memory_release(struct vkr_device_memory *mem)
+  {
+@@ -147,7 +154,7 @@
+     if (mem->gbm_bo)
+        vkr_gbm_bo_destroy(mem->gbm_bo);
+     if (mem->udmabuf_fd >= 0)
+-@@ -523,6 +583,37 @@
++@@ -523,6 +590,37 @@
+        /* XXX guessed */
+        map_info = (coherent && cached) ? VIRGL_RENDERER_MAP_CACHE_CACHED
+                                        : VIRGL_RENDERER_MAP_CACHE_WC;
+@@ -206,6 +213,16 @@
+        return false;
+     }
+ 
++--- a/vkr_physical_device.h
+++++ b/vkr_physical_device.h
++@@ -28,6 +28,7 @@
++    bool KHR_external_semaphore_fd;
++ 
++    VkPhysicalDeviceMemoryProperties memory_properties;
+++   uint32_t appine_ahb_blob_memory_types;
++    VkPhysicalDeviceIDProperties id_properties;
++    bool is_dma_buf_fd_export_supported;
++    bool is_opaque_fd_export_supported;
+ --- a/vkr_physical_device.c
+ +++ b/vkr_physical_device.c
+ @@ -4,6 +4,7 @@
+@@ -255,7 +272,7 @@
+     }
+ 
+     instance->physical_device_count = count;
+-@@ -164,12 +188,35 @@
++@@ -164,12 +188,55 @@
+  }
+ 
+  static void
+@@ -268,20 +285,40 @@
+     VkPhysicalDevice handle = physical_dev->base.handle.physical_device;
+     vk->GetPhysicalDeviceMemoryProperties(handle, &physical_dev->memory_properties);
+ +
+++   const VkMemoryPropertyFlags host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+++                                            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+++                                            VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+++   physical_dev->appine_ahb_blob_memory_types = ~0u;
+++
+ +   /* The guest sees the CPU mapping properties at the index used for GPU binding. */
+ +   if (allocator) {
+ +      VkPhysicalDeviceMemoryProperties *props = &physical_dev->memory_properties;
+ +      const struct gpu_route *route = &allocator->route;
+-+      VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+-+                                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+-+                                   VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+ +      VkMemoryPropertyFlags cpu = route->cpu_type < props->memoryTypeCount ?
+-+         props->memoryTypes[route->cpu_type].propertyFlags & host : 0;
+++         props->memoryTypes[route->cpu_type].propertyFlags & host_flags : 0;
+ +      for (uint32_t i = 0; i < props->memoryTypeCount; i++)
+-+         props->memoryTypes[i].propertyFlags &= ~host;
+++         props->memoryTypes[i].propertyFlags &= ~host_flags;
+ +      if (!memcmp(route->uuid, physical_dev->id_properties.deviceUUID, VK_UUID_SIZE) &&
+-+          route->gpu_type < props->memoryTypeCount)
+++          route->gpu_type < props->memoryTypeCount) {
+ +         props->memoryTypes[route->gpu_type].propertyFlags |= cpu;
+++         if (route->gpu_type < 32)
+++            physical_dev->appine_ahb_blob_memory_types = 1u << route->gpu_type;
+++      }
+++   } else {
+++      /* Ordinary host-visible allocations are exported as AHARDWAREBUFFER_FORMAT_BLOB.
+++       * Hide HOST_VISIBLE on memory types that AHB BLOB does not support so Vulkan
+++       * clients never pick an unexportable type.
+++       */
+++      const uint32_t ahb_types = appine_probe_ahb_blob_memory_types(
+++         handle, vk->GetPhysicalDeviceQueueFamilyProperties, vk->CreateDevice,
+++         vk->GetDeviceProcAddr);
+++      if (ahb_types) {
+++         physical_dev->appine_ahb_blob_memory_types = ahb_types;
+++         for (uint32_t i = 0; i < physical_dev->memory_properties.memoryTypeCount && i < 32; i++) {
+++            if (!(ahb_types & (1u << i)))
+++               physical_dev->memory_properties.memoryTypes[i].propertyFlags &= ~host_flags;
+++         }
+++      }
+ +   }
+ +   /* CPU mappings share a coherent allocation. */
+ +   for (uint32_t i = 0; i < physical_dev->memory_properties.memoryTypeCount; i++) {
+@@ -292,7 +329,7 @@
+  
+     /* XXX When a VkMemoryType has VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, we
+      * assume any VkDeviceMemory with the memory type can be made external and
+-@@ -355,7 +402,7 @@
++@@ -355,7 +422,7 @@
+        return;
+     }
+ 
+@@ -301,7 +338,7 @@
+     if (args->ret != VK_SUCCESS)
+        return;
+ 
+-@@ -405,8 +452,8 @@
++@@ -405,8 +472,8 @@
+        physical_dev->api_version =
+           MIN2(physical_dev->properties.apiVersion, instance->api_version);
+        vkr_physical_device_init_extensions(physical_dev);
+@@ -311,7 +348,7 @@
+        vkr_physical_device_init_queue_family_properties(physical_dev);
+ 
+        list_inithead(&physical_dev->devices);
+-@@ -442,11 +489,27 @@
++@@ -442,11 +509,27 @@
+        return;
+     }
+ 
+@@ -340,7 +377,7 @@
+     if (orig_props) {
+        args->pPhysicalDeviceGroupProperties =
+           calloc(*args->pPhysicalDeviceGroupCount, sizeof(*orig_props));
+-@@ -686,6 +749,7 @@
++@@ -686,6 +769,7 @@
+        vn_replace_vkGetPhysicalDeviceMemoryProperties2_args_handle(args);
+        vk->GetPhysicalDeviceMemoryProperties2(args->physicalDevice,
+                                               args->pMemoryProperties);
+diff --git a/hosts/android/gpu/android_blob.c b/hosts/android/gpu/android_blob.c
+index 43709ee..2b3132b 100644
+--- a/hosts/android/gpu/android_blob.c
++++ b/hosts/android/gpu/android_blob.c
+@@ -6,6 +6,8 @@
+ #include "android_blob.h"
+ #include <errno.h>
+ #include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
+ 
+ // A socket carrying an AHardwareBuffer preserves gralloc's metadata and every
+ // fd in its native handle. The receiver imports it on the same physical device.
+@@ -82,3 +84,86 @@ VkResult appine_import_blob(VkDevice device, AHardwareBuffer *buffer, uint32_t i
+     AHardwareBuffer_release(buffer);
+     return result;
+ }
++
++uint32_t appine_probe_ahb_blob_memory_types(
++    VkPhysicalDevice physical_device,
++    PFN_vkGetPhysicalDeviceQueueFamilyProperties get_queue_families,
++    PFN_vkCreateDevice create_device,
++    PFN_vkGetDeviceProcAddr get_device_proc_addr) {
++    if (!physical_device || !get_queue_families || !create_device || !get_device_proc_addr)
++        return 0;
++
++    uint32_t family_count = 0;
++    get_queue_families(physical_device, &family_count, NULL);
++    if (!family_count)
++        return 0;
++
++    VkQueueFamilyProperties *families = calloc(family_count, sizeof(*families));
++    if (!families)
++        return 0;
++    get_queue_families(physical_device, &family_count, families);
++    uint32_t family = 0;
++    bool has_queue = false;
++    for (uint32_t i = 0; i < family_count; i++) {
++        if (families[i].queueCount > 0) {
++            family = i;
++            has_queue = true;
++            break;
++        }
++    }
++    free(families);
++    if (!has_queue)
++        return 0;
++
++    const float priority = 1.0f;
++    const char *const ext = "VK_ANDROID_external_memory_android_hardware_buffer";
++    const VkDeviceQueueCreateInfo qci = {
++        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
++        .queueFamilyIndex = family,
++        .queueCount = 1,
++        .pQueuePriorities = &priority,
++    };
++    const VkDeviceCreateInfo dci = {
++        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
++        .queueCreateInfoCount = 1,
++        .pQueueCreateInfos = &qci,
++        .enabledExtensionCount = 1,
++        .ppEnabledExtensionNames = &ext,
++    };
++    VkDevice device = VK_NULL_HANDLE;
++    if (create_device(physical_device, &dci, NULL, &device) != VK_SUCCESS || device == VK_NULL_HANDLE)
++        return 0;
++
++    uint32_t types = 0;
++    PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_props =
++        (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)get_device_proc_addr(
++            device, "vkGetAndroidHardwareBufferPropertiesANDROID");
++    PFN_vkDestroyDevice destroy_device =
++        (PFN_vkDestroyDevice)get_device_proc_addr(device, "vkDestroyDevice");
++
++    if (get_props) {
++        const long page = sysconf(_SC_PAGESIZE);
++        const uint32_t size = (page > 0 && page <= UINT32_MAX) ? (uint32_t)page : 4096u;
++        const AHardwareBuffer_Desc desc = {
++            .width = size,
++            .height = 1,
++            .layers = 1,
++            .format = AHARDWAREBUFFER_FORMAT_BLOB,
++            .usage = AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN |
++                     AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
++        };
++        AHardwareBuffer *buffer = NULL;
++        if (AHardwareBuffer_allocate(&desc, &buffer) == 0 && buffer) {
++            VkAndroidHardwareBufferPropertiesANDROID props = {
++                .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
++            };
++            if (get_props(device, buffer, &props) == VK_SUCCESS)
++                types = props.memoryTypeBits;
++            AHardwareBuffer_release(buffer);
++        }
++    }
++
++    if (destroy_device)
++        destroy_device(device, NULL);
++    return types;
++}
+diff --git a/hosts/android/gpu/android_blob.h b/hosts/android/gpu/android_blob.h
+index 031fde6..22d8d62 100644
+--- a/hosts/android/gpu/android_blob.h
++++ b/hosts/android/gpu/android_blob.h
+@@ -22,4 +22,13 @@ int appine_send_blob(int fd, VkDevice device, VkDeviceMemory memory);
+ // The caller includes either the Venus protocol headers or the Android Vulkan
+ // headers.
+ int appine_export_android_blob(VkDevice device, VkDeviceMemory memory);
++
++// Probes which host memory types support AHARDWAREBUFFER_FORMAT_BLOB on
++// physical_device using a short-lived VkDevice and 1-page BLOB AHB. Returns
++// memoryTypeBits, or 0 on failure.
++uint32_t appine_probe_ahb_blob_memory_types(
++    VkPhysicalDevice physical_device,
++    PFN_vkGetPhysicalDeviceQueueFamilyProperties get_queue_families,
++    PFN_vkCreateDevice create_device,
++    PFN_vkGetDeviceProcAddr get_device_proc_addr);
+ #endif
+diff --git a/hosts/android/gpu/tests/decoder/decoder_test.c b/hosts/android/gpu/tests/decoder/decoder_test.c
+index 203ed57..3fc940c 100644
+--- a/hosts/android/gpu/tests/decoder/decoder_test.c
++++ b/hosts/android/gpu/tests/decoder/decoder_test.c
+@@ -10,6 +10,7 @@
+ #include "transport.h"
+ #include "vkr_context.h"
+ #include "vkr_device_memory.h"
++#include "vkr_physical_device.h"
+ #include "vkr_renderer.h"
+ #include <fcntl.h>
+ #include <stdio.h>
+@@ -586,8 +587,94 @@ static void dmabuf_scenarios(vkr_object_id *id) {
+ }
+ #endif
+ 
++// Checks that android-blob.patch hides HOST_VISIBLE on memory types not in the
++// probed AHB BLOB mask (0x12 on Adreno 829), rejects unsupported types before
++// calling host vkAllocateMemory, and falls back cleanly if the probe fails.
++static int run_blob_filter_tests(void) {
++    static const struct vkr_renderer_callbacks callbacks = {.debug_logger = logger, .retire_fence = retire};
++    if (!vkr_renderer_init(VKR_RENDERER_THREAD_SYNC | VKR_RENDERER_ASYNC_FENCE_CB, &callbacks))
++        return 1;
++
++    const VkMemoryPropertyFlags host_bits =
++        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++    const VkMemoryPropertyFlags visible_coherent =
++        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++
++    // 1. Adreno 829 BLOB mask (0x12: types 1 and 4 only).
++    fake_host_blob_memory_types(0x12);
++    ctx = vkr_context_create(1, retire, 4, "blob-filter");
++    if (!ctx)
++        return 1;
++    setup();
++
++    VkPhysicalDeviceMemoryProperties p1;
++    memset(&p1, 0, sizeof(p1));
++    DISPATCH_VOID(vkGetPhysicalDeviceMemoryProperties, .physicalDevice = physical_device, .pMemoryProperties = &p1);
++    VkPhysicalDeviceMemoryProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
++    DISPATCH_VOID(vkGetPhysicalDeviceMemoryProperties2, .physicalDevice = physical_device, .pMemoryProperties = &p2);
++    const VkPhysicalDeviceMemoryProperties *props[2] = {&p1, &p2.memoryProperties};
++    for (size_t k = 0; k < 2; k++) {
++        EXPECT((props[k]->memoryTypes[4].propertyFlags & visible_coherent) == visible_coherent);
++        const uint32_t stripped[] = {3, 5, 6, 7};
++        for (size_t i = 0; i < sizeof(stripped) / sizeof(stripped[0]); i++)
++            EXPECT((props[k]->memoryTypes[stripped[i]].propertyFlags & host_bits) == 0);
++    }
++
++    create_device(false);
++    // Ordinary android_blob allocation succeeds on supported type 4.
++    const uint64_t calls_before_ok = fake_host_allocate_memory_calls();
++    EXPECT(allocate(10, 4, 4096, 0, 0, false));
++    EXPECT(fake_host_allocate_memory_calls() == calls_before_ok + 1);
++    EXPECT(export_blob(100, 10, 4096, VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE));
++
++    // Guard check: force HOST_VISIBLE | HOST_COHERENT back onto type 5 and verify
++    // vkr_dispatch_vkAllocateMemory returns VK_ERROR_OUT_OF_DEVICE_MEMORY without
++    // calling host vkAllocateMemory.
++    struct vkr_physical_device *pdev = object(2);
++    pdev->memory_properties.memoryTypes[5].propertyFlags |= visible_coherent;
++    const uint64_t calls_before_guard = fake_host_allocate_memory_calls();
++    EXPECT(!allocate(11, 5, 4096, 0, 0, false));
++    EXPECT(last_ret == VK_ERROR_OUT_OF_DEVICE_MEMORY);
++    EXPECT(fake_host_allocate_memory_calls() == calls_before_guard);
++
++    free_memory(10);
++    vkr_context_destroy_resource(ctx, 100);
++    DISPATCH_VOID(vkDestroyDevice, .device = device);
++    DISPATCH_VOID(vkDestroyInstance, .instance = (VkInstance)ctx->instance);
++    vkr_context_destroy(ctx);
++    ctx = NULL;
++
++    // 2. Probe failure fallback: AHardwareBuffer_allocate fails during
++    // vkEnumeratePhysicalDevices -> type 4 remains HOST_VISIBLE | HOST_COHERENT.
++    fake_host_fail_allocations(1);
++    ctx = vkr_context_create(2, retire, 4, "blob-filter-fallback");
++    if (!ctx)
++        return 1;
++    setup();
++    memset(&p1, 0, sizeof(p1));
++    DISPATCH_VOID(vkGetPhysicalDeviceMemoryProperties, .physicalDevice = physical_device, .pMemoryProperties = &p1);
++    memset(&p2, 0, sizeof(p2));
++    p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
++    DISPATCH_VOID(vkGetPhysicalDeviceMemoryProperties2, .physicalDevice = physical_device, .pMemoryProperties = &p2);
++    EXPECT((p1.memoryTypes[4].propertyFlags & visible_coherent) == visible_coherent);
++    EXPECT((p2.memoryProperties.memoryTypes[4].propertyFlags & visible_coherent) == visible_coherent);
++    EXPECT((p1.memoryTypes[5].propertyFlags & visible_coherent) == visible_coherent);
++    DISPATCH_VOID(vkDestroyInstance, .instance = (VkInstance)ctx->instance);
++    vkr_context_destroy(ctx);
++    ctx = NULL;
++
++    fake_host_blob_memory_types(0);
++    vkr_renderer_fini();
++    printf("== live AHBs at exit: %d\n", fake_host_live_ahbs());
++    if (failures)
++        printf("== %d checks failed\n", failures);
++    return failures ? 1 : 0;
++}
++
+ int main(int argc, char **argv) {
+     setvbuf(stdout, NULL, _IOLBF, 0);
++    if (argc > 1 && !strcmp(argv[1], "--blob-filter"))
++        return run_blob_filter_tests();
+     // The GPU_OPEN request as client.c sends it; worker.c copies the field.
+     struct gpu_request open_request = {.op = GPU_OPEN};
+     if (argc > 1 && strcmp(argv[1], "absent"))
+diff --git a/hosts/android/gpu/tests/decoder/fake_host.c b/hosts/android/gpu/tests/decoder/fake_host.c
+index 11adfea..f75bb39 100644
+--- a/hosts/android/gpu/tests/decoder/fake_host.c
++++ b/hosts/android/gpu/tests/decoder/fake_host.c
+@@ -476,6 +476,7 @@ static struct {
+     bool live;
+ } memories[MAX_MEMORY];
+ static uint64_t memory_count;
++static uint64_t allocate_memory_calls;
+ 
+ // An image AHB's allocation size need not be whole pages: this one carries 64
+ // bytes past its pixels.
+@@ -496,10 +497,15 @@ uint32_t fake_host_last_memory_type(void) {
+     return memories[memory_count].type;
+ }
+ 
++uint64_t fake_host_allocate_memory_calls(void) {
++    return allocate_memory_calls;
++}
++
+ VkResult VKAPI_CALL vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *alloc,
+                                      VkDeviceMemory *out) {
+     (void)d;
+     (void)alloc;
++    allocate_memory_calls++;
+     printf("  host: vkAllocateMemory size=%llu type=%u", (unsigned long long)info->allocationSize,
+            info->memoryTypeIndex);
+     chain(info->pNext);
+diff --git a/hosts/android/gpu/tests/decoder/fake_host.h b/hosts/android/gpu/tests/decoder/fake_host.h
+index d7cfcf5..ce66e22 100644
+--- a/hosts/android/gpu/tests/decoder/fake_host.h
++++ b/hosts/android/gpu/tests/decoder/fake_host.h
+@@ -13,6 +13,8 @@ void fake_host_fail_imports(int count);
+ void fake_host_blob_memory_types(uint32_t types);
+ // The type of the host's last vkAllocateMemory.
+ uint32_t fake_host_last_memory_type(void);
++// How many times the host's vkAllocateMemory was called.
++uint64_t fake_host_allocate_memory_calls(void);
+ 
+ // The last vkCreateImage the host saw.
+ struct fake_host_image {
+diff --git a/hosts/android/gpu/tests/run b/hosts/android/gpu/tests/run
+index b234563..cd8f46d 100755
+--- a/hosts/android/gpu/tests/run
++++ b/hosts/android/gpu/tests/run
+@@ -118,6 +118,9 @@ if diff -u "$out/base.txt" "$out/dmabuf=1.txt" >"$out/on.diff"; then
+     exit 1
+ fi
+ echo "decoder_test: switch on differs from the base build in $(grep -c '^[-+][^-+]' "$out/on.diff") lines, checks passed"
++decode blob-filter-base base --blob-filter
++decode blob-filter-dmabuf dmabuf --blob-filter
++echo "decoder_test: --blob-filter checks passed on base and dmabuf builds"
+ 
+ # The worker and client, against the patched headers of the dmabuf build.
+ gen=$out/dmabuf

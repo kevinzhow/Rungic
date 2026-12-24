@@ -1,0 +1,224 @@
+From: Martin <martin@rungic.local>
+Date: Thu, 24 Dec 2026 15:30:00 +0900
+Subject: feat(android): default to handset wp_fractional_scale_v1 scaling for nested KWin
+
+In Step 2 GPU mode, Rungic runs stock nested KWin (`WaylandOutput`, where
+`ownsScale()` is false) rather than `--android-host`, because `AndroidBackend`
+unconditionally replaces GBM with Rungic's AHB lease socket allocator. In
+nested KWin, `WaylandOutput::applyConfigure` overwrites any CLI `--scale` with
+the host compositor's `wp_fractional_scale_v1.preferred_scale` and ignores
+KScreen scale changes in `WaylandOutput::applyExtraChanges`.
+
+Patch 05 previously forced `Settings.displayScale` to `1.0f` ("where the nested
+desktop scales itself"), leaving Plasma Mobile at 1.0x on X70's 2780x1264
+screen. Meanwhile upstream Appine's Auto scale capped at `min_edge / 540`
+(2.25x on X70), sized for desktop browser windows rather than Plasma Mobile.
+
+Switch `Settings.displayScale` back to Auto (`0f`), extend
+`DISPLAY_SCALE_OPTIONS` to include `2.5f`, `3.0f`, and `3.5f`, and extract
+`display_scale::handset_scale_120` implementing Rungic's handset display policy
+(`docs/85-phone-display-size-policy.md`, `shared/display-policy/handset-scale.h`:
+`density * 1.25` rounded to 5% steps, clamped to `[1.0, min(4.0, floor(min_edge
+/ 360 * 20) / 20)]`, with `min_edge / 360` fallback when density is invalid).
+On X70 (1264x2780 / 2780x1264 @ 480 dpi), Appine sends `preferred_scale=420`
+(3.5x) and logical `361x794` / `794x361`, so nested KWin renders native sharp
+`1264x2779` / `2779x1264` buffers with 1:1 touch calibration.
+
+Origin: vendor
+Forwarded: no
+Last-Update: 2026-12-24
+X-Rungic-Status: Inappropriate [Rungic handset display policy for nested Plasma Mobile]
+X-Rungic-Tests: L1: cargo test -p appine-android --test display_scale; ./gradlew :app:testDebugUnitTest
+X-Rungic-Docs: docs/85-phone-display-size-policy.md docs/127-appine.md
+---
+ .../main/java/io/github/mthli/appine/Settings.kt   |  8 ++--
+ .../io/github/mthli/appine/DisplayInputUnitTest.kt |  5 ++-
+ hosts/android/src/display.rs                       | 19 +--------
+ hosts/android/src/display_scale.rs                 | 32 ++++++++++++++
+ hosts/android/src/lib.rs                           |  1 +
+ hosts/android/tests/display_scale.rs               | 49 ++++++++++++++++++++++
+ 6 files changed, 91 insertions(+), 23 deletions(-)
+
+diff --git a/android/app/src/main/java/io/github/mthli/appine/Settings.kt b/android/app/src/main/java/io/github/mthli/appine/Settings.kt
+index b105a20..b59738f 100644
+--- a/android/app/src/main/java/io/github/mthli/appine/Settings.kt
++++ b/android/app/src/main/java/io/github/mthli/appine/Settings.kt
+@@ -85,7 +85,7 @@ internal object Settings {
+         prefs(context).edit { putBoolean(KEY_DISPLAY_DIRECT_TOUCH, on) }
+ 
+     /** Allowed manual display scale presets (`0f` = Auto). */
+-    val DISPLAY_SCALE_OPTIONS = floatArrayOf(0f, 1.0f, 1.25f, 1.5f, 2.0f)
++    val DISPLAY_SCALE_OPTIONS = floatArrayOf(0f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f, 3.5f)
+ 
+     internal fun normalizeDisplayScale(value: Float): Float {
+         if (!value.isFinite() || value <= 0f) return 0f
+@@ -93,11 +93,11 @@ internal object Settings {
+     }
+ 
+     /**
+-     * Persisted display scale override (`0f` = Auto, or `1.0f`/`1.25f`/`1.5f`/`2.0f`); `1.0f` by
+-     * default in the Rungic build, where the nested desktop scales itself.
++     * Persisted display scale override (`0f` = Auto, or `1.0f`..`3.5f`); Auto by default in the
++     * Rungic build so nested KWin receives the handset `wp_fractional_scale_v1` scale.
+      */
+     fun displayScale(context: Context): Float =
+-        normalizeDisplayScale(prefs(context).getFloat(KEY_DISPLAY_SCALE, 1.0f))
++        normalizeDisplayScale(prefs(context).getFloat(KEY_DISPLAY_SCALE, 0f))
+ 
+     fun setDisplayScale(context: Context, scale: Float) =
+         prefs(context).edit { putFloat(KEY_DISPLAY_SCALE, normalizeDisplayScale(scale)) }
+diff --git a/android/app/src/test/java/io/github/mthli/appine/DisplayInputUnitTest.kt b/android/app/src/test/java/io/github/mthli/appine/DisplayInputUnitTest.kt
+index c48c81c..277e175 100644
+--- a/android/app/src/test/java/io/github/mthli/appine/DisplayInputUnitTest.kt
++++ b/android/app/src/test/java/io/github/mthli/appine/DisplayInputUnitTest.kt
+@@ -277,11 +277,14 @@ class DisplayInputUnitTest {
+         assertEquals(0f, Settings.normalizeDisplayScale(0f), 0.0001f)
+         assertEquals(0f, Settings.normalizeDisplayScale(-1f), 0.0001f)
+         assertEquals(0f, Settings.normalizeDisplayScale(Float.NaN), 0.0001f)
+-        assertEquals(0f, Settings.normalizeDisplayScale(3.5f), 0.0001f)
++        assertEquals(0f, Settings.normalizeDisplayScale(5.0f), 0.0001f)
+         assertEquals(1.0f, Settings.normalizeDisplayScale(1.0f), 0.0001f)
+         assertEquals(1.25f, Settings.normalizeDisplayScale(1.25f), 0.0001f)
+         assertEquals(1.5f, Settings.normalizeDisplayScale(1.5f), 0.0001f)
+         assertEquals(2.0f, Settings.normalizeDisplayScale(2.0f), 0.0001f)
++        assertEquals(2.5f, Settings.normalizeDisplayScale(2.5f), 0.0001f)
++        assertEquals(3.0f, Settings.normalizeDisplayScale(3.0f), 0.0001f)
++        assertEquals(3.5f, Settings.normalizeDisplayScale(3.5f), 0.0001f)
+ 
+         // Truncate without splitting multi-byte CJK or emoji surrogate pairs.
+         val sample = "a你😀b" // 1 + 3 + 4 + 1 = 9 UTF-8 bytes
+diff --git a/hosts/android/src/display.rs b/hosts/android/src/display.rs
+index 756defd..860e82a 100644
+--- a/hosts/android/src/display.rs
++++ b/hosts/android/src/display.rs
+@@ -296,24 +296,7 @@ pub fn compute_output_config(
+ ) -> OutputConfig {
+     let w = width_px.max(1) as u32;
+     let h = height_px.max(1) as u32;
+-    let scale = if scale_override.is_finite() && scale_override > 0.0 {
+-        scale_override.clamp(1.0, 4.0)
+-    } else {
+-        let min_edge = w.min(h) as f32;
+-        // Keep the shorter logical edge at least 540 px on high-DPI phones (snapped down to 0.25
+-        // steps so 1080p phones pick exact integer 2.0x -> 540 px logical width: avoids Firefox's
+-        // ~500 px minimum-width chrome clipping and keeps non-fractional GTK3/Xwayland clients at
+-        // crisp 1:1 2x buffers) while tablets follow native display density.
+-        let max_scale = (min_edge / 540.0).max(1.0);
+-        let d = if density.is_finite() && density > 0.0 {
+-            density
+-        } else {
+-            1.0
+-        };
+-        let raw = d.clamp(1.0, max_scale);
+-        ((raw * 4.0).floor() / 4.0).max(1.0)
+-    };
+-    let scale_120 = (scale * 120.0).round().clamp(120.0, 480.0) as u32;
++    let scale_120 = crate::display_scale::handset_scale_120(w, h, density, scale_override);
+     OutputConfig::new(w, h, scale_120)
+ }
+ 
+diff --git a/hosts/android/src/display_scale.rs b/hosts/android/src/display_scale.rs
+new file mode 100644
+index 0000000..c18d2c1
+--- /dev/null
++++ b/hosts/android/src/display_scale.rs
+@@ -0,0 +1,32 @@
++//! Handset display scale calculation for nested Wayland desktop compositors.
++
++/// Computes the fractional Wayland scale in `1/120` units (`120` = 1.0x, `420` = 3.5x) from
++/// physical surface pixels, Android display density (`densityDpi / 160`), and an optional manual
++/// scale override (`<= 0.0` selects Auto handset scaling).
++///
++/// Auto scaling matches Rungic's handset display policy (`docs/85-phone-display-size-policy.md`,
++/// `shared/display-policy/handset-scale.h`): `density * 1.25` rounded to 5% steps, bounded by a
++/// 360-dp minimum default short edge (floored to 5% steps) and `4.0x`, falling back to
++/// `min_edge / 360` when density is absent or invalid.
++pub(crate) fn handset_scale_120(
++    width_px: u32,
++    height_px: u32,
++    density: f32,
++    scale_override: f32,
++) -> u32 {
++    let scale = if scale_override.is_finite() && scale_override > 0.0 {
++        scale_override.clamp(1.0, 4.0)
++    } else {
++        let min_edge = width_px.min(height_px).max(1) as f32;
++        let max_scale = ((min_edge / 360.0) * 20.0).floor() / 20.0;
++        let upper = max_scale.clamp(1.0, 4.0);
++        let raw = if density.is_finite() && density > 0.0 {
++            density * 1.25
++        } else {
++            min_edge / 360.0
++        };
++        let rounded = (raw * 20.0).round() / 20.0;
++        rounded.clamp(1.0, upper)
++    };
++    (scale * 120.0).round().clamp(120.0, 480.0) as u32
++}
+diff --git a/hosts/android/src/lib.rs b/hosts/android/src/lib.rs
+index 1c24010..a71e2db 100644
+--- a/hosts/android/src/lib.rs
++++ b/hosts/android/src/lib.rs
+@@ -69,6 +69,7 @@ macro_rules! guarded {
+ 
+ mod audio;
+ mod display;
++mod display_scale;
+ mod dmabuf_switch;
+ mod gpu;
+ mod vt;
+diff --git a/hosts/android/tests/display_scale.rs b/hosts/android/tests/display_scale.rs
+new file mode 100644
+index 0000000..197dca5
+--- /dev/null
++++ b/hosts/android/tests/display_scale.rs
+@@ -0,0 +1,49 @@
++#[path = "../src/display_scale.rs"]
++mod display_scale;
++
++use appine_wayland::OutputConfig;
++use display_scale::handset_scale_120;
++
++#[test]
++fn x70_portrait_and_landscape_pick_3_5x_matching_rungic_handset_policy() {
++    let portrait_s120 = handset_scale_120(1264, 2780, 3.0, 0.0);
++    assert_eq!(portrait_s120, 420);
++    let portrait = OutputConfig::new(1264, 2780, portrait_s120);
++    assert_eq!(
++        (portrait.logical_width(), portrait.logical_height()),
++        (361, 794)
++    );
++
++    let landscape_s120 = handset_scale_120(2780, 1264, 3.0, 0.0);
++    assert_eq!(landscape_s120, 420);
++    let landscape = OutputConfig::new(2780, 1264, landscape_s120);
++    assert_eq!(
++        (landscape.logical_width(), landscape.logical_height()),
++        (794, 361)
++    );
++}
++
++#[test]
++fn auto_scale_respects_android_density_and_360dp_guard_across_handsets() {
++    assert_eq!(handset_scale_120(1264, 2780, 2.0, 0.0), 300);
++    assert_eq!(handset_scale_120(1080, 2400, 2.4375, 0.0), 360);
++    assert_eq!(handset_scale_120(1440, 3120, 3.5, 0.0), 480);
++    assert_eq!(handset_scale_120(720, 1600, 2.0, 0.0), 240);
++    assert_eq!(handset_scale_120(320, 480, 1.0, 0.0), 120);
++}
++
++#[test]
++fn invalid_density_falls_back_to_short_edge_rule() {
++    assert_eq!(handset_scale_120(1264, 2780, 0.0, 0.0), 420);
++    assert_eq!(handset_scale_120(1264, 2780, f32::NAN, 0.0), 420);
++    assert_eq!(handset_scale_120(1080, 2400, -2.0, 0.0), 360);
++}
++
++#[test]
++fn manual_scale_overrides_bypass_auto_and_clamp_to_valid_range() {
++    assert_eq!(handset_scale_120(1264, 2780, 3.0, 1.0), 120);
++    assert_eq!(handset_scale_120(1264, 2780, 3.0, 2.5), 300);
++    assert_eq!(handset_scale_120(1264, 2780, 3.0, 3.5), 420);
++    assert_eq!(handset_scale_120(1264, 2780, 3.0, 0.5), 120);
++    assert_eq!(handset_scale_120(1264, 2780, 3.0, 6.0), 480);
++}

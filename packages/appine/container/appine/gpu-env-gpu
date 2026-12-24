@@ -1,0 +1,11 @@
+# Appine GPU mode: Venus Vulkan ICD (Mesa 26.2.8 pure-virtio) + Zink OpenGL ES.
+# QSG_ATLAS_SIZE_LIMIT=0 avoids Adreno 829 32 MiB KGSL texture atlas failures.
+export VK_DRIVER_FILES=/usr/local/share/vulkan/icd.d/virtio_icd.aarch64.json
+export VK_ICD_FILENAMES=/usr/local/share/vulkan/icd.d/virtio_icd.aarch64.json
+export MESA_LOADER_DRIVER_OVERRIDE=zink
+export QSG_ATLAS_SIZE_LIMIT=0
+export KWIN_COMPOSE=O2ES
+export QSG_RHI_BACKEND=opengl
+export QT_QUICK_BACKEND=
+export XWAYLAND_NO_GLAMOR=1
+unset FD_KGSL_ENABLE_DMABUF GSK_RENDERER GALLIUM_DRIVER LIBGL_ALWAYS_SOFTWARE LD_LIBRARY_PATH

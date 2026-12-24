@@ -1,0 +1,55 @@
+From: Alice <alice@raft.local>
+Date: Wed, 23 Dec 2026 14:38:17 +0900
+Subject: android: turn the Wayland GUI on by default
+
+Rungic runs a Plasma desktop through Appine's compositor, so the build turns
+the experimental Wayland GUI setting on by default instead of making every
+user find it under the debug settings. The setting key is unchanged and an
+explicit choice still wins; it takes effect at the next kernel start as
+before. DisplayTest.disabledByDefault now expects the new default and still
+checks that a kernel started without the GUI has no compositor.
+
+Origin: vendor
+Forwarded: no
+Last-Update: 2026-12-23
+X-Rungic-Status: Inappropriate; Rungic build
+X-Rungic-Tests: runtime: APK on the X70 (docs/127)
+X-Rungic-Docs: docs/127
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../app/src/androidTest/java/io/github/mthli/appine/DisplayTest.kt  | 3 ++-
+ android/app/src/main/java/io/github/mthli/appine/Settings.kt        | 6 +++---
+ 2 files changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/android/app/src/androidTest/java/io/github/mthli/appine/DisplayTest.kt b/android/app/src/androidTest/java/io/github/mthli/appine/DisplayTest.kt
+index 22ba8d7..8bbc7dd 100644
+--- a/android/app/src/androidTest/java/io/github/mthli/appine/DisplayTest.kt
++++ b/android/app/src/androidTest/java/io/github/mthli/appine/DisplayTest.kt
+@@ -279,7 +279,8 @@ class DisplayTest {
+         val previous = prefs.getBoolean("gui", false)
+         try {
+             prefs.edit(commit = true) { remove("gui") }
+-            assertFalse(Settings.gui(app))
++            // The Rungic build turns the GUI on by default; a kernel started without it has none.
++            assertTrue(Settings.gui(app))
+             withTempAlpineStore { store ->
+                 var machine = 0L
+                 try {
+diff --git a/android/app/src/main/java/io/github/mthli/appine/Settings.kt b/android/app/src/main/java/io/github/mthli/appine/Settings.kt
+index 7eb077e..b432acf 100644
+--- a/android/app/src/main/java/io/github/mthli/appine/Settings.kt
++++ b/android/app/src/main/java/io/github/mthli/appine/Settings.kt
+@@ -66,10 +66,10 @@ internal object Settings {
+     fun setGpu(context: Context, on: Boolean) = prefs(context).edit { putBoolean(KEY_GPU, on) }
+ 
+     /**
+-     * Whether to enable the experimental Wayland graphical display compositor (off by default,
+-     * effective at the next kernel start).
++     * Whether to enable the experimental Wayland graphical display compositor (on by default in the
++     * Rungic build, effective at the next kernel start).
+      */
+-    fun gui(context: Context): Boolean = prefs(context).getBoolean(KEY_GUI, false)
++    fun gui(context: Context): Boolean = prefs(context).getBoolean(KEY_GUI, true)
+ 
+     fun setGui(context: Context, on: Boolean) = prefs(context).edit { putBoolean(KEY_GUI, on) }
+ 

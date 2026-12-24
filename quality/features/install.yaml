@@ -898,6 +898,51 @@ features:
     docs:
       - docs/94-build-fingerprints.md
 
+  - id: install.appine-mode
+    title: 不用 root，在 Appine 里跑 Rungic 桌面
+    scenario: install.new-device
+    status: experimental
+    platform: android
+    interfaces: []
+    summary: >-
+      没有 root 的手机上装 Appine 的 Rungic 构建（包名后缀 .rungic），在它的 Linux 用户态里跑 Rungic 的 Plasma Mobile 容器，
+      KWin 用 --android-host 把画面交给 Appine 的合成器。与 root + LXC 的版本并存：Appine 的东西都在 packages/appine，
+      不进 LXC 版的发布。
+    experience:
+      - id: E1
+        text: 装好 Rungic 构建的 Appine 后，图形显示默认就开着，Rungic 的移动壳在 Appine 窗口里出画面（KWin --android-host），触摸和按键能用。
+        device: 画面、输入都经 Appine 的安卓合成器和 Android 的窗口，只能在手机上看
+        evidence:
+          - {doc: docs/127-appine.md, date: 2026-12-23, note: "§4 输入（wl_pointer、wl_keyboard）；§5 X70 上 systemd 与不用 systemd 两种启动都出了移动壳，主屏上下滑动"}
+      - id: E2
+        text: 给了麦克风权限后，客体里的 PulseAudio 经 Appine 的 ALSA 卡放音和录音都通，录到的就是手机麦克风的声音。
+        device: 声音经 AAudio 和手机的麦克风、扬声器，只能在手机上测
+        evidence:
+          - {doc: docs/127-appine.md, date: 2026-12-23, note: "§5 声音：放 1 kHz 时同时录，1 kHz 分量约 330"}
+      - id: E3
+        text: systemd 当容器的 1 号进程时 journald 照常运行，没有失败的单元，journalctl 看得到会话日志。
+        device: 要在手机上的 Appine 内核里跑 systemd；AF_UNIX 时间戳的逻辑由上游的单元测试检查（原补丁 08，已作为上游 PR 31 合入）
+        evidence:
+          - {doc: docs/127-appine.md, date: 2026-12-23, note: "§5：补丁 08 的构建，08:16:53Z"}
+      - id: E4
+        text: LXC 版不受影响：发布不重建 Appine，也没有哪个 Rungic 包装进 packages/appine 的文件，G100 的镜像和应用与没有 Appine 时一样。
+    pitfalls:
+      - text: Rungic 的 Mesa 只编 freedreno（KGSL），镜像里没有 Venus 驱动；Appine 的渲染节点又缺 VK_KHR_external_memory_fd，Zink 不能经 DRM 起来，所以现在只能 CPU 合成。以后要的 Venus ICD 只能放在 packages/appine，不能改 LXC 用的 Mesa。
+        docs: [docs/127-appine.md]
+      - text: Appine 的 /dev/snd/timer 只有全局系统定时器，PulseAudio 的 tsched=0 设不了软件参数（ENODEV，“No such device”），pulse.pa 用默认参数。
+        docs: [docs/127-appine.md]
+      - text: bindfs 以 shell 的 uid 2000 运行，充当安卓共享存储的目录要让 uid 2000 可写，否则 rungic-user-dirs 失败，会话 4 次重启后停下。
+        docs: [docs/127-appine.md]
+      - text: 需要 root 的功能（锁屏、投屏、通话音频、DeviceDaemon）在 Appine 版里关闭。和 Appine 一起编进 APK 的 Rungic 代码要用与 AGPL 兼容的许可证。
+        docs: [docs/127-appine.md]
+    code:
+      - packages/appine/
+      - tools/tests/test_appine_isolation.py
+      - tools/tests/test_appine_container.py
+    docs:
+      - docs/127-appine.md
+      - docs/128-appine-experimental-deployment.md
+
   # ------------------------------------------------------------------ 旧整包与 ROM 路线（已退役）
   - id: install.legacy-full-bundle
     title: Android 与 Rungic 整包清数据刷入

@@ -1,0 +1,261 @@
+# Rungic release pins as a deploy writes them (docs/61): every package of the 2026-10-08 overlay at its exact version, above the Ubuntu archive (here generated from the overlay subset).
+Package: ffmpeg
+Pin: version 7:8.0.1-3ubuntu2+rungic2
+Pin-Priority: 1001
+
+Package: gir1.2-gst-plugins-base-1.0
+Pin: version 1.28.2-1ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: gstreamer1.0-alsa
+Pin: version 1.28.2-1ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: gstreamer1.0-gl
+Pin: version 1.28.2-1ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: gstreamer1.0-libcamera
+Pin: version 0.7.0-1ubuntu2+rungic1
+Pin-Priority: 1001
+
+Package: gstreamer1.0-plugins-base
+Pin: version 1.28.2-1ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: gstreamer1.0-plugins-base-apps
+Pin: version 1.28.2-1ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: gstreamer1.0-x
+Pin: version 1.28.2-1ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: kscreen
+Pin: version 4:6.6.5-0ubuntu0.1+rungic5
+Pin-Priority: 1001
+
+Package: ksystemstats
+Pin: version 6.6.6-0ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: kwayland6-data
+Pin: version 4:6.6.4-0ubuntu1+rungic1
+Pin-Priority: 1001
+
+Package: kwin-common
+Pin: version 4:6.6.6-0ubuntu0.1+rungic12
+Pin-Priority: 1001
+
+Package: kwin-data
+Pin: version 4:6.6.6-0ubuntu0.1+rungic12
+Pin-Priority: 1001
+
+Package: kwin-wayland
+Pin: version 4:6.6.6-0ubuntu0.1+rungic12
+Pin-Priority: 1001
+
+Package: kwrite
+Pin: version 4:25.12.3-0ubuntu1
+Pin-Priority: 1001
+
+Package: libavcodec62
+Pin: version 7:8.0.1-3ubuntu2+rungic2
+Pin-Priority: 1001
+
+Package: libavdevice62
+Pin: version 7:8.0.1-3ubuntu2+rungic2
+Pin-Priority: 1001
+
+Package: libavfilter11
+Pin: version 7:8.0.1-3ubuntu2+rungic2
+Pin-Priority: 1001
+
+Package: libavformat62
+Pin: version 7:8.0.1-3ubuntu2+rungic2
+Pin-Priority: 1001
+
+Package: libavutil60
+Pin: version 7:8.0.1-3ubuntu2+rungic2
+Pin-Priority: 1001
+
+Package: libcamera-ipa
+Pin: version 0.7.0-1ubuntu2+rungic1
+Pin-Priority: 1001
+
+Package: libcamera-tools
+Pin: version 0.7.0-1ubuntu2+rungic1
+Pin-Priority: 1001
+
+Package: libcamera-v4l2
+Pin: version 0.7.0-1ubuntu2+rungic1
+Pin-Priority: 1001
+
+Package: libcamera0.7
+Pin: version 0.7.0-1ubuntu2+rungic1
+Pin-Priority: 1001
+
+Package: libegl-mesa0
+Pin: version 26.3.0~devel20260929+rungic4
+Pin-Priority: 1001
+
+Package: libgbm1
+Pin: version 26.3.0~devel20260929+rungic4
+Pin-Priority: 1001
+
+Package: libgl1-mesa-dri
+Pin: version 26.3.0~devel20260929+rungic4
+Pin-Priority: 1001
+
+Package: libglx-mesa0
+Pin: version 26.3.0~devel20260929+rungic4
+Pin-Priority: 1001
+
+Package: libgstreamer-gl1.0-0
+Pin: version 1.28.2-1ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: libgstreamer-plugins-base1.0-0
+Pin: version 1.28.2-1ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: libkf6bluezqt-data
+Pin: version 6.24.0-0ubuntu1+rungic1
+Pin-Priority: 1001
+
+Package: libkf6bluezqt6
+Pin: version 6.24.0-0ubuntu1+rungic1
+Pin-Priority: 1001
+
+Package: libkwaylandclient6
+Pin: version 4:6.6.4-0ubuntu1+rungic1
+Pin-Priority: 1001
+
+Package: libkwin6
+Pin: version 4:6.6.6-0ubuntu0.1+rungic12
+Pin-Priority: 1001
+
+Package: libpowerdevilcore2
+Pin: version 4:6.6.6-0ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: libqt6multimedia6
+Pin: version 6.10.2-2+rungic1
+Pin-Priority: 1001
+
+Package: libqt6multimediawidgets6
+Pin: version 6.10.2-2+rungic1
+Pin-Priority: 1001
+
+Package: libqt6spatialaudio6
+Pin: version 6.10.2-2+rungic1
+Pin-Priority: 1001
+
+Package: libswresample6
+Pin: version 7:8.0.1-3ubuntu2+rungic2
+Pin-Priority: 1001
+
+Package: libswscale9
+Pin: version 7:8.0.1-3ubuntu2+rungic2
+Pin-Priority: 1001
+
+Package: mesa-libgallium
+Pin: version 26.3.0~devel20260929+rungic4
+Pin-Priority: 1001
+
+Package: mesa-vulkan-drivers
+Pin: version 26.3.0~devel20260929+rungic4
+Pin-Priority: 1001
+
+Package: plasma-camera
+Pin: version 2.1.1-2build1+rungic1
+Pin-Priority: 1001
+
+Package: plasma-keyboard
+Pin: version 6.6.6-0ubuntu0.1+rungic2
+Pin-Priority: 1001
+
+Package: plasma-mobile
+Pin: version 6.6.5-0ubuntu0.1+rungic9
+Pin-Priority: 1001
+
+Package: plasma-mobile-tweaks
+Pin: version 6.6.5-0ubuntu0.1+rungic9
+Pin-Priority: 1001
+
+Package: plasma-settings
+Pin: version 25.12.0-1+rungic3
+Pin-Priority: 1001
+
+Package: polkit-kde-agent-1
+Pin: version 4:6.6.4-0ubuntu1+rungic1
+Pin-Priority: 1001
+
+Package: powerdevil
+Pin: version 4:6.6.6-0ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: powerdevil-data
+Pin: version 4:6.6.6-0ubuntu0.1+rungic1
+Pin-Priority: 1001
+
+Package: python3-libcamera
+Pin: version 0.7.0-1ubuntu2+rungic1
+Pin-Priority: 1001
+
+Package: qml6-module-org-kde-bluezqt
+Pin: version 6.24.0-0ubuntu1+rungic1
+Pin-Priority: 1001
+
+Package: qml6-module-qtmultimedia
+Pin: version 6.10.2-2+rungic1
+Pin-Priority: 1001
+
+Package: qml6-module-qtquick3d-spatialaudio
+Pin: version 6.10.2-2+rungic1
+Pin-Priority: 1001
+
+Package: rungic-plasma-bridges
+Pin: version 0.841
+Pin-Priority: 1001
+
+Package: rungic-plasma-config
+Pin: version 0.860
+Pin-Priority: 1001
+
+Package: rungic-plasma-diagnostics
+Pin: version 0.841
+Pin-Priority: 1001
+
+Package: rungic-plasma-input
+Pin: version 0.841
+Pin-Priority: 1001
+
+Package: rungic-plasma-recording
+Pin: version 0.713
+Pin-Priority: 1001
+
+Package: rungic-plasma-services
+Pin: version 0.841
+Pin-Priority: 1001
+
+Package: rungic-plasma-session
+Pin: version 0.841
+Pin-Priority: 1001
+
+Package: rungic-release
+Pin: version 20261008.4
+Pin-Priority: 1001
+
+Package: wl-clipboard
+Pin: version 2.3.0-0+rungic1
+Pin-Priority: 1001
+
+Package: xdg-desktop-portal-kde
+Pin: version 6.6.6-0ubuntu0.1+rungic2
+Pin-Priority: 1001
+
+Package: xwayland
+Pin: version 2:24.1.10-1+rungic2
+Pin-Priority: 1001
+

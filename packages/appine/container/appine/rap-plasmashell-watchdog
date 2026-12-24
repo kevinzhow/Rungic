@@ -1,0 +1,230 @@
+#!/bin/sh
+# When KWin restarts after an Android display detach/reattach, plasmashell can exit on
+# "There are no outputs - creating placeholder screen". Without systemd's Restart=on-failure,
+# nothing respawns plasmashell.
+set -eu
+
+session_pid=${1:-}
+if [ -z "$session_pid" ]; then
+    printf 'rap-plasmashell-watchdog: missing session pid\n' >&2
+    exit 2
+fi
+
+uid=$(id -u)
+run_dir=${XDG_RUNTIME_DIR:-/run/user/$uid}
+home_dir=${HOME:-$(getent passwd "$uid" | cut -d: -f6)}
+export HOME="$home_dir"
+export XDG_RUNTIME_DIR="$run_dir"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$run_dir/bus}"
+
+wayland_socket=${RAP_WAYLAND_SOCKET:-$run_dir/wayland-0}
+session_env=${RAP_SESSION_ENV:-$run_dir/rungic-session.env}
+gpu_env=${RAP_GPU_ENV:-/etc/plasma/gpu-env}
+mode_file="$run_dir/rap-gpu-mode"
+session_log=${RAP_SESSION_LOG:-/var/log/rap-session/session.log}
+plasmashell_bin=${RAP_PLASMASHELL_BIN:-/usr/bin/plasmashell}
+kwin_proc=${RAP_KWIN_PROC:-kwin_wayland}
+shell_proc=${RAP_SHELL_PROC:-plasmashell}
+poll_sec=${RAP_WATCHDOG_POLL_SEC:-2}
+boot_poll_sec=${RAP_WATCHDOG_BOOT_POLL_SEC:-1}
+rapid_uptime_sec=${RAP_WATCHDOG_RAPID_SEC:-10}
+max_rapid=${RAP_WATCHDOG_MAX_RAPID:-5}
+max_backoff_sec=${RAP_WATCHDOG_MAX_BACKOFF_SEC:-8}
+output_wait_iters=${RAP_WATCHDOG_OUTPUT_WAIT_ITERS:-25}
+output_wait_sec=${RAP_WATCHDOG_OUTPUT_WAIT_SEC:-0.2}
+check_kwin_cmd=${RAP_WATCHDOG_CHECK_KWIN_CMD:-}
+check_shell_cmd=${RAP_WATCHDOG_CHECK_SHELL_CMD:-}
+check_output_cmd=${RAP_WATCHDOG_CHECK_OUTPUT_CMD:-}
+
+log() {
+    printf 'rap-plasmashell-watchdog: %s\n' "$1"
+}
+
+# Container PID 1 (sleep infinity) does not reap orphaned zombies, where kill -0 and pgrep still match.
+session_alive() {
+    if ! kill -0 "$session_pid" 2>/dev/null; then
+        return 1
+    fi
+    if [ -r "/proc/$session_pid/stat" ]; then
+        stat_line=$(cat "/proc/$session_pid/stat" 2>/dev/null || :)
+        [ -n "$stat_line" ] || return 1
+        rest=${stat_line##*) }
+        case "$rest" in
+            Z*|X*) return 1 ;;
+        esac
+    fi
+    return 0
+}
+
+proc_alive() {
+    ps -u "$uid" -o stat=,comm= 2>/dev/null | awk -v target="$1" '
+        $2 == target && substr($1, 1, 1) != "Z" && substr($1, 1, 1) != "X" { found = 1; exit }
+        END { exit !found }
+    '
+}
+
+kwin_alive() {
+    if [ -n "$check_kwin_cmd" ]; then
+        sh -c "$check_kwin_cmd" >/dev/null 2>&1
+    else
+        proc_alive "$kwin_proc"
+    fi
+}
+
+shell_alive() {
+    if [ -n "$check_shell_cmd" ]; then
+        sh -c "$check_shell_cmd" >/dev/null 2>&1
+    else
+        proc_alive "$shell_proc"
+    fi
+}
+
+# Returns: 0 = >=1 screen ready, 2 = explicitly 0 screens (host detached), 1 = D-Bus unreachable.
+kwin_output_state() {
+    if [ -n "$check_output_cmd" ]; then
+        rc=0
+        sh -c "$check_output_cmd" >/dev/null 2>&1 || rc=$?
+        return "$rc"
+    fi
+    if ! command -v dbus-send >/dev/null 2>&1; then
+        return 0
+    fi
+    info=$(dbus-send --session --print-reply --reply-timeout=1000 \
+        --dest=org.kde.KWin /KWin org.kde.KWin.supportInformation 2>/dev/null || :)
+    if [ -z "$info" ]; then
+        return 1
+    fi
+    if printf '%s\n' "$info" | grep -qE 'Number of Screens: [1-9]'; then
+        return 0
+    fi
+    if printf '%s\n' "$info" | grep -qE 'Number of Screens: 0'; then
+        return 2
+    fi
+    return 1
+}
+
+stop=0
+trap 'stop=1' TERM INT HUP
+
+while [ "$stop" -eq 0 ] && session_alive; do
+    if shell_alive; then
+        break
+    fi
+    sleep "$boot_poll_sec"
+done
+
+if [ "$stop" -ne 0 ] || ! session_alive; then
+    exit 0
+fi
+
+rapid_failures=0
+last_spawn_ts=0
+
+while [ "$stop" -eq 0 ] && session_alive; do
+    if shell_alive; then
+        if [ "$last_spawn_ts" -gt 0 ]; then
+            now=$(date +%s)
+            if [ $((now - last_spawn_ts)) -ge "$rapid_uptime_sec" ]; then
+                rapid_failures=0
+            fi
+        fi
+        sleep "$poll_sec"
+        continue
+    fi
+
+    if ! kwin_alive || [ ! -S "$wayland_socket" ]; then
+        sleep "$boot_poll_sec"
+        continue
+    fi
+
+    # Wait for restarted KWin to advertise at least one screen to avoid the placeholder-screen exit race.
+    out_state=1
+    i=0
+    while [ "$stop" -eq 0 ] && session_alive && [ "$i" -lt "$output_wait_iters" ]; do
+        if shell_alive; then
+            break
+        fi
+        if kwin_alive && [ -S "$wayland_socket" ]; then
+            out_state=0
+            kwin_output_state || out_state=$?
+            if [ "$out_state" -eq 0 ]; then
+                break
+            fi
+        fi
+        i=$((i + 1))
+        sleep "$output_wait_sec"
+    done
+
+    if [ "$stop" -ne 0 ] || ! session_alive; then
+        exit 0
+    fi
+    if shell_alive || ! kwin_alive || [ ! -S "$wayland_socket" ]; then
+        continue
+    fi
+    if [ "$out_state" -eq 2 ]; then
+        sleep "$boot_poll_sec"
+        continue
+    fi
+
+    now=$(date +%s)
+    if [ "$last_spawn_ts" -gt 0 ]; then
+        if [ $((now - last_spawn_ts)) -lt "$rapid_uptime_sec" ]; then
+            rapid_failures=$((rapid_failures + 1))
+            if [ "$rapid_failures" -ge "$max_rapid" ]; then
+                log "plasmashell exited rapidly $rapid_failures times; stopping recovery"
+                exit 1
+            fi
+            backoff=$((1 << (rapid_failures - 1)))
+            if [ "$backoff" -gt "$max_backoff_sec" ]; then
+                backoff=$max_backoff_sec
+            fi
+            log "rapid exit #$rapid_failures; backing off ${backoff}s before respawn"
+            if [ "$backoff" -gt 0 ]; then
+                sleep "$backoff"
+            fi
+        else
+            rapid_failures=0
+        fi
+    fi
+
+    if [ "$stop" -ne 0 ] || ! session_alive; then
+        exit 0
+    fi
+    if shell_alive || ! kwin_alive || [ ! -S "$wayland_socket" ]; then
+        continue
+    fi
+
+    last_spawn_ts=$(date +%s)
+    log "plasmashell absent while $kwin_proc is active; respawning $plasmashell_bin"
+    (
+        set +u
+        export HOME="$home_dir"
+        export XDG_RUNTIME_DIR="$run_dir"
+        export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$run_dir/bus}"
+        if [ -f "$session_env" ] && [ -r "$session_env" ]; then
+            . "$session_env"
+        fi
+        if [ -f "$gpu_env" ] && [ -r "$gpu_env" ]; then
+            . "$gpu_env"
+        fi
+        export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+        export EGL_PLATFORM=wayland
+        export QT_QPA_PLATFORM=wayland
+        export QT_QUICK_CONTROLS_STYLE=org.kde.breeze
+        export QT_ENABLE_GLYPH_CACHE_WORKAROUND=1
+        export QT_QUICK_CONTROLS_MOBILE=true
+        export PLASMA_INTEGRATION_USE_PORTAL=1
+        export PLASMA_PLATFORM=phone:handset
+        export PLASMA_DEFAULT_SHELL=org.kde.plasma.mobileshell
+        export XDG_CONFIG_DIRS="$home_dir/.config/plasma-mobile:/etc/xdg${XDG_CONFIG_DIRS:+:$XDG_CONFIG_DIRS}"
+        if [ -f "$mode_file" ] && [ "$(cat "$mode_file" 2>/dev/null || :)" = gpu ] &&
+           command -v kreadconfig6 >/dev/null 2>&1 && command -v kwriteconfig6 >/dev/null 2>&1; then
+            if [ "$(kreadconfig6 --file kdeglobals --group QtQuickRendererSettings --key SceneGraphBackend 2>/dev/null || :)" = software ]; then
+                kwriteconfig6 --file kdeglobals --group QtQuickRendererSettings --key SceneGraphBackend --delete || :
+            fi
+        fi
+        exec "$plasmashell_bin" --no-respawn
+    ) >> "$session_log" 2>&1 &
+
+    sleep "$boot_poll_sec"
+done
