@@ -1190,9 +1190,12 @@ features:
         docs: [docs/126-nonroot-services.md]
       - text: 精确通话状态是系统 API：类型声明在 android/app/stubs，只给 javac（-sourcepath stubs -implicit:none），不进 APK。
         docs: [docs/126-nonroot-services.md]
+      - text: 电话服务只弱引用 PhoneStateListener：交给 listen() 后自己不留引用的，GC 后不再回调，登记却还在，通话列表从此是空的（X70 2026-12-23 12:02Z 起正是这样，那次 GC 没看到）。监听器要自己留着；tools/tests/test_android_listeners.py 查 android/app/src 里没有当场 new 了交出去的。
+        docs: [docs/126-nonroot-services.md]
     code:
       - android/app/src/com/rungic/services/
       - android/app/src/com/rungic/telephony/ShellCalls.java
+      - tools/tests/test_android_listeners.py
       - android/app/src/com/rungic/telephony/CallSlots.java
       - android/app/tests/CallSlotsTest.java
       - android/app/src/com/rungic/telephony/Dtmf.java

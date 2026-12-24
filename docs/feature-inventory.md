@@ -2618,6 +2618,7 @@ Agent 不靠点界面就能拿到合并日志、崩溃回溯、追踪、截图�
 - app_process 里的 Context 要先报 com.android.shell 再建，要是 com.android.shell 的应用 Context（从系统 Context 派生的留着包名 android），要是系统线程（否则读不到 SystemFeaturesCache）；Android 17 还要先调一次 WindowManagerGlobal（应用共享内存）。 [docs/126-nonroot-services.md](../docs/126-nonroot-services.md)
 - ActivityManager 不给 app_process 登记广播接收器，连粘性广播也回 null（不带调用方也一样）：电池改读 dumpsys battery，剪贴板后端收不到解锁广播。 [docs/126-nonroot-services.md](../docs/126-nonroot-services.md)
 - 精确通话状态是系统 API：类型声明在 android/app/stubs，只给 javac（-sourcepath stubs -implicit:none），不进 APK。 [docs/126-nonroot-services.md](../docs/126-nonroot-services.md)
+- 电话服务只弱引用 PhoneStateListener：交给 listen() 后自己不留引用的，GC 后不再回调，登记却还在，通话列表从此是空的（X70 2026-12-23 12:02Z 起正是这样，那次 GC 没看到）。监听器要自己留着；tools/tests/test_android_listeners.py 查 android/app/src 里没有当场 new 了交出去的。 [docs/126-nonroot-services.md](../docs/126-nonroot-services.md)
 
 文档：[docs/126-nonroot-services.md](../docs/126-nonroot-services.md)
 
