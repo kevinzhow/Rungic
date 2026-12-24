@@ -45,6 +45,14 @@ QtObject {
     readonly property color attentionFill: dark ? Qt.rgba(0.94, 0.72, 0.29, 0.10) : Qt.rgba(0.60, 0.36, 0, 0.08)
     readonly property color attentionLine: dark ? Qt.rgba(0.94, 0.72, 0.29, 0.35) : Qt.rgba(0.60, 0.36, 0, 0.35)
     readonly property color scrim: dark ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(0, 0, 0, 0.32)
+    // A paired phone's colour (Rungic Link with several phones): a mark beside the phone's name,
+    // never alone and never text. None is green, red or amber, which say online, danger, waiting.
+    // 3:1 or better on background, side, fill and fill2.
+    readonly property color phoneIndigo: dark ? "#8f98f2" : "#4a55c4"
+    readonly property color phoneMagenta: dark ? "#e282c6" : "#a63a86"
+    readonly property color phoneViolet: dark ? "#b896f2" : "#7a45c2"
+    readonly property color phoneCerulean: dark ? "#52bde3" : "#15799e"
+    readonly property color phoneSlate: dark ? "#9fadc6" : "#5a6a86"
 
     // ---- Type (px) ----
     // One family (the system's, Noto Sans and Noto Sans SC) plus a mono for keys and logs.
