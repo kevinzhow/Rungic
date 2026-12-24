@@ -11,15 +11,27 @@ proof is right send ours. A squatter on the port gets a random nonce and nothing
 service's own protocol, unchanged.
 
 proof(side) = HMAC-SHA256(token, LABEL + side + b'\\0' + name + b'\\0' + nc + ns).
+
+网关模式 (docs/129; RUNGIC_SERVICES_LINK names a unix socket of the gateway on another host): that socket
+instead of 127.0.0.1. Send {"service": name} and a newline, read one line back; after {"ok": true} the
+bytes go to the service on the phone through the phone's own connection (the gateway's phone_link.py),
+and the token's handshake above runs on them end to end, as on the phone. Without the variable nothing
+here changes.
+
+The screen over the cable (docs/129 §6): connect(..., port=N) is TCP on this host's 127.0.0.1:N, an
+`adb forward` to the service's port on the phone, and the same handshake, whatever else is configured.
 """
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import socket
 import struct
 
 TOKEN_FILE_ENV = 'RUNGIC_SERVICES_TOKEN_FILE'
+LINK_ENV = 'RUNGIC_SERVICES_LINK'
+REPLY_MAX = 1024
 HOST = '127.0.0.1'
 # Endpoint.port on the Android side (tools/tests/test_rungic_services.py checks they agree).
 PORTS = {'com.rungic.calls.v1': 24860, 'com.rungic.device.v1': 24861,
@@ -67,11 +79,60 @@ def handshake(sock, secret, name):
     sock.sendall(proof(secret, b'client', name, nc, ns))
 
 
-def connect(name, timeout, uid=None, refused='unexpected service identity'):
+def through_link(path, name, timeout):
+    """A unix socket to the gateway's phone link, opened to the service `name` (ConnectionRefusedError
+    with the gateway's reason when the phone cannot give it: not connected, service not running)."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(timeout)
+        sock.connect(path)
+        sock.sendall(json.dumps({'service': name}).encode() + b'\n')
+        line = b''
+        while not line.endswith(b'\n'):        # a byte at a time: what follows the line is the service's
+            part = sock.recv(1)
+            if not part or len(line) >= REPLY_MAX:
+                raise ConnectionError(f'{name}: the phone link closed without an answer')
+            line += part
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            raise ConnectionError(f'{name}: the phone link answered {line[:80]!r}') from None
+        if not isinstance(reply, dict) or reply.get('ok') is not True:
+            detail = reply.get('error') if isinstance(reply, dict) else None
+            message = detail.get('message') if isinstance(detail, dict) else detail
+            raise ConnectionRefusedError(f'{name}: {message or "refused"}')
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def connect(name, timeout, uid=None, refused='unexpected service identity', port=None):
     """A socket connected to the service `name` (its abstract socket name), ready for its protocol.
     uid: the server's uid required under root 授权 (None: not checked); `refused` is the message of
-    the PermissionError otherwise."""
+    the PermissionError otherwise. port: 127.0.0.1's port forwarded to the service (the cable); it
+    needs the token."""
     secret = token()
+    if port is not None:
+        if secret is None:
+            raise PermissionError(f'{name}: no services token for 127.0.0.1:{port}')
+        sock = socket.create_connection((HOST, port), timeout=timeout)
+        try:
+            handshake(sock, secret, name)
+        except BaseException:
+            sock.close()
+            raise
+        return sock
+    link = os.environ.get(LINK_ENV)
+    if link:
+        sock = through_link(link, name, timeout)
+        try:
+            if secret is not None:
+                handshake(sock, secret, name)
+        except BaseException:
+            sock.close()
+            raise
+        return sock
     if secret is not None:
         sock = socket.create_connection((HOST, PORTS[name]), timeout=timeout)
         try:

@@ -62,19 +62,27 @@ scrcpy 服务端（Shell 身份，APK 里的另一个 dex）◄─────�
   服务端写视频写到没人读的控制连接上，几秒后「Video socket send timeout」退出），H.264 经 SPS VUI 兜底规整后交给 `rsh_server_submit`（关键帧前补 SPS/PPS；队列达到 `MAX_QUEUED_FRAMES=4` 时丢弃积压帧并按 1 秒冷却请求新关键帧，避免链路拥塞时形成关键帧风暴），RDP 输入翻成 scrcpy 控制消息：
   左键 = 手指，右键 = 返回，中键 = 主屏幕，滚轮 = 滚动，扫描码 → KeyEvent，Unicode → 文字注入；F1 主屏幕、F2 返回、
   F3 最近任务、Esc 返回。账号、密码和证书与 rungic-remote 的 Host 相同。RemoteSurface 的「scrcpy 屏」后端发布后换掉它。
+  网关模式下（网关在另一台主机上）是同一个 rungic-android-host，另有自己的 Host、登录和端口，经数据线连手机的屏幕
+  端口：docs/129 §6。
 
 ## 3. 协议（docs/123 的增量，v1 内向后兼容）
 
 - **能力 `android`**：配对时列出但不默认勾选（`rungic-link pair` 单独问）；之后 `rungic-link allow <电脑> android` /
   `rungic-link deny <电脑> android`。停掉一项能力时这台电脑的所有连接断开，重连后就没有它。
+- 每个屏幕只要它自己那一项（2026-12-23 起）：Linux 桌面要 `desktop`，Android 要 `android`；`desktop.*` 和 rl-rdp/1 有其中
+  一项就能用，请求的是哪个屏幕再按那一项查。只有 `android` 的电脑（网关模式只给这一项，docs/129 §6）也能打开远程桌面里的
+  Android。之前 Android 要两项都有；G100 配对时默认勾了 `desktop`，实际变化小。
 - `desktop.screens` → `[{"id":"desktop","name":"我的桌面","kind":"linux"}, {"id":"android","name":"Android",
-  "kind":"android","state":…}]`；Android 只列给有 `android` 的电脑。`state`：`awake`、`asleep`（灭屏）、
+  "kind":"android","state":…}]`；Linux 桌面只列给有 `desktop`、而且网关有它（装了 rungic-remote）的电脑，Android 只列给有
+  `android` 的电脑。`state`：`awake`、`asleep`（灭屏）、
   `locked`（要 PIN、图案或密码的锁屏；滑动解锁算 awake）、`unavailable`（设备后端不答或没有这些操作：旧 APK）。
 - 推送 `{"event":"screens.state","screens":[{"id":"android","state":…}]}`：状态变了才推，只推给有 `android` 的电脑。
 - `desktop.session {screen:"android", profile:"lan"|"mesh"}` → 与 Linux 相同的 `username`、`password`、`certSha256`，
-  该档的 `width`/`height`（864×1920 / 720×1600），`scalePercent` 100，另给 `state`。服务端不在这里启动。
-- `rl-rdp/1 {"screen":"android","profile":…}`：没有 `android` 回 `not_granted`；网关先 `screen-start`，失败回
-  `unavailable`「Android 画面服务没有启动」；然后转到 3391。Android 屏不加 Linux 那边的亮屏租约（注入的输入就是
+  该档的 `width`/`height`（G100 864×1920 / 720×1600；网关模式按插着的手机的显示屏算，X70 872×1920 / 728×1600，
+  docs/129 §6），`scalePercent` 100，另给 `state`。服务端不在这里启动。没有 `android` 回 `not_granted`；`desktop` 的会话
+  在没有 rungic-remote 的网关上回 `not_found`。
+- `rl-rdp/1 {"screen":"android","profile":…}`：没有 `android` 回 `not_granted`（不要 `desktop`）；网关先 `screen-start`，失败回
+  `unavailable`「Android 画面服务没有启动」；然后转到 3391（网关模式：实例端口 + 1）。Android 屏不加 Linux 那边的亮屏租约（注入的输入就是
   Android 自己的用户活动）。`actions.log` 记 `android.view`。
 - `android.wake` → `{"state"}`：不开画面也能点亮（设备后端 `display-wake`）。
 - Mac 按当前连接的路径选 profile：组网（SwiftWire）用 `mesh`，其余 `lan`。
@@ -90,7 +98,8 @@ scrcpy 服务端（Shell 身份，APK 里的另一个 dex）◄─────�
 
 - 服务端的抽象 socket 对同一网络命名空间的所有进程可见（包括每个 Android 应用）：`peer_uids` 只放 root（独立网络时的
   转发进程、设备后端）和 uid 1000（共享网络时 Linux 的 tester），别的连接关掉、记一条警告，不算作观看者。
-- 服务端只在网关为一条已允许 `android` 的 rl-rdp 流请它时才启动，服务一位观看者后退出。
+- 服务端只在网关为一条已允许 `android` 的 rl-rdp 流请它时才启动，服务一位观看者后退出。网关模式下网关的主机经
+  `adb forward` 连手机屏幕端口（本机服务的 24863，要令牌握手），不 forward 抽象 socket（docs/129 §6）。
 - `screen-start` 只收固定的两档 profile；设备后端只接受 root、uid 1000 和 Rungic 应用的连接（不变；没有 root 时的
   连接方式见 docs/126）。
 - 安全窗口（FLAG_SECURE）保持黑色，不绕过（Shell 身份本来也建不了安全显示）。

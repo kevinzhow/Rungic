@@ -2,7 +2,9 @@
 """Device services and presentation use separate endpoints, with no retry or UI fallback.
 
 A future native backend may implement the same device contract. RUNGIC_DEVICE_SOCKET
-selects that backend; RUNGIC_PLATFORM_SOCKET remains an explicit legacy/test override.
+selects that backend; RUNGIC_PLATFORM_SOCKET remains an explicit legacy/test override. Its reserved
+value device-backend says there is no platform bridge beside this gateway (it runs on another host,
+docs/126 §11): every request, `status` included (docs/126 §6), goes to the device backend.
 """
 import json
 import os
@@ -13,6 +15,7 @@ import rungic_services
 
 UI_DEFAULT = '/mnt/android-wayland/platform.sock'
 DEVICE_DEFAULT = '\0com.rungic.device.v1'
+DEVICE_ONLY = 'device-backend'         # RUNGIC_PLATFORM_SOCKET: no platform bridge, only the device backend
 DEVICE_OPS = frozenset(('network-get', 'wifi', 'network-wifi', 'bluetooth', 'telephony',
                         'sms', 'container-memory', 'screen-timeout', 'desktop-boost', 'desktop-show',
                         'keyguard-key', 'device-status', 'screen-start', 'screen-stop', 'display-state',
@@ -28,6 +31,8 @@ class ResponseTooLarge(ValueError):
 
 def endpoint(data, ui_socket=None):
     ui = ui_socket or os.environ.get('RUNGIC_PLATFORM_SOCKET', UI_DEFAULT)
+    if ui == DEVICE_ONLY:
+        return os.environ.get('RUNGIC_DEVICE_SOCKET') or DEVICE_DEFAULT
     device = data.get('op') in DEVICE_OPS
     if data.get('op') == 'watch':
         topics = data.get('topics', ())

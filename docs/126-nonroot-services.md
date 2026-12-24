@@ -367,7 +367,7 @@ APK 在 `/data/local/tmp/rungic/services.apk`）：
 - 令牌怎么交到 Appine 里的网关（§10 的提议，要定）。网关在 Appine 里怎么装 `rungic-plasma-bridges` 的
   `rungic_services` 模块、怎么设 `RUNGIC_SERVICES_TOKEN_FILE`，跟 Appine 的打包一起定。
 - 平台的 `status` 在没有 App 时由设备后端回答；网关目前从平台桥取（`RUNGIC_PLATFORM_SOCKET`），网关在 Appine 里时
-  怎么配要一起定。
+  怎么配要一起定。网关在另一台主机上时用保留值 `RUNGIC_PLATFORM_SOCKET=device-backend`（§11）。
 - 固定端口 24860–24863 是本片选的，和仓库里已用的 127.0.0.1 端口（3390、3391、6152、27183、50123）不重。
 - §7 的每一条差别。
 
@@ -402,7 +402,7 @@ Android 的公开文档，没在 X70 上试过（未核）。
 
 助手被强行停止时交不到：2026-12-23 X70 上 `launcher.log` 记 `helper-token not delivered: IllegalStateException: Provider
 com.rungic.helper.grant unavailable`（`svc-ev/20261223T080045Z-x70-slot-tonegate/session-s15.txt`，08:00:51Z）。所以助手
-一侧还有 A 的那一步（`alice/rl-helper-app` 9f50d557）：
+一侧还有 A 的那一步（`apps/rungic_helper`）：
 
 - 助手经自己的 adb 起服务、或发现服务已在跑时，用 `Launcher token` 读出令牌存下（不进日志）。
 - 无线调试平时关着，只在启动、停止本机服务时打开。另外只有一种情况会打开：本机服务在跑而助手没有令牌，启动方式允许
@@ -411,3 +411,60 @@ com.rungic.helper.grant unavailable`（`svc-ev/20261223T080045Z-x70-slot-tonegat
   （`hlp-ev/20261223T085654Z-s3j-token.txt`）。
 - 没解决：「只用有线授权」时助手被强行停止，要到下一次 `start` 才拿到令牌。助手不打开无线调试；有线主机不知道助手缺
   令牌（`state` 不报这个，暂不改约定）。
+
+## 11. 网关在另一台主机上（第 0 步：只经数据线）
+
+2026-12-23，网关模式的第 0 步（设计稿 `20261223T081323Z-design.md`）。Kevin 2026-12-23 08:36Z 定：
+
+- X70 只在家里用，不进组网，网关的主机不开公网入口；
+- 插在网关的主机上时自动走数据线可以（第 1 步的助手）；
+- 网关模式、网关连接、登记三个词和设计稿 §11 的差别 1–5 批准。
+
+网关（kevinzhow/rungic-link 的 `gateway/`，照旧的程序）跑在手机插着的 Linux 主机上，不在手机里。这一步只经数据线：
+
+- 主机的 adb 把本机服务的四个端口（§3）转到主机自己的 127.0.0.1 上同样的端口；
+- 令牌从手机拷到网关实例的目录；
+- `rungic_services` 照常连 127.0.0.1、照常握手，网关的代码不用改。手机上什么都不改，也不对网络开端口。
+
+`tools/rungic_gateway.py`（在主机上，以普通用户运行；`--port N` 选实例，默认 47390）：
+
+- `forward SERIAL [--name NAME]`：四条 `adb forward --no-rebind tcp:2486x tcp:2486x`，`adb exec-out cat` 令牌文件
+  写进实例目录（0600，目录 0700，不打印、不进日志、不上命令行）。本机这些端口已被别的手机或程序占着就拒绝，什么都不动。
+- `check`：经转发和令牌请电话、设备、剪贴板各回一次自己的状态（和 `Launcher status` 一样的请求）。
+- `run [--name NAME]`：前台跑网关（放在 `systemd-run --user --scope` 里；这一步不装常驻单元）。还没 `forward` 时也能起，
+  先配对电脑；网关每次连本机服务时才读令牌。
+- `link pair|peers|status|forget …`：rungic-link 自己的命令，对这个实例。
+- `unforward SERIAL`：只删这个实例的转发，删令牌。身份和配好的电脑留着。
+- 跑的网关是 `packages/rungic-link` 固定的那个（`tools/pq.py source`，和镜像里的同一份），开发时是
+  `RUNGIC_LINK_SRC=<rungic-link 检出>` 的：见 docs/129 §5、§8。
+
+实例按端口分目录，都经 XDG 变量交给 rungic-link（`identity.Paths.from_env`），只设在它起的进程里：
+
+- 配置、身份、配好的电脑在 `$XDG_DATA_HOME/rungic-gateway/<端口>/config/rungic-link/`（`XDG_DATA_HOME` 默认是主目录的
+  `.local/share`），令牌和手机在 `…/<端口>/phone/`；
+- `actions.log` 在 `$XDG_STATE_HOME/rungic-gateway/<端口>/`，控制 socket 在 `$XDG_RUNTIME_DIR/rungic-gateway-<端口>/`；
+- 实例的 `config.json` 第一次写 `listen` `0.0.0.0`（没有容器的网络模式时网关默认只听回环，`gateway.default_listen`）、
+  端口和手机的型号，之后的改动保留；
+- 另设 `RUNGIC_SERVICES_TOKEN_FILE` 和 `RUNGIC_PLATFORM_SOCKET=device-backend`：这个保留值让所有请求（包括 §6 的
+  `status`，电池和网络从这里来）都去设备后端，主机上没有平台桥。局域网发现（`nsd-register`）因此回错误，网关记一行
+  照常运行。
+
+和 LXC 的网关（G100）互不影响：
+
+- 它的 `.config/rungic-link`、`rungic-link.service`、`/usr/lib/rungic-link`、`$XDG_RUNTIME_DIR/rungic-link.sock`
+  一个都不读不写；
+- 它的单元不设上面三个变量，没设时 ALPN、`rungic_services.connect` 的路径、`endpoint` 的分路、配对数字都照旧
+  （`tools/tests/test_rungic_gateway.py` 钉住）；
+- adb 照 `tools/rungic_wired.py`：先读服务器的版本（`host:version`），和本机 adb 不同就拒绝，从不起、停或重启主机的
+  adb 服务器。
+
+没装 rungic-remote 的网关配对时不给「远程桌面」这一项（网关的 `gateway.offered_grants`，G100 上装着，照旧全给）。
+
+限制：
+
+- 一台主机一台手机（主机的 127.0.0.1:24860–24863）；只在插着线时能用；
+- Linux 桌面、亮屏不灭、局域网发现没有；远程画面和剪贴板要主机上有 rungic-android-host 和 RemoteSurface Host（第二步）；
+- 主机拿着手机的令牌：谁管着主机，谁就能用这台手机的本机服务；
+- 实机：未测（2026-12-23 写这一节时）。
+
+第 1 步（网关模式：助手往外拨到网关的主机、登记、rungic-gateway install）见 docs/129。

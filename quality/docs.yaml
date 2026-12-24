@@ -151,4 +151,5 @@
 - {path: docs/126-nonroot-services.md, kind: reference, note: 没有 root 的手机上的 Rungic 安卓服务：以 Shell 身份运行、一条启动命令（Launcher）、客户端连接收在 Endpoint、Shell 下的通话（ShellCalls）、与 root 的差别和实机记录}
 - {path: docs/127-appine.md, kind: journal, note: 在 Appine（非 root 的 Linux 用户态应用）上跑 Rungic Plasma：上游（master db6f52ca）与补丁队列（PR 33 的 09–13，加 04–07）、构建、Rungic 移动壳容器、X70 实测（画面、输入、声音、journald、帧时间），硬件渲染的探测与剩下的路}
 - {path: docs/128-appine-experimental-deployment.md, kind: reference, note: 实验性 Appine GPU 部署与运维指南：非 root Appine + Virtio-GPU Venus + 嵌套 KWin（3.5x 手机缩放、watchdog）的边界、补丁队列（04–19）、APK 与 arm64 容器构建部署、验证回退与 X70 实测数据}
+- {path: docs/129-gateway-mode.md, kind: reference, note: 网关模式：网关在另一台 Linux 主机上，没有 root 的手机往外拨、登记、令牌和数据流的线上格式、rungic-gateway 命令、两边的代码和交给网关的环境}
 - {path: docs/research/termux-prefix-build.md, kind: reference, note: 固定 APK 与认证仓库的 Termux 前缀构建及重放；Android 配置待验}
