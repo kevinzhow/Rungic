@@ -4,9 +4,9 @@
  "source": "rungic-link",
  "version": "0.1.0",
  "git": "https://github.com/kevinzhow/rungic-link",
- "commit": "4bcce6e95310d3a65d76a95bd6cca2fdf65d95c5",
+ "commit": "21edac2bd8000685308f1bf810ba517155103fbb",
  "subdir": "gateway",
- "tree": "45733719ed585789d3c8a7d752b1d68aa5277963",
+ "tree": "9be1c06f49809102a90c50cf7954c0101fecda8c",
  "upstream": "https://github.com/kevinzhow/rungic-link",
  "licenses": "MIT (SPDX-License-Identifier in each file)",
  "files": {}

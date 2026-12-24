@@ -21,6 +21,12 @@ gateway (docs/124 §7.3): `clipboard-set {text, paste}` and `rotate` for the vie
 Same login and certificate as rungic-remote's Host (`~/.config/rungic-remote/host.json`), so
 `desktop.session {screen:"android"}` gives the viewer what it already knows how to use.
   rungic-android-host [--port 3391]
+
+网关模式 (docs/129 §6, `rungic-gateway screen-host` on the gateway's computer, the phone plugged in by USB):
+RUNGIC_ANDROID_HOST_CONFIG names this Host's own host.json, RUNGIC_REMOTE_HOST the RemoteSurface Host
+executable to load, and RUNGIC_SCREEN_CABLE the cable follower's cable.json: scrcpy is reached on the
+127.0.0.1 port it names (an `adb forward` to the phone's screen port, 24863) with the services token's
+handshake (RUNGIC_SERVICES_TOKEN_FILE), and not at all while the phone is not plugged in here.
 """
 import argparse
 import ctypes as C
@@ -35,8 +41,11 @@ import time
 from pathlib import Path
 
 log = logging.getLogger('rungic-android-host')
-HOST = Path.home() / '.local/share/remote-surface-host/current'
-CONFIG = Path.home() / '.config/rungic-remote/host.json'
+# The RemoteSurface Host install (RUNGIC_REMOTE_HOST: its executable, as rungic-remote takes it) and the login.
+HOST = (Path(os.environ['RUNGIC_REMOTE_HOST']).parents[1] if os.environ.get('RUNGIC_REMOTE_HOST')
+        else Path.home() / '.local/share/remote-surface-host/current')
+CONFIG = Path(os.environ.get('RUNGIC_ANDROID_HOST_CONFIG') or Path.home() / '.config/rungic-remote/host.json')
+CABLE_ENV = 'RUNGIC_SCREEN_CABLE'
 SOCKET = 'scrcpy_72756e67'      # AndroidScreen.SOCKET (docs/124)
 PORT = 3391
 CONTROL = 'rungic-android-host.sock'   # in $XDG_RUNTIME_DIR: the gateway's way in (docs/124 §7.3)
@@ -523,6 +532,10 @@ class Scrcpy:
 
     @staticmethod
     def connect():
+        if os.environ.get(CABLE_ENV):
+            # 网关模式: the adb forward to the phone's screen port, then the token's handshake (docs/129 §6)
+            import rungic_services
+            return rungic_services.connect(SOCKET, 15, port=cable_port(os.environ[CABLE_ENV]))
         if os.environ.get('RUNGIC_SERVICES_TOKEN_FILE'):
             # 有线/无线授权: 127.0.0.1 and the token's handshake, the device backend joins it to scrcpy
             # (rungic-plasma-bridges' rungic_services, docs/126 §3)
@@ -611,6 +624,20 @@ class Scrcpy:
                 s.close()
             except OSError:
                 pass
+
+
+def cable_port(path):
+    """The 127.0.0.1 port cable.json says leads to the phone's screen port; OSError when the phone is
+    not plugged in here (no picture can come: the viewer is told, not left waiting)."""
+    try:
+        found = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        found = None
+    screen = found.get('screen') if isinstance(found, dict) and found.get('serial') else None
+    port = screen.get('port') if isinstance(screen, dict) else None
+    if type(port) is not int or not 0 < port < 65536:
+        raise OSError('the phone is not plugged in here')
+    return port
 
 
 def is_text_key(text):

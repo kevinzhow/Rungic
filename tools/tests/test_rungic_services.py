@@ -151,6 +151,30 @@ def test_another_token_or_another_service_is_refused_before_the_client_proves_an
         assert port.done() == {'admitted': False, 'after_nonce': b''}
 
 
+# covers: desktop.rungic-link-gateway-mode/E8
+def test_the_screen_over_the_cable_is_the_forwarded_port_with_the_same_handshake(token_file, monkeypatch, tmp_path):
+    """docs/129 §6: connect(..., port=N) is 127.0.0.1:N (an adb forward to the phone's screen port), never
+    the service's own port or the phone link, and usable only after the service proved the token."""
+    name = 'scrcpy_72756e67'
+    monkeypatch.setenv(services.LINK_ENV, str(tmp_path / 'no-phone-link.sock'))
+    monkeypatch.setitem(services.PORTS, name, 1)
+    port = Port(real_service(TOKEN, name))
+    with services.connect(name, 5, port=port.port) as sock:
+        sock.sendall(b'video\n')
+        assert exactly(sock, 13) == b'{"ok": true}\n'
+    assert port.done() == {'admitted': True, 'request': b'video\n'}
+    port = Port(squatter)
+    with pytest.raises(PermissionError):
+        services.connect(name, 5, port=port.port)
+    assert len(port.done()['got']) == 32
+    monkeypatch.delenv(services.TOKEN_FILE_ENV)
+    closed = socket.create_server(('127.0.0.1', 0))
+    nobody = closed.getsockname()[1]
+    closed.close()
+    with pytest.raises(PermissionError, match='no services token'):          # before any connect
+        services.connect(name, 5, port=nobody)
+
+
 def test_an_empty_token_file_is_refused(tmp_path, monkeypatch):
     (tmp_path / 'token').write_bytes(b'\n')
     monkeypatch.setenv(services.TOKEN_FILE_ENV, str(tmp_path / 'token'))
