@@ -1,0 +1,239 @@
+From: clawd20130 <clawd20130@gmail.com>
+Date: Thu, 24 Dec 2026 11:52:07 +0900
+Subject: fix(kernel): run a RESOURCE_CREATE_BLOB command before the blob,
+ as Linux does
+
+Upstream branch fix/create-blob-cmd of clawd20130/appine, commit
+b42a4628844e0502d7a51f350390ce9b6b46bdf0 on master db6f52ca (the PR is
+not opened yet), rebased onto 09-15: in #33's create the pad and
+command checks replace its two zero checks at offsets 24 and 32, and the
+two tests use #33's harness in gpu_tests.rs (its fake host also records
+each submit, with how many creates came before it). Upstream the fix
+depends on neither 14 nor 15; here it comes after them. Drop this patch
+when the fix is merged upstream. The upstream commit message follows,
+without its test list and decisions.
+
+Mesa 26.2's Venus driver puts a command into RESOURCE_CREATE_BLOB (Mesa
+4e8595da "venus: let resource_create_blob wait for mem alloc"). Its
+vkAllocateMemory is queued on the Venus ring; when the blob of that
+memory is created (on vkMapMemory or export) before the ring has
+reached the allocation, vn_device_memory_bo_init encodes a 24-byte
+vkWaitRingSeqnoMESA and virtgpu_ioctl_resource_create_blob passes it as
+cmd_size and cmd. Mesa 26.1 sent the same wait as a separate EXECBUFFER
+first. The render node rejected any nonzero cmd_size or cmd with
+EINVAL, so such a vkMapMemory or export fails.
+
+Linux's virtio_gpu_resource_create_blob_ioctl copies the command
+(memdup_user, EFAULT if it cannot) and submits it to the file's context
+with virtio_gpu_cmd_submit, without a fence or buffers, before it
+creates the blob; the host runs the two in that order, so the memory
+exists when its blob is made. verify_blob requires a host-3D blob's
+cmd_size to be a multiple of 4 and ignores cmd when cmd_size is 0.
+
+- create checks that cmd_size is a multiple of 4 and at most
+  MAX_COMMAND (EXECBUFFER's bound), reads the command and submits it on
+  ring 0 without a fence or buffers before it creates the blob. A
+  command the kernel cannot read is EFAULT and reaches no host.
+- pad must still be 0 (Linux does not look at it; this kernel always
+  required it). cmd without cmd_size is ignored, as on Linux.
+- The Android host runs a submit and a create on one socket, one
+  request at a time (worker.c), so the order holds there too.
+- The kernel/files map notes it.
+
+Tested on this queue (09-13, 04-07, 14, 15, 16 on db6f52ca; K8, x86_64):
+- cargo test -p appine-kernel syscall::gpu_tests: 17 passed. With 15's
+  gpu.rs, create_blob_runs_its_command_before_the_blob fails (EINVAL
+  where Ok(0) is expected) and create_blob_rejects_bad_commands fails
+  (EINVAL where EFAULT is expected).
+- cargo test -p appine-kernel --lib: 991 passed, 2 failed
+  (dbt_cache::tests::mremap_dontunmap_unchanged_exec_preserves_ro_immutable_without_flush,
+  which also fails without 14-16, and
+  vfs::store::tests::checkpoints_run_in_the_background, a 10 s timing
+  check that fails now and then on this machine, on master too).
+- cargo fmt --all --check; cargo clippy -p appine-kernel --all-targets
+  -- -D warnings -A dead_code; cargo ndk -t arm64-v8a --platform 30
+  clippy --release -p appine-kernel -- -D warnings: clean.
+Not run: a device with this patch.
+
+Origin: vendor, https://github.com/clawd20130/appine/commit/b42a4628844e0502d7a51f350390ce9b6b46bdf0
+Forwarded: no
+Last-Update: 2026-12-24
+X-Rungic-Status: Pending [upstream branch clawd20130/appine fix/create-blob-cmd, PR not opened yet; drop when merged]
+X-Rungic-Tests: L1: cargo test -p appine-kernel syscall::gpu_tests (create_blob_runs_its_command_before_the_blob, create_blob_rejects_bad_commands); runtime: none yet (Mesa 26.2.4 Venus vkAllocateMemory + vkMapMemory on the X70, docs/127)
+X-Rungic-Docs: docs/127
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .agents/maps/kernel/files.md         |  4 +-
+ core/kernel/src/syscall/gpu.rs       | 14 ++++++-
+ core/kernel/src/syscall/gpu_tests.rs | 76 +++++++++++++++++++++++++++++++++++-
+ 3 files changed, 88 insertions(+), 6 deletions(-)
+
+diff --git a/.agents/maps/kernel/files.md b/.agents/maps/kernel/files.md
+index 8164cc4..433ed90 100644
+--- a/.agents/maps/kernel/files.md
++++ b/.agents/maps/kernel/files.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-12-16 (full mapping, 12 claims independently verified; 7 confirmed, 3 partial + 2 refuted counts/rules patched, 1 open question)
+ >
+-> Maintained: 2026-12-24 (targeted verification only since the full mapping; latest change: a render-node blob's size is rounded up to whole pages, as Linux does)
++> Maintained: 2026-12-24 (targeted verification only since the full mapping; latest change: a render-node RESOURCE_CREATE_BLOB's command is submitted to the context before the blob is created, as Linux does)
+ 
+ ## Responsibilities
+ 
+@@ -45,7 +45,7 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
+ 
+ - `openat2` rejects `O_CREAT|O_DIRECTORY` (`openat` skips `validate_create_flags` when `O_PATH` is set; `openat2` `>= 24` B zero-tail `open_how`, `RESOLVE_CACHED` rejects `O_CREAT|O_TRUNC|O_TMPFILE` -> `EAGAIN`). Both `openat` and `openat2` record read-only (`readable && !writable`) non-pseudo `FileKind::Regular` opens in `Task::last_ro_regular_fd` after `install_fd`. `open_path_with` uses single-walk `O_CREAT` fast path, checks `may_create_in_sticky` on existing targets, and defers `display_path` until success. `open_create_target` creates in mqueue/FUSE/store/overlay (`MAX_SYMLINKS = 40`). `open_tmpfile` supports store/tmpfs (`EOPNOTSUPP` on overlay/FUSE/pseudo post-perms). `memfd_create` enforces `PidNs::memfd_noexec_scope()`, `<= 249` B name (excl. NUL), `Store::create_memfd` (ephemeral inode, `Kernel::seals` cleaned on `evict_unlinked_tmpfs_for_released` / thread-exit/execve `evict_unlinked_tmpfs`).
+ - `reopen` (`OpenFd`) / `reopen_exe` (`OpenExe`) reopen `MessageQueue`, `Regular` (`clone_or_reopen`), `Pipe`, `FuseSnapshot`, `Host`, `HostOwned` (`dup_owned`); `OpenFd` memfd reopens clear `pseudo = false`. `open_store_with` checks `ELOOP`/`EISDIR`/`EROFS`/`NODEV`/`open_permission`/`bpf::check_device`/`O_NOATIME`/`O_DIRECT`/`ETXTBSY`/`break_leases`/CoW and dispatches `S_IFCHR` to `open_char_device`. `name_to_handle_at`/`open_by_handle_at` use 8 B store handles (unique 64-bit mount ID optional; init `CAP_DAC_READ_SEARCH`).
+-- `open_char_device` routes `5:0..2` (`ctty`/`ptmx`), `136:*` (`pts`), `226:128` (`Render`), `116:0/16/24/33` (`Alsa*`), `10:229` (`FuseDev`), `1:*` & `10:237` (`Device::from_rdev`). `RenderFile` runs Venus `open`/`create`/`import`/`submit` off-BKL via `cx.unlocked` and installs CLOEXEC `GpuFence` fds; `create` rounds a blob's size up to whole pages as Linux's `virtio_gpu_vram_create` does (the host blob, `RESOURCE_INFO` and the mmap bound use the rounded size, which must fit a u32). `AlsaPcmFile` (playback or capture by `Direction`) enforces `MAX_PLAYBACK_SUBSTREAMS = MAX_CAPTURE_SUBSTREAMS = 16`, asks `AudioBackend::capture_access` off-BKL before taking a capture slot (`EACCES` on Android without `RECORD_AUDIO`), serves capture through `READI_FRAMES`/`read(2)` (wrong direction `EINVAL`), `HwParams` refine/solve (6 formats, 1–2 ch, 8–192 kHz, 2–16 periods), mmap offset 0, off-BKL `AudioBackend` ops, and `mm::defer_audio_close` on `Drop`. `executing` scans `mm.exe`; `open_for_write` checks FUSE writable opens + non-pseudo writable files.
++- `open_char_device` routes `5:0..2` (`ctty`/`ptmx`), `136:*` (`pts`), `226:128` (`Render`), `116:0/16/24/33` (`Alsa*`), `10:229` (`FuseDev`), `1:*` & `10:237` (`Device::from_rdev`). `RenderFile` runs Venus `open`/`create`/`import`/`submit` off-BKL via `cx.unlocked` and installs CLOEXEC `GpuFence` fds; `create` rounds a blob's size up to whole pages as Linux's `virtio_gpu_vram_create` does (the host blob, `RESOURCE_INFO` and the mmap bound use the rounded size, which must fit a u32), and submits a `RESOURCE_CREATE_BLOB`'s command (a multiple of 4 bytes, at most `MAX_COMMAND`) on ring 0, without fence or buffers, before the create, as Linux's `virtio_gpu_resource_create_blob_ioctl` does. `AlsaPcmFile` (playback or capture by `Direction`) enforces `MAX_PLAYBACK_SUBSTREAMS = MAX_CAPTURE_SUBSTREAMS = 16`, asks `AudioBackend::capture_access` off-BKL before taking a capture slot (`EACCES` on Android without `RECORD_AUDIO`), serves capture through `READI_FRAMES`/`read(2)` (wrong direction `EINVAL`), `HwParams` refine/solve (6 formats, 1–2 ch, 8–192 kHz, 2–16 periods), mmap offset 0, off-BKL `AudioBackend` ops, and `mm::defer_audio_close` on `Drop`. `executing` scans `mm.exe`; `open_for_write` checks FUSE writable opens + non-pseudo writable files.
+ 
+ ## Dependencies (inbound / outbound)
+ 
+diff --git a/core/kernel/src/syscall/gpu.rs b/core/kernel/src/syscall/gpu.rs
+index c62907a..1d732c4 100644
+--- a/core/kernel/src/syscall/gpu.rs
++++ b/core/kernel/src/syscall/gpu.rs
+@@ -248,6 +248,7 @@ fn create(cx: &mut Cx<'_>, file: &RenderFile, arg: &Arg) -> SysResult {
+     let size = u64_at(&req, 16)
+         .checked_next_multiple_of(PAGE_SIZE)
+         .ok_or(Errno::EINVAL)?;
++    let len = u32_at(&req, 28) as usize;
+     let blob = u64_at(&req, 40);
+     // MAPPABLE alone unless the dma-buf switch is on; CROSS_DEVICE never.
+     let known = flags == BLOB_MAPPABLE || file.dmabuf && matches!(flags, BLOB_SHAREABLE | 3);
+@@ -255,12 +256,21 @@ fn create(cx: &mut Cx<'_>, file: &RenderFile, arg: &Arg) -> SysResult {
+         || !known
+         || size == 0
+         || size > u32::MAX as u64
+-        || u64_at(&req, 24) != 0
+-        || u64_at(&req, 32) != 0
++        || u32_at(&req, 24) != 0
++        || len > MAX_COMMAND
++        || !len.is_multiple_of(4)
+     {
+         return Err(Errno::EINVAL);
+     }
+     let ctx = file.context()?;
++    // Linux's virtio_gpu_resource_create_blob_ioctl submits the command to the context ahead of
++    // the create, without a fence or buffers. Venus puts there the wait for the ring that
++    // allocates the blob's memory.
++    if len != 0 {
++        let mut command = vec![0; len];
++        cx.read_user(UserSlice::new(u64_at(&req, 32), len), &mut command)?;
++        cx.unlocked(|| ctx.submit(0, &command, false, Vec::new()))?;
++    }
+     let id = file.next_id()?;
+     let made = cx.unlocked(|| ctx.create(id, blob, size, flags))?;
+     // Dropping `made` on an error releases the resource.
+diff --git a/core/kernel/src/syscall/gpu_tests.rs b/core/kernel/src/syscall/gpu_tests.rs
+index e69e0da..b35fd25 100644
+--- a/core/kernel/src/syscall/gpu_tests.rs
++++ b/core/kernel/src/syscall/gpu_tests.rs
+@@ -48,6 +48,10 @@ const SEEK_CUR: u32 = 1;
+ const SEEK_END: u32 = 2;
+ const PAGE: u64 = 4096;
+ 
++/// A submit to the fake host: its ring, command, whether it asked for a fence, its number of
++/// buffers, and how many creates came before it.
++type Submit = (u32, Vec<u8>, bool, usize, usize);
++
+ /// What the fake host was asked to do, and what it still holds.
+ #[derive(Default)]
+ struct Log {
+@@ -57,6 +61,7 @@ struct Log {
+     blobs: Mutex<Vec<u64>>,
+     /// The size of each create.
+     sizes: Mutex<Vec<u64>>,
++    submits: Mutex<Vec<Submit>>,
+     imports: AtomicUsize,
+     live_resources: AtomicUsize,
+     live_buffers: AtomicUsize,
+@@ -194,11 +199,14 @@ impl Context for FakeContext {
+ 
+     fn submit(
+         &self,
+-        _ring: u32,
+-        _command: &[u8],
++        ring: u32,
++        command: &[u8],
+         fence: bool,
+         buffers: Vec<Arc<dyn Resource>>,
+     ) -> Result<Option<OwnedFd>, Errno> {
++        let creates = self.log.created.lock().unwrap().len();
++        let submit = (ring, command.to_vec(), fence, buffers.len(), creates);
++        self.log.submits.lock().unwrap().push(submit);
+         let (read, write) = appine_hal::pipe_nonblock().map_err(Errno)?;
+         self.in_flight.lock().unwrap().push((buffers, write));
+         Ok(fence.then_some(read))
+@@ -1085,6 +1093,70 @@ fn create_blob_rejects_empty_and_oversized_blobs() {
+     });
+ }
+ 
++/// Mesa 26.2's Venus creates the blob of a VkDeviceMemory whose allocation may still be queued
++/// on its ring with a command in the create: a 24-byte vkWaitRingSeqnoMESA. Linux sends the
++/// command to the context ahead of the create, so the host has the memory when it makes the
++/// blob: no fence, no buffers. A command pointer without a size is ignored, as on Linux.
++#[test]
++fn create_blob_runs_its_command_before_the_blob() {
++    let command: Vec<u8> = (1..=24).collect();
++    with_guest(false, |cx, io, guests| {
++        let render = open_render(cx, io);
++        write(cx, io + 256, &command);
++        let mut req = blob();
++        req[28..32].copy_from_slice(&24u32.to_le_bytes());
++        req[32..40].copy_from_slice(&(io + 256).to_le_bytes());
++        write(cx, io, &req);
++        assert_eq!(
++            fs::ioctl(cx, render, VIRTGPU_RESOURCE_CREATE_BLOB, io),
++            Ok(0)
++        );
++        assert_eq!((u32_at(cx, io + 8), u32_at(cx, io + 12)), (1, 1));
++
++        req[28..32].copy_from_slice(&0u32.to_le_bytes());
++        write(cx, io, &req);
++        assert_eq!(
++            fs::ioctl(cx, render, VIRTGPU_RESOURCE_CREATE_BLOB, io),
++            Ok(0)
++        );
++        // ring, command, fence, buffers, creates before it
++        let submits = guests.log().submits.lock().unwrap().clone();
++        assert_eq!(submits, [(0, command, false, 0, 0)]);
++        assert_eq!(*guests.log().blobs.lock().unwrap(), [7, 7]);
++    });
++}
++
++/// A command whose size is not a multiple of 4 or is larger than an EXECBUFFER's, a nonzero pad,
++/// or a command the kernel cannot read fails before anything reaches the host.
++#[test]
++fn create_blob_rejects_bad_commands() {
++    const MAX_COMMAND: u32 = 1 << 20;
++    with_guest(false, |cx, io, guests| {
++        let render = open_render(cx, io);
++        write(cx, io + 256, &[0; 8]);
++        let cases = [
++            (0u32, 6, io + 256, Errno::EINVAL),
++            (0, MAX_COMMAND + 4, io + 256, Errno::EINVAL),
++            (1, 0, io + 256, Errno::EINVAL),
++            (1, 8, io + 256, Errno::EINVAL),
++            // In the unmapped first page.
++            (0, 8, 16, Errno::EFAULT),
++        ];
++        for (pad, cmd_size, cmd, errno) in cases {
++            let mut req = blob();
++            req[24..28].copy_from_slice(&pad.to_le_bytes());
++            req[28..32].copy_from_slice(&cmd_size.to_le_bytes());
++            req[32..40].copy_from_slice(&cmd.to_le_bytes());
++            write(cx, io, &req);
++            let result = fs::ioctl(cx, render, VIRTGPU_RESOURCE_CREATE_BLOB, io);
++            assert_eq!(result, Err(errno), "pad {pad}, cmd_size {cmd_size}");
++            assert_eq!(u32_at(cx, io + 8), 0);
++        }
++        assert!(guests.log().submits.lock().unwrap().is_empty());
++        assert!(guests.log().created.lock().unwrap().is_empty());
++    });
++}
++
+ /// What a guest file shares with the display bridge: the buffer, not a host fd.
+ pub(super) fn dma_buf_file(buffer: Arc<dyn SharedBuffer>, flags: u32) -> crate::fd::FileRef {
+     OpenFile::new(FileKind::DmaBuf(crate::dmabuf::DmaBuf::new(buffer)), flags)
