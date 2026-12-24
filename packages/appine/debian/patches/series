@@ -8,3 +8,4 @@ rungic/05-desktop-display-defaults.patch
 rungic/06-build-identity.patch
 rungic/07-alsa-capture.patch
 rungic/14-drm-ioctl-size.patch
+rungic/15-blob-size-roundup.patch

@@ -57,7 +57,7 @@ Origin: vendor, https://github.com/clawd20130/appine/commit/21ee893d875fe503dd43
 Forwarded: no
 Last-Update: 2026-12-24
 X-Rungic-Status: Pending [upstream branch clawd20130/appine fix/drm-ioctl-size, PR not opened yet; drop when merged]
-X-Rungic-Tests: L1: cargo test -p appine-kernel syscall::gpu_tests (create_blob_takes_a_larger_struct_like_a_kernel_without_its_new_fields, shorter_structs_read_as_zero_past_their_end, unknown_types_and_numbers_stay_enotty, and #33's); runtime: none yet (Ubuntu 26.04's Mesa 26.2.4 Venus in a Docker container on the X70, docs/127)
+X-Rungic-Tests: L1: cargo test -p appine-kernel syscall::gpu_tests (create_blob_takes_a_larger_struct_like_a_kernel_without_its_new_fields, shorter_structs_read_as_zero_past_their_end, unknown_types_and_numbers_stay_enotty, and #33's); runtime: X70 2026-12-24 02:10Z, APK f1bb06ff (14 without 15): Appine no longer logs the 56-byte RESOURCE_CREATE_BLOB as unimplemented, but Mesa 26.2.4's vkCreateInstance still fails until 15 (docs/127)
 X-Rungic-Docs: docs/127
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---

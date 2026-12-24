@@ -4,7 +4,7 @@
 
 ## 1. 上游与补丁队列
 
-`packages/appine/recipe.json` 固定 master `db6f52ca`（tree `45888318`，版本 `1.4.0+git20261223.db6f52ca`；2026-12-24 之前是 `b364ef16`）。上游 CI run 51337720316（Android 工作流，推送 master）正是用这个提交构建的调试包：产物 sha256:14d089b9…，APK sha256 5bc76e98…。补丁放在 `debian/patches/rungic/`，用 `tools/pq.py prepare/export appine` 维护（[71](71-upstream-patch-queue.md)）。series 的顺序是 09–13、04–07、14：先打上游 PR #33，再打我们自己的，最后是还没开 PR 的上游修正 14。09–13、04–07 与 X70 上的构建相同（§6），14 是之后加的。
+`packages/appine/recipe.json` 固定 master `db6f52ca`（tree `45888318`，版本 `1.4.0+git20261223.db6f52ca`；2026-12-24 之前是 `b364ef16`）。上游 CI run 51337720316（Android 工作流，推送 master）正是用这个提交构建的调试包：产物 sha256:14d089b9…，APK sha256 5bc76e98…。补丁放在 `debian/patches/rungic/`，用 `tools/pq.py prepare/export appine` 维护（[71](71-upstream-patch-queue.md)）。series 的顺序是 09–13、04–07、14、15：先打上游 PR #33，再打我们自己的，最后是还没开 PR 的上游修正 14、15。09–13、04–07 与 X70 上的构建 8edfe35c 相同（§6），14、15 是之后加的。
 
 | 补丁 | 内容 | 状态 |
 |---|---|---|
@@ -18,10 +18,13 @@
 | 06-build-identity | 包名后缀 `.rungic`，名称 "Appine (Rungic)"。我们的调试签名与上游 CI 不同，必须能并装 | Rungic 构建专用 |
 | 07-alsa-capture | 录音：ALSA 采集设备 `pcmC0D0c`（16 个子流，READI/read/mmap，Linux 的开始、溢出、暂停、排空规则），安卓端每个子流开一个 AAudio 输入流（VOICE_RECOGNITION）。清单声明 RECORD_AUDIO，但应用不弹授权框：没授权时打开设备返回 EACCES，在系统设置里给麦克风权限（或 `pm grant`）后下一次打开即生效。后台录音没做 | Pending；上游 PR #30 未合入 |
 | 14-drm-ioctl-size | 渲染节点的 DRM ioctl 按类型和编号找命令，参数按调用方的 `_IOC_SIZE` 和方向拷贝，与 Linux 的 `drm_ioctl` 相同：调用方的结构比内核的短，后面按 0 读；比内核的长，多出的字节不读也不写。原先只认请求号完全相同的 ioctl。Mesa 26.2 的头文件按 Linux 7.2 给 `drm_virtgpu_resource_create_blob` 加了 `blob_hints` 和 `pad2`（48 字节变 56 字节），Ubuntu 26.04 的 Mesa 26.2.4 Venus 发出的 `RESOURCE_CREATE_BLOB` 因此得到 ENOTTY，`vkCreateInstance` 报 VK_ERROR_OUT_OF_HOST_MEMORY。Venus 不设 `blob_hints`（为 0），忽略这两个字段与 7.2 之前的 Linux 相同 | Pending；上游分支 clawd20130/appine `fix/drm-ioctl-size`（21ee893d，基于 db6f52ca），PR 未开 |
+| 15-blob-size-roundup | 渲染节点把 blob 的大小向上取整到整页，与 Linux 的 `virtio_gpu_vram_create` 相同：宿主的 blob、`RESOURCE_INFO` 和 mmap 的上限都用取整后的大小，调用方结构里的大小不变；0 和取整后超过 u32 的大小仍是 EINVAL。原先不是 4096 倍数的大小一律 EINVAL。Mesa 26.2 去掉了 Venus 自己按 4096 取整的代码（a929ce62），只按 `VIRTGPU_PARAM_BLOB_ALIGNMENT` 取整（d546dcb2），Appine 对这个参数答 0，所以实例环按原大小 131268 字节（192 + 128 KiB + 4）申请。X70 上只打 14 的构建 f1bb06ff，`vkCreateInstance` 仍报 VK_ERROR_OUT_OF_HOST_MEMORY（2026-12-24 02:10Z），这正是建环失败时的返回值（读代码得出，手机上没追到这次 ioctl） | Pending；上游分支 clawd20130/appine `fix/blob-size-roundup`（16516f26，基于 db6f52ca），PR 未开 |
 
 09–13 是上游 PR #33（clawd20130/appine 的 `feat/venus-dmabuf-display`，head cabd324b，基于 db6f52ca）的 5 个提交，一个提交一条补丁，改动与上游相同；补丁头写明 PR 和提交号。#33 合入后删掉 09–13，04–07 不用动。
 
 14 是上游提交 21ee893d rebase 到 09–13 之后的版本：两者都改 `core/kernel/src/syscall/gpu.rs`，队列里的 14 还把 #33 的两个 PRIME 命令列进 `COMMANDS`，三个测试改用 #33 在 `gpu_tests.rs` 里的测试框架。#33 和这个修正谁后合入，谁就要在上游 rebase；修正合入后删掉 14。
+
+15 是上游提交 16516f26 rebase 到 09–14 之后的版本，测试同样改用 #33 的测试框架。上游的 15 不依赖 14，但两者和 #33 都改 `gpu.rs` 的 `create` 并新建 `gpu_tests.rs`，后合入的要 rebase。修正合入后删掉 15。
 
 已进上游、2026-12-24 从队列删掉的补丁（编号不再使用，04–07 不重新编号）：
 
