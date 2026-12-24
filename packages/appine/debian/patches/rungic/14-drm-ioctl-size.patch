@@ -1,0 +1,509 @@
+From: clawd20130 <clawd20130@gmail.com>
+Date: Thu, 24 Dec 2026 10:16:05 +0900
+Subject: fix(kernel): look up render-node ioctls by number, as drm_ioctl does
+
+Upstream branch fix/drm-ioctl-size of clawd20130/appine, commit
+21ee893d875fe503dd43e14e927ad62e3b2385c2 on master db6f52ca (the PR is
+not opened yet), rebased onto 09-13 (#33): COMMANDS also lists #33's
+DRM_PRIME_HANDLE_TO_FD and DRM_PRIME_FD_TO_HANDLE, whose export and
+import read and write their struct through Arg, and the three tests use
+#33's harness in gpu_tests.rs (its fake host also records blob ids).
+Drop this patch when the fix is merged upstream. The upstream commit
+message follows, without its test list and decisions.
+
+Ubuntu 26.04's Mesa 26.2.4 Venus driver failed vkCreateInstance with
+VK_ERROR_OUT_OF_HOST_MEMORY in a guest: its first
+DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB got ENOTTY. Mesa 26.2 took the
+uapi of Linux 7.2, which appended blob_hints and pad2 to struct
+drm_virtgpu_resource_create_blob (Linux 4c26e162947f "drm/virtio: Extend
+blob UAPI with deferred-mapping hinting", Mesa a4a007f3a17a), so the
+command is _IOWR('d', 0x4a, 56) = 0xc038644a. The render node compared
+whole command values and knew only the 48-byte 0xc030644a. Venus leaves
+blob_hints at 0 (virtgpu_ioctl_resource_create_blob in
+vn_renderer_virtgpu.c sets only the older fields). Mesa 26.1 (Alpine)
+still passes 48 bytes and worked.
+
+Linux's drm_ioctl() finds a command by its type and number alone and
+copies by the caller's _IOC_SIZE: the kernel struct is the larger of the
+caller's and the driver's size, the caller's bytes are copied in and the
+rest is zeroed, and after the handler the caller's size is copied back
+out, each only in a direction both commands have. A kernel before 7.2
+therefore ignores blob_hints and pad2 and hands them back unchanged; 7.2
+uses only their DEFER_MAPPING bit, which moves a mappable blob's host
+mapping from its creation to its first mmap.
+
+gpu::ioctl now does the same for every command it implements:
+- COMMANDS lists them and a request is matched on type and number.
+  Anything else is still ENOTTY, logged by the stub as before.
+- Handlers read and write their struct through Arg: what they read past
+  the caller's size is zero, what they write past it is dropped, and the
+  caller's bytes past the kernel's struct are not touched. A request of
+  the kernel's own size reads and writes exactly what it did before.
+- EXECBUFFER's 40-byte layout from before Linux 6.6's syncobjs, which had
+  its own constant, takes the same path.
+
+Tested on this queue (09-13, 04-07, 14 on db6f52ca; K8, x86_64):
+- cargo test -p appine-kernel --lib: 988 passed, 1 failed
+  (dbt_cache::tests::mremap_dontunmap_unchanged_exec_preserves_ro_immutable_without_flush,
+  which also fails without this patch: 985 passed, 1 failed). With
+  cabd324b's gpu.rs, two of the three new tests fail with ENOTTY; the
+  third (unknown commands are ENOTTY) passes there too.
+- cargo fmt --all --check; cargo clippy -p appine-kernel --all-targets
+  -- -D warnings -A dead_code; cargo ndk -t arm64-v8a --platform 30
+  clippy --release -p appine-kernel -- -D warnings: clean.
+Not run: a device with Mesa 26.2.
+
+Origin: vendor, https://github.com/clawd20130/appine/commit/21ee893d875fe503dd43e14e927ad62e3b2385c2
+Forwarded: no
+Last-Update: 2026-12-24
+X-Rungic-Status: Pending [upstream branch clawd20130/appine fix/drm-ioctl-size, PR not opened yet; drop when merged]
+X-Rungic-Tests: L1: cargo test -p appine-kernel syscall::gpu_tests (create_blob_takes_a_larger_struct_like_a_kernel_without_its_new_fields, shorter_structs_read_as_zero_past_their_end, unknown_types_and_numbers_stay_enotty, and #33's); runtime: none yet (Ubuntu 26.04's Mesa 26.2.4 Venus in a Docker container on the X70, docs/127)
+X-Rungic-Docs: docs/127
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .agents/maps/kernel/files.md         |   3 +-
+ core/kernel/src/syscall/gpu.rs       | 140 ++++++++++++++++++++++++++---------
+ core/kernel/src/syscall/gpu_tests.rs | 111 ++++++++++++++++++++++++++-
+ 3 files changed, 215 insertions(+), 39 deletions(-)
+
+diff --git a/.agents/maps/kernel/files.md b/.agents/maps/kernel/files.md
+index 8167f1d..16a9b01 100644
+--- a/.agents/maps/kernel/files.md
++++ b/.agents/maps/kernel/files.md
+@@ -5,7 +5,7 @@
+ >
+ > Verified: 2026-12-16 (full mapping, 12 claims independently verified; 7 confirmed, 3 partial + 2 refuted counts/rules patched, 1 open question)
+ >
+-> Maintained: 2026-12-23 (targeted verification only since the full mapping; latest change: ALSA capture `pcmC0D0c` (116:24) with `Direction`-keyed slot tables, `READI_FRAMES`/`read`, capture poll/drain rules and `AudioBackend::{capture_access, open_capture}`)
++> Maintained: 2026-12-24 (targeted verification only since the full mapping; latest change: render-node ioctls are found by type and number, and their arguments copied by the caller's size, as in `drm_ioctl`)
+ 
+ ## Responsibilities
+ 
+@@ -62,6 +62,7 @@ Owns open file descriptions (`OpenFile`, `FileKind`), descriptor tables (`FdTabl
+ - `open_path_with` must perform no irreversible mutation before a fallible VFS walk that may return `FUSE_RETRY`.
+ - `OpenFile` pins overlay `Hold`s and lower/retired `File`s until `Drop`; `FdTable::pipe_epoch` bumps on every fast-fd install/replace/close; `sync_fast_flags` tracks `O_NONBLOCK`/`O_ASYNC`.
+ - `StoreOpen::Reopened` re-checks full open permissions; `/proc/<pid>/fd` memfd reopens clear `pseudo = false`.
++- `gpu::ioctl` finds a command by type and number in `COMMANDS` and copies its argument by the caller's `_IOC_SIZE` and direction, as `drm_ioctl` does (`Arg`: zero past a shorter struct, bytes past a longer one untouched). Handlers read and write their struct only through `Arg::{get, put}`, not `get`/`put` at its address, and a new command must be listed in `COMMANDS`.
+ - `RenderFile` and `AlsaPcmFile` run all host backend calls off-BKL (`cx.unlocked` / `defer_audio_close`); `SharedRing` uses atomic byte ops for shared guest/RT access. `Kernel::seals` clears only when `evict_unlinked_tmpfs_for_released` (or thread-exit/execve `evict_unlinked_tmpfs`) reclaims closed unmapped memfd inodes.
+ 
+ ## Open questions
+diff --git a/core/kernel/src/syscall/gpu.rs b/core/kernel/src/syscall/gpu.rs
+index 72fa5e8..f0ce4f6 100644
+--- a/core/kernel/src/syscall/gpu.rs
++++ b/core/kernel/src/syscall/gpu.rs
+@@ -28,7 +28,32 @@ const VIRTGPU_RESOURCE_CREATE_BLOB: u32 = 0xc030644a;
+ const VIRTGPU_MAP: u32 = 0xc0106441;
+ const VIRTGPU_RESOURCE_INFO: u32 = 0xc0106445;
+ const VIRTGPU_EXECBUFFER: u32 = 0xc0406442;
+-const VIRTGPU_EXECBUFFER_V1: u32 = 0xc0286442;
++
++/// The commands above. As in Linux's `drm_ioctl`, a command is found by its type and number
++/// alone, and its argument is copied by the caller's size ([`Arg`]). uapi structs grow at the
++/// end, so a guest built with newer headers passes a larger struct (Mesa 26.2's
++/// RESOURCE_CREATE_BLOB has the blob_hints and pad2 of Linux 7.2), and an older one a smaller
++/// struct (EXECBUFFER before Linux 6.6's syncobjs).
++const COMMANDS: [u32; 12] = [
++    DRM_VERSION,
++    DRM_GET_CAP,
++    DRM_GEM_CLOSE,
++    DRM_PRIME_HANDLE_TO_FD,
++    DRM_PRIME_FD_TO_HANDLE,
++    VIRTGPU_GETPARAM,
++    VIRTGPU_GET_CAPS,
++    VIRTGPU_CONTEXT_INIT,
++    VIRTGPU_RESOURCE_CREATE_BLOB,
++    VIRTGPU_MAP,
++    VIRTGPU_RESOURCE_INFO,
++    VIRTGPU_EXECBUFFER,
++];
++/// `_IOC_DIR` and `_IOC_SIZE`; the rest of a command is its type and number.
++const IOC_DIR_SIZE_MASK: u32 = 0xc000_0000 | 0x3fff_0000;
++/// `_IOC_WRITE`: the argument is copied in.
++const IOC_IN: u32 = 1 << 30;
++/// `_IOC_READ`: the argument is copied back out.
++const IOC_OUT: u32 = 2 << 30;
+ 
+ /// DRM_CAP_PRIME's DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT.
+ const PRIME_IMPORT_EXPORT: u64 = 3;
+@@ -116,8 +141,48 @@ fn u64_at(bytes: &[u8], i: usize) -> u64 {
+     u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap())
+ }
+ 
+-fn version(cx: &Cx<'_>, arg: u64) -> SysResult {
+-    let mut v: [u8; 64] = get(cx, arg)?;
++/// A command's argument as `drm_ioctl` hands it to the driver: the caller's struct up to the size
++/// in the caller's command, zero past that, and written back only up to that size. Nothing is
++/// copied in, or out, unless both the caller's command and this kernel's have that direction.
++/// The caller's bytes past this kernel's struct are not touched, where `drm_ioctl` copies them in
++/// and back out unchanged (and fails if it cannot).
++struct Arg {
++    addr: u64,
++    copy_in: usize,
++    copy_out: usize,
++}
++
++impl Arg {
++    fn new(addr: u64, request: u32, cmd: u32) -> Self {
++        let size = (request >> 16 & 0x3fff) as usize;
++        let copied = |dir: u32| if request & cmd & dir != 0 { size } else { 0 };
++        Arg {
++            addr,
++            copy_in: copied(IOC_IN),
++            copy_out: copied(IOC_OUT),
++        }
++    }
++
++    fn get<const N: usize>(&self, cx: &Cx<'_>) -> Result<[u8; N], Errno> {
++        let mut b = [0u8; N];
++        let n = N.min(self.copy_in);
++        cx.read_user(UserSlice::new(self.addr, n), &mut b[..n])?;
++        Ok(b)
++    }
++
++    /// Writes `bytes` at `offset` in the struct, cut at the end of the caller's.
++    fn put<const N: usize>(&self, cx: &Cx<'_>, offset: usize, bytes: [u8; N]) -> Result<(), Errno> {
++        let n = N.min(self.copy_out.saturating_sub(offset));
++        if n == 0 {
++            return Ok(());
++        }
++        let addr = self.addr.checked_add(offset as u64).ok_or(Errno::EFAULT)?;
++        cx.write_user(UserSlice::new(addr, n), &bytes[..n])
++    }
++}
++
++fn version(cx: &Cx<'_>, arg: &Arg) -> SysResult {
++    let mut v: [u8; 64] = arg.get(cx)?;
+     v[..12].fill(0);
+     v[4..8].copy_from_slice(&1u32.to_le_bytes());
+     for (i, text) in [(16, &b"virtio_gpu"[..]), (32, b"0"), (48, b"Virtio GPU")] {
+@@ -128,15 +193,15 @@ fn version(cx: &Cx<'_>, arg: u64) -> SysResult {
+         }
+         v[i..i + 8].copy_from_slice(&(text.len() as u64).to_le_bytes());
+     }
+-    put(cx, arg, v)?;
++    arg.put(cx, 0, v)?;
+     Ok(0)
+ }
+ 
+-fn init(cx: &mut Cx<'_>, file: &RenderFile, arg: u64) -> SysResult {
++fn init(cx: &mut Cx<'_>, file: &RenderFile, arg: &Arg) -> SysResult {
+     if file.initializing.get() || file.context.borrow().is_some() {
+         return Err(Errno::EBUSY);
+     }
+-    let req: [u8; 16] = get(cx, arg)?;
++    let req: [u8; 16] = arg.get(cx)?;
+     let count = u32_at(&req, 0);
+     if count > 3 || u32_at(&req, 4) != 0 {
+         return Err(Errno::EINVAL);
+@@ -173,8 +238,8 @@ fn init(cx: &mut Cx<'_>, file: &RenderFile, arg: u64) -> SysResult {
+     Ok(0)
+ }
+ 
+-fn create(cx: &mut Cx<'_>, file: &RenderFile, arg: u64) -> SysResult {
+-    let mut req: [u8; 48] = get(cx, arg)?;
++fn create(cx: &mut Cx<'_>, file: &RenderFile, arg: &Arg) -> SysResult {
++    let mut req: [u8; 48] = arg.get(cx)?;
+     let flags = u32_at(&req, 4);
+     let size = u64_at(&req, 16);
+     let blob = u64_at(&req, 40);
+@@ -206,7 +271,7 @@ fn create(cx: &mut Cx<'_>, file: &RenderFile, arg: u64) -> SysResult {
+     };
+     req[8..12].copy_from_slice(&id.to_le_bytes());
+     req[12..16].copy_from_slice(&id.to_le_bytes());
+-    super::copy_result(cx, |cx| put(cx, arg, req))?;
++    super::copy_result(cx, |cx| arg.put(cx, 0, req))?;
+     if let Some(d) = &dmabuf {
+         file.handles.borrow_mut().insert(d.ino(), id);
+     }
+@@ -220,9 +285,8 @@ fn create(cx: &mut Cx<'_>, file: &RenderFile, arg: u64) -> SysResult {
+     Ok(0)
+ }
+ 
+-fn submit(cx: &mut Cx<'_>, file: &RenderFile, arg: u64, size: usize) -> SysResult {
+-    let mut req = [0u8; 64];
+-    cx.read_user(UserSlice::new(arg, size), &mut req[..size])?;
++fn submit(cx: &mut Cx<'_>, file: &RenderFile, arg: &Arg) -> SysResult {
++    let req: [u8; 64] = arg.get(cx)?;
+     let flags = u32_at(&req, 0);
+     let len = u32_at(&req, 4) as usize;
+     let handles = u32_at(&req, 24) as usize;
+@@ -259,8 +323,7 @@ fn submit(cx: &mut Cx<'_>, file: &RenderFile, arg: u64, size: usize) -> SysResul
+     if let Some(fence) = fence {
+         let f = OpenFile::new(FileKind::GpuFence(fence), oflags::O_RDONLY);
+         let fd = cx.install_fd(f, true)?;
+-        let out_addr = arg.checked_add(28).ok_or(Errno::EFAULT)?;
+-        if let Err(e) = super::copy_result(cx, |cx| put(cx, out_addr, fd.to_le_bytes())) {
++        if let Err(e) = super::copy_result(cx, |cx| arg.put(cx, 28, fd.to_le_bytes())) {
+             cx.fds_mut().close(fd)?;
+             return Err(e);
+         }
+@@ -269,8 +332,8 @@ fn submit(cx: &mut Cx<'_>, file: &RenderFile, arg: u64, size: usize) -> SysResul
+ }
+ 
+ /// DRM_IOCTL_PRIME_HANDLE_TO_FD: a new open file description of the handle's dma-buf.
+-fn export(cx: &mut Cx<'_>, file: &RenderFile, arg: u64) -> SysResult {
+-    let mut req: [u8; 12] = get(cx, arg)?;
++fn export(cx: &mut Cx<'_>, file: &RenderFile, arg: &Arg) -> SysResult {
++    let mut req: [u8; 12] = arg.get(cx)?;
+     let flags = u32_at(&req, 4);
+     if flags & !(oflags::O_CLOEXEC | oflags::O_RDWR) != 0 {
+         return Err(Errno::EINVAL);
+@@ -284,7 +347,7 @@ fn export(cx: &mut Cx<'_>, file: &RenderFile, arg: u64) -> SysResult {
+     let f = OpenFile::new(FileKind::DmaBuf(dmabuf), access);
+     let fd = cx.install_fd(f, flags & oflags::O_CLOEXEC != 0)?;
+     req[8..12].copy_from_slice(&fd.to_le_bytes());
+-    if let Err(e) = super::copy_result(cx, |cx| put(cx, arg, req)) {
++    if let Err(e) = super::copy_result(cx, |cx| arg.put(cx, 0, req)) {
+         cx.fds_mut().close(fd)?;
+         return Err(e);
+     }
+@@ -293,8 +356,8 @@ fn export(cx: &mut Cx<'_>, file: &RenderFile, arg: u64) -> SysResult {
+ 
+ /// DRM_IOCTL_PRIME_FD_TO_HANDLE: the file's handle for a dma-buf, imported into its context
+ /// the first time.
+-fn import(cx: &mut Cx<'_>, file: &RenderFile, arg: u64) -> SysResult {
+-    let mut req: [u8; 12] = get(cx, arg)?;
++fn import(cx: &mut Cx<'_>, file: &RenderFile, arg: &Arg) -> SysResult {
++    let mut req: [u8; 12] = arg.get(cx)?;
+     let dmabuf = {
+         let f = cx
+             .fds()
+@@ -333,26 +396,31 @@ fn import(cx: &mut Cx<'_>, file: &RenderFile, arg: u64) -> SysResult {
+         }
+     };
+     req[..4].copy_from_slice(&handle.to_le_bytes());
+-    super::copy_result(cx, |cx| put(cx, arg, req))?;
++    super::copy_result(cx, |cx| arg.put(cx, 0, req))?;
+     Ok(0)
+ }
+ 
+-pub(super) fn ioctl(cx: &mut Cx<'_>, file: &RenderFile, cmd: u32, arg: u64) -> SysResult {
++pub(super) fn ioctl(cx: &mut Cx<'_>, file: &RenderFile, request: u32, arg: u64) -> SysResult {
++    let cmd = COMMANDS
++        .into_iter()
++        .find(|c| c & !IOC_DIR_SIZE_MASK == request & !IOC_DIR_SIZE_MASK)
++        .unwrap_or(request);
++    let arg = Arg::new(arg, request, cmd);
+     match cmd {
+-        DRM_VERSION => version(cx, arg),
++        DRM_VERSION => version(cx, &arg),
+         // DRM_IOCTL_GET_CAP: PRIME only with the dma-buf switch; kernel syncobjs never.
+         DRM_GET_CAP => {
+-            let req: [u8; 16] = get(cx, arg)?;
++            let req: [u8; 16] = arg.get(cx)?;
+             let value = match u64_at(&req, 0) {
+                 5 if file.dmabuf => PRIME_IMPORT_EXPORT,
+                 5 | 0x13 | 0x14 => 0,
+                 _ => return Err(Errno::EINVAL),
+             };
+-            put(cx, arg + 8, value.to_le_bytes())?;
++            arg.put(cx, 8, value.to_le_bytes())?;
+             Ok(0)
+         }
+         VIRTGPU_GETPARAM => {
+-            let req: [u8; 16] = get(cx, arg)?;
++            let req: [u8; 16] = arg.get(cx)?;
+             let value: u32 = match u64_at(&req, 0) {
+                 1..=4 | 6 => 1,
+                 5 | 8 | 9 => 0,
+@@ -363,7 +431,7 @@ pub(super) fn ioctl(cx: &mut Cx<'_>, file: &RenderFile, cmd: u32, arg: u64) -> S
+             Ok(0)
+         }
+         VIRTGPU_GET_CAPS => {
+-            let req: [u8; 24] = get(cx, arg)?;
++            let req: [u8; 24] = arg.get(cx)?;
+             if u32_at(&req, 0) != VENUS || u32_at(&req, 4) != 0 {
+                 return Err(Errno::EINVAL);
+             }
+@@ -372,10 +440,10 @@ pub(super) fn ioctl(cx: &mut Cx<'_>, file: &RenderFile, cmd: u32, arg: u64) -> S
+             cx.write_user(UserSlice::new(u64_at(&req, 8), len), &caps[..len])?;
+             Ok(0)
+         }
+-        VIRTGPU_CONTEXT_INIT => init(cx, file, arg),
+-        VIRTGPU_RESOURCE_CREATE_BLOB => create(cx, file, arg),
++        VIRTGPU_CONTEXT_INIT => init(cx, file, &arg),
++        VIRTGPU_RESOURCE_CREATE_BLOB => create(cx, file, &arg),
+         VIRTGPU_MAP | VIRTGPU_RESOURCE_INFO => {
+-            let mut req: [u8; 16] = get(cx, arg)?;
++            let mut req: [u8; 16] = arg.get(cx)?;
+             let id = u32_at(&req, if cmd == VIRTGPU_MAP { 8 } else { 0 });
+             let (size, mappable) = {
+                 let gems = file.gems.borrow();
+@@ -392,16 +460,14 @@ pub(super) fn ioctl(cx: &mut Cx<'_>, file: &RenderFile, cmd: u32, arg: u64) -> S
+                 req[8..12].copy_from_slice(&(size as u32).to_le_bytes());
+                 req[12..].copy_from_slice(&2u32.to_le_bytes());
+             }
+-            put(cx, arg, req)?;
++            arg.put(cx, 0, req)?;
+             Ok(0)
+         }
+-        VIRTGPU_EXECBUFFER | VIRTGPU_EXECBUFFER_V1 => {
+-            submit(cx, file, arg, ((cmd >> 16) & 0xff) as usize)
+-        }
++        VIRTGPU_EXECBUFFER => submit(cx, file, &arg),
+         // The resource is released once no EXECBUFFER in flight or mmap holds it; a dma-buf
+         // keeps the host buffer.
+         DRM_GEM_CLOSE => {
+-            let req: [u8; 8] = get(cx, arg)?;
++            let req: [u8; 8] = arg.get(cx)?;
+             let id = u32_at(&req, 0);
+             let gem = file.gems.borrow_mut().remove(&id).ok_or(Errno::ENOENT)?;
+             if let Some(d) = &gem.dmabuf {
+@@ -409,10 +475,10 @@ pub(super) fn ioctl(cx: &mut Cx<'_>, file: &RenderFile, cmd: u32, arg: u64) -> S
+             }
+             Ok(0)
+         }
+-        DRM_PRIME_HANDLE_TO_FD if file.dmabuf => export(cx, file, arg),
+-        DRM_PRIME_FD_TO_HANDLE if file.dmabuf => import(cx, file, arg),
++        DRM_PRIME_HANDLE_TO_FD if file.dmabuf => export(cx, file, &arg),
++        DRM_PRIME_FD_TO_HANDLE if file.dmabuf => import(cx, file, &arg),
+         _ => {
+-            crate::stub::ioctl(cx, cmd, "virtio_gpu");
++            crate::stub::ioctl(cx, request, "virtio_gpu");
+             Err(Errno::ENOTTY)
+         }
+     }
+diff --git a/core/kernel/src/syscall/gpu_tests.rs b/core/kernel/src/syscall/gpu_tests.rs
+index 96f5390..e13b9ba 100644
+--- a/core/kernel/src/syscall/gpu_tests.rs
++++ b/core/kernel/src/syscall/gpu_tests.rs
+@@ -34,6 +34,8 @@ const VIRTGPU_RESOURCE_CREATE_BLOB: u32 = 0xc030644a;
+ const VIRTGPU_MAP: u32 = 0xc0106441;
+ const VIRTGPU_RESOURCE_INFO: u32 = 0xc0106445;
+ const VIRTGPU_EXECBUFFER: u32 = 0xc0406442;
++/// DRM_IOCTL_VIRTGPU_WAIT, which the render node does not implement.
++const VIRTGPU_WAIT: u32 = 0xc0086448;
+ const DMA_BUF_IOCTL_SYNC: u32 = 0x40086200;
+ const DMA_BUF_SET_NAME_B: u32 = 0x40086201;
+ const DMA_BUF_IOCTL_EXPORT_SYNC_FILE: u32 = 0xc0086202;
+@@ -51,6 +53,8 @@ const PAGE: u64 = 4096;
+ struct Log {
+     /// The flags of each create.
+     created: Mutex<Vec<u32>>,
++    /// The blob id of each create.
++    blobs: Mutex<Vec<u64>>,
+     imports: AtomicUsize,
+     live_resources: AtomicUsize,
+     live_buffers: AtomicUsize,
+@@ -158,8 +162,9 @@ impl FakeContext {
+ }
+ 
+ impl Context for FakeContext {
+-    fn create(&self, id: u32, _blob: u64, size: u64, flags: u32) -> Result<Blob, Errno> {
++    fn create(&self, id: u32, blob: u64, size: u64, flags: u32) -> Result<Blob, Errno> {
+         self.log.created.lock().unwrap().push(flags);
++        self.log.blobs.lock().unwrap().push(blob);
+         let memory = (flags & BLOB_MAPPABLE != 0).then(|| Memory::new(size as usize));
+         let share = flags & BLOB_SHAREABLE != 0 && !self.log.no_share.load(Ordering::SeqCst);
+         let shared = share.then(|| {
+@@ -920,6 +925,110 @@ fn scm_rights_passes_dma_bufs_between_processes() {
+     assert_eq!(guests.log().imports.load(Ordering::SeqCst), 1);
+ }
+ 
++/// `cmd` with another `_IOC_SIZE`.
++fn sized(cmd: u32, size: u32) -> u32 {
++    (cmd & !0x3fff_0000) | (size << 16)
++}
++
++/// The 48 bytes of a drm_virtgpu_resource_create_blob for a mappable host-3D blob of one page
++/// with blob id 7.
++fn blob() -> [u8; 48] {
++    let mut req = [0u8; 48];
++    req[..4].copy_from_slice(&2u32.to_le_bytes());
++    req[4..8].copy_from_slice(&BLOB_MAPPABLE.to_le_bytes());
++    req[16..24].copy_from_slice(&PAGE.to_le_bytes());
++    req[40..48].copy_from_slice(&7u64.to_le_bytes());
++    req
++}
++
++/// Mesa 26.2's RESOURCE_CREATE_BLOB has the 56-byte struct of Linux 7.2's uapi, which appended
++/// blob_hints and pad2. The kernel finds the command by its number and reads the 48 bytes it
++/// knows, as a kernel before 7.2 does: the blob and the handles are the same as with the 48-byte
++/// command, and the 8 bytes past them are left as they were.
++#[test]
++fn create_blob_takes_a_larger_struct_like_a_kernel_without_its_new_fields() {
++    let mut out = Vec::new();
++    for size in [48, 56] {
++        with_guest(false, |cx, io, guests| {
++            let render = open_render(cx, io);
++            let mut req = [0xa5; 56];
++            req[..48].copy_from_slice(&blob());
++            write(cx, io, &req);
++            let cmd = sized(VIRTGPU_RESOURCE_CREATE_BLOB, size);
++            assert_eq!(fs::ioctl(cx, render, cmd, io), Ok(0), "{size} bytes");
++            assert_eq!(*guests.log().created.lock().unwrap(), [BLOB_MAPPABLE]);
++            assert_eq!(*guests.log().blobs.lock().unwrap(), [7], "{size} bytes");
++            out.push(guest_bytes(cx, io, 56));
++        });
++    }
++    assert_eq!(out[1], out[0]);
++    assert_eq!(
++        out[1][8..16],
++        [1, 0, 0, 0, 1, 0, 0, 0],
++        "bo_handle and res_handle"
++    );
++    assert_eq!(out[1][48..], [0xa5; 8]);
++}
++
++/// A struct shorter than the kernel's reads as zero past its end, and nothing is written past it
++/// (drm_ioctl copies the caller's size into a zeroed struct and back out): a 40-byte
++/// RESOURCE_CREATE_BLOB, which stops before blob_id, creates blob 0 though the guest memory after
++/// it holds 7, and an EXECBUFFER of the 40-byte layout from before syncobjs does not see the
++/// nonzero bytes after it. Without `_IOC_READ` in the caller's command nothing is copied back.
++#[test]
++fn shorter_structs_read_as_zero_past_their_end() {
++    with_guest(false, |cx, io, guests| {
++        let render = open_render(cx, io);
++        write(cx, io, &blob());
++        let cmd = sized(VIRTGPU_RESOURCE_CREATE_BLOB, 40);
++        assert_eq!(fs::ioctl(cx, render, cmd, io), Ok(0));
++        assert_eq!((u32_at(cx, io + 8), u32_at(cx, io + 12)), (1, 1));
++        assert_eq!(u64_at(cx, io + 40), 7);
++
++        // _IOW: the kernel reads the struct but does not copy it back.
++        write(cx, io, &blob());
++        let write_only = VIRTGPU_RESOURCE_CREATE_BLOB & !0x8000_0000;
++        assert_eq!(fs::ioctl(cx, render, write_only, io), Ok(0));
++        assert_eq!(guest_bytes(cx, io, 48), blob());
++
++        let mut req = [0xff; 64];
++        req[..40].fill(0);
++        req[28..32].copy_from_slice(&(-1i32).to_le_bytes());
++        write(cx, io, &req);
++        let cmd = sized(VIRTGPU_EXECBUFFER, 40);
++        assert_eq!(fs::ioctl(cx, render, cmd, io), Ok(0));
++        assert_eq!(guest_bytes(cx, io + 40, 24), [0xff; 24]);
++        assert_eq!(*guests.log().blobs.lock().unwrap(), [0, 7]);
++    });
++}
++
++/// Only the type and number select a command: another type, or a number the render node does
++/// not implement, is ENOTTY whatever the size, and touches nothing.
++#[test]
++fn unknown_types_and_numbers_stay_enotty() {
++    with_guest(false, |cx, io, guests| {
++        let render = open_render(cx, io);
++        write(cx, io, &blob());
++        for cmd in [
++            // Type 'e' with RESOURCE_CREATE_BLOB's number, at both sizes.
++            0xc030654a,
++            0xc038654a,
++            VIRTGPU_WAIT,
++            sized(VIRTGPU_WAIT, 48),
++            // No virtio-gpu command has number 0x4c.
++            0xc030644c,
++        ] {
++            assert_eq!(
++                fs::ioctl(cx, render, cmd, io),
++                Err(Errno::ENOTTY),
++                "{cmd:#x}"
++            );
++        }
++        assert_eq!(guest_bytes(cx, io, 48), blob());
++        assert!(guests.log().created.lock().unwrap().is_empty());
++    });
++}
++
+ /// What a guest file shares with the display bridge: the buffer, not a host fd.
+ pub(super) fn dma_buf_file(buffer: Arc<dyn SharedBuffer>, flags: u32) -> crate::fd::FileRef {
+     OpenFile::new(FileKind::DmaBuf(crate::dmabuf::DmaBuf::new(buffer)), flags)
