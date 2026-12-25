@@ -89,10 +89,14 @@ RUN set -eux; \
 COPY appine/gpu-env /etc/plasma/gpu-env
 COPY appine/gpu-env-gpu /etc/plasma/gpu-env-gpu
 COPY appine/gpu-env-sw /etc/plasma/gpu-env-sw
+COPY appine/plasmashell /usr/local/bin/plasmashell
+COPY appine/plasmashellrc /etc/xdg/plasmashellrc
 COPY appine/rap-display-scale /usr/local/libexec/rap-display-scale
 COPY appine/rap-gpu-probe /usr/local/libexec/rap-gpu-probe
 COPY appine/rap-plasmashell-watchdog /usr/local/libexec/rap-plasmashell-watchdog
 COPY appine/rap-session-nosystemd /usr/local/libexec/rap-session-nosystemd
 COPY appine/pulse.pa /etc/plasma/pulse.pa
+RUN kwriteconfig6 --file /etc/xdg/kdeglobals --group General --key TerminalApplication qmlkonsole \
+ && kwriteconfig6 --file /etc/xdg/kdeglobals --group General --key TerminalService org.kde.qmlkonsole.desktop
 RUN mkdir -p /var/lib/rungic-host && head -c 256 /dev/urandom > /var/lib/rungic-host/audio-cookie && chown 1000:1000 /var/lib/rungic-host/audio-cookie && chmod 0600 /var/lib/rungic-host/audio-cookie
-RUN chmod 0755 /usr/local/libexec/rap-display-scale /usr/local/libexec/rap-gpu-probe /usr/local/libexec/rap-plasmashell-watchdog /usr/local/libexec/rap-session-nosystemd
+RUN chmod 0755 /usr/local/bin/plasmashell /usr/local/libexec/rap-display-scale /usr/local/libexec/rap-gpu-probe /usr/local/libexec/rap-plasmashell-watchdog /usr/local/libexec/rap-session-nosystemd

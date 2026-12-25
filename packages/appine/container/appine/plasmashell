@@ -1,0 +1,33 @@
+#!/bin/sh
+# Appine wrapper for plasmashell: in GPU mode, unset QSG_RHI_BACKEND so
+# plasmashell honors /etc/xdg/plasmashellrc (SceneGraphBackend=vulkan) while
+# child apps forked by plasmashell (without systemd) keep Qt Quick's OpenGL ES
+# (Zink) default and pre-warmed shader caches.
+set -eu
+
+real_bin=${RAP_PLASMASHELL_REAL:-/usr/bin/plasmashell}
+
+if [ -n "${RAP_PLASMASHELL_RHI:-}" ]; then
+    export QSG_RHI_BACKEND="$RAP_PLASMASHELL_RHI"
+elif [ -z "${QT_QUICK_BACKEND:-}" ]; then
+    mode=""
+    case "${RAP_GPU_MODE:-}" in
+        gpu|sw) mode=$RAP_GPU_MODE ;;
+    esac
+    if [ -z "$mode" ]; then
+        mode_file="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/rap-gpu-mode"
+        if [ -f "$mode_file" ] && [ -r "$mode_file" ]; then
+            IFS= read -r mode < "$mode_file" || :
+        fi
+    fi
+    if [ -z "$mode" ] &&
+       [ -c "${RAP_GPU_RENDER_NODE:-/dev/dri/renderD128}" ] &&
+       [ -f "${RAP_GPU_ICD:-/usr/local/share/vulkan/icd.d/virtio_icd.aarch64.json}" ]; then
+        mode=gpu
+    fi
+    if [ "$mode" = gpu ]; then
+        unset QSG_RHI_BACKEND
+    fi
+fi
+
+exec "$real_bin" "$@"
