@@ -49,6 +49,8 @@
     <string name="not_started_title">开机后本机服务没起来</string>
     <string name="not_started_text">系统没让 Rungic 助手开机自己启动。点「启动」现在就启动；要以后开机自己启动，在系统设置里允许 Rungic 助手自启动。</string>
     <string name="action_connect">启动</string>
+    <string name="gateway_stopped_title">网关连接断了</string>
+    <string name="gateway_stopped_text">系统没让 Rungic 助手自己恢复网关连接。点「启动」现在就恢复。</string>
     <string name="closing_title">正在停止本机服务…</string>
     <!-- 网关模式 (docs/129): the 网关连接 in the ongoing notification (no channel of its own). -->
     <string name="gateway_word">网关</string>

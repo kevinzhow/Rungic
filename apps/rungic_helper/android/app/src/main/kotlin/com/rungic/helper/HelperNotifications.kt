@@ -162,6 +162,23 @@ class HelperNotifications(private val context: Context) {
             .build())
     }
 
+    /** The system restarted the 网关连接 in the background and did not let it into the foreground (GatewayService). */
+    fun showGatewayStopped() {
+        val connect = PendingIntent.getForegroundService(context, REQUEST_GATEWAY_START,
+            Intent(context, GatewayService::class.java).setAction(GatewayService.ACTION_START),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        manager.notify(ID_GATEWAY_STOPPED, Notification.Builder(context, CHANNEL_ATTENTION)
+            .setSmallIcon(R.drawable.ic_helper)
+            .setContentTitle(context.getString(R.string.gateway_stopped_title))
+            .setContentText(context.getString(R.string.gateway_stopped_text))
+            .setStyle(Notification.BigTextStyle().bigText(context.getString(R.string.gateway_stopped_text)))
+            .setContentIntent(openApp())
+            .addAction(Notification.Action.Builder(null, context.getString(R.string.action_connect), connect).build())
+            .build())
+    }
+
+    fun hideGatewayStopped() = manager.cancel(ID_GATEWAY_STOPPED)
+
     fun hideAttention() = manager.cancel(ID_ATTENTION)
 
     fun updateOngoing(state: LinkState) = manager.notify(ID_ONGOING, ongoing(state))
@@ -174,6 +191,7 @@ class HelperNotifications(private val context: Context) {
         const val ID_ONGOING = 1
         const val ID_PAIRING = 2
         const val ID_ATTENTION = 3
+        const val ID_GATEWAY_STOPPED = 5      // 4: PairingPrompt
         const val KEY_PAIRING_CODE = "pairing_code"
         private const val CHANNEL_ONGOING = "ongoing"
         private const val CHANNEL_PAIRING = "pairing"
@@ -184,5 +202,6 @@ class HelperNotifications(private val context: Context) {
         private const val REQUEST_NOT_THIS_WIFI = 4
         private const val REQUEST_CONNECT = 5
         private const val REQUEST_WIFI_SETTINGS = 6
+        private const val REQUEST_GATEWAY_START = 8   // 7: PairingPrompt
     }
 }
