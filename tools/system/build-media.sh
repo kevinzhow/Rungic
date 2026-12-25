@@ -10,7 +10,9 @@ install -Dm755 "$M/media-bridge.py" /usr/bin/rungic-media-bridge
 install -Dm755 "$M/audio-route.py" /usr/bin/rungic-audio-route
 install -Dm755 "$M/audio-follow.py" /usr/bin/rungic-audio-follow
 install -Dm644 "$SRC/shared/platform/host_watch.py" /usr/lib/python3/dist-packages/rungic_host_watch.py
-install -Dm644 "$SRC/upstream/rungic-link/gateway/platform/rungic_platform_transport.py" /usr/lib/python3/dist-packages/rungic_platform_transport.py
+for f in rungic_platform_transport rungic_services; do
+    install -Dm644 "$SRC/upstream/rungic-link/gateway/platform/$f.py" "/usr/lib/python3/dist-packages/$f.py"
+done
 install -Dm755 "$SRC/shared/platform/wait-dbus.sh" /usr/libexec/rungic-wait-dbus
 g++ -std=gnu++20 -O2 -g1 -o /usr/bin/rungic-camera-source "$M/camera-source.cpp" \
     $(pkg-config --cflags --libs libpipewire-0.3 json-glib-1.0) -lyuv -pthread
