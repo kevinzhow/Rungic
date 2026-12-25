@@ -53,6 +53,8 @@
     <string name="not_started_title">The on-phone services did not start after the restart</string>
     <string name="not_started_text">The system did not let Rungic Helper start by itself. Tap \"Start\" to start them now; to have them start after the next restart, allow Rungic Helper to start automatically in the system settings.</string>
     <string name="action_connect">Start</string>
+    <string name="gateway_stopped_title">The gateway connection stopped</string>
+    <string name="gateway_stopped_text">The system did not let Rungic Helper bring the gateway connection back by itself. Tap \"Start\" to bring it back now.</string>
     <string name="closing_title">Stopping the on-phone services…</string>
     <!-- Gateway mode (docs/129): the gateway connection in the ongoing notification (no channel of its own). -->
     <string name="gateway_word">Gateway</string>

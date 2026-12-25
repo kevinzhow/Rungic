@@ -20,8 +20,9 @@ import android.util.Log
  *
  * It reconnects at once when the default network changes or the 本机服务's token changes; plugged in
  * (with USB debugging) it has the link try the cable, pulled while on the cable it reconnects.
- * Started by the app, after 登记, and at boot when a gateway is registered; nothing starts it
- * otherwise, so with no gateway nothing dials.
+ * Started by the app, after 登记, and at boot when a gateway is registered, and again by the system
+ * after its process died (START_STICKY; if Android then keeps it out of the foreground, a notification
+ * asks the user); nothing starts it otherwise, so with no gateway nothing dials.
  */
 class GatewayService : Service() {
     private lateinit var notifications: HelperNotifications
@@ -65,7 +66,18 @@ class GatewayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(HelperNotifications.ID_ONGOING, notifications.ongoing(HelperState.link), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        try {
+            startForeground(HelperNotifications.ID_ONGOING, notifications.ongoing(HelperState.link), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        } catch (e: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException: the system restarted this sticky service in
+            // the background after its process died, and Android does not let it back into the
+            // foreground by itself. Ask the user, rather than crash and be restarted (and crash) again.
+            Log.w(TAG, "not allowed back into the foreground", e)
+            if (intent?.action != ACTION_STOP && GatewaySettings(this).configured) notifications.showGatewayStopped()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        notifications.hideGatewayStopped()
         if (intent?.action == ACTION_STOP || !GatewaySettings(this).configured) {
             // The notification stays while HelperService still runs under it.
             stopForeground(STOP_FOREGROUND_REMOVE)
