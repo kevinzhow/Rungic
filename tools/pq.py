@@ -13,6 +13,8 @@ are cached in .work/sources/<name>/; packaging tools run from the pinned toolcha
   pq.py source NAME [--output DIR]
                               upstream + debian/ with every patch applied (quilt state kept):
                               the tree tools/build_on_device.py builds
+  pq.py pinned NAME           the same tree unpacked once per recipe, for this checkout's tools and tests to
+                              read in place (.work/build/pinned/); prints its path
   pq.py prepare NAME          .work/pq/NAME: git tree with one patch-queue commit per patch
                               (gbp pq import); edit there, then `export`
   pq.py export NAME           gbp pq export; our patches and series back into packages/NAME
@@ -23,6 +25,7 @@ are cached in .work/sources/<name>/; packaging tools run from the pinned toolcha
                               which tests cover which patch; --gaps: patches without any
 """
 import argparse
+import fcntl
 import functools
 import hashlib
 import json
@@ -106,12 +109,14 @@ def fetch_git(name, info, cache):
     tree hash; `git archive` makes the same source archive on each build host."""
     repo, commit = cache / 'repo.git', info['commit']
     tarball = cache / git_archive_name(name, info)
-    if tarball.exists():
+    if tarball.exists() and not repo.exists():      # a cache of the archive alone
         return cache
     if not repo.exists():
         subprocess.run(['git', 'init', '-q', '--bare', str(repo)], check=True)
     have = subprocess.run(['git', '-C', str(repo), 'cat-file', '-e', f'{commit}^{{commit}}'], capture_output=True)
     if have.returncode:
+        if tarball.exists():
+            return cache
         subprocess.run(['git', '-C', str(repo), 'fetch', '-q', '--depth=1', info['git'], commit], check=True)
     # Some upstream repositories embed dependencies as ordinary subtrees. Pin each subtree
     # independently without importing unrelated apps, generated caches or other dependencies.
@@ -120,6 +125,9 @@ def fetch_git(name, info, cache):
                           text=True, check=True).stdout.strip()
     if tree != info['tree']:
         raise SystemExit(f"{name}: commit {commit} has tree {tree}, recipe says {info['tree']}")
+    # After the check: a whole commit's archive is named by the commit only.
+    if tarball.exists():
+        return cache
     partial = tarball.with_suffix('.part')
     archive_ref, archive_options = commit, []
     if info.get('subdir'):
@@ -225,6 +233,24 @@ def source(name, output=None):
                                for line in series.read_text().splitlines()):
         docker(output, 'quilt', 'push', '-a', '-q', env=('QUILT_PATCHES=debian/patches',))
     return output
+
+
+def pinned(name):
+    """source(NAME) unpacked once per recipe and patch queue, for tools and tests that read a pinned
+    repository's files in place (packages/rungic-link): .work/build/pinned/NAME-<commit>-<hash of
+    packages/NAME>. A changed pin is a new folder. Needs the network only when the commit is not in
+    .work/sources yet; concurrent callers wait for the first one."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in (PACKAGES / name).rglob('*') if p.is_file()):
+        digest.update(f'{path.relative_to(PACKAGES)}\0{sha256(path)}\n'.encode())
+    tree = WORKSPACE / '.work/build/pinned' / f"{name}-{recipe(name)['commit'][:12]}-{digest.hexdigest()[:8]}"
+    if not tree.is_dir():
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        with open(tree.parent / f'{name}.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not tree.is_dir():
+                source(name, tree.with_name(tree.name + '.new')).rename(tree)
+    return tree
 
 
 def gbp_stub(name, tree):
@@ -390,7 +416,7 @@ def test_matrix(selected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
-    for command in ('fetch', 'prepare', 'export'):
+    for command in ('fetch', 'pinned', 'prepare', 'export'):
         sub.add_parser(command).add_argument('name')
     p = sub.add_parser('source')
     p.add_argument('name')
@@ -406,6 +432,8 @@ def main():
     args = parser.parse_args()
     if args.command == 'fetch':
         print(fetch(args.name))
+    elif args.command == 'pinned':
+        print(pinned(args.name))
     elif args.command == 'source':
         print(source(args.name, args.output))
     elif args.command == 'prepare':
