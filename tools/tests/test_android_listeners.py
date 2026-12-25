@@ -8,14 +8,19 @@ docs/126 §5; the gateway's log at 12:53Z and 12:59Z)."""
 import re
 from pathlib import Path
 
+import pq
+
 ROOT = Path(__file__).resolve().parents[2]
 INLINE = re.compile(r'\.(?:listen|registerTelephonyCallback)\s*\([^;]*?\bnew\s+(?:PhoneStateListener|TelephonyCallback)\b',
                     re.S)
 
 
 def test_no_telephony_listener_is_handed_over_without_a_reference_kept():
-    found = [str(path.relative_to(ROOT)) for path in sorted((ROOT / 'android/app/src').rglob('*.java'))
-             if INLINE.search(path.read_text(encoding='utf-8'))]
+    # The app's own classes, and the phone services compiled into the APK with them.
+    sources = [path for folder in (ROOT / 'android/app/src', pq.pinned('rungic-link') / 'services/src')
+               for path in sorted(folder.rglob('*.java'))]
+    assert any(path.name == 'ShellCalls.java' for path in sources)
+    found = [str(path) for path in sources if INLINE.search(path.read_text(encoding='utf-8'))]
     assert found == []
 
 

@@ -13,7 +13,9 @@ import uuid
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'shared/platform'))
+sys.path.insert(0, str(ROOT / 'tools'))
+import pq
+sys.path.insert(0, str(pq.pinned('rungic-link') / 'gateway/platform'))
 import rungic_platform_transport as transport
 
 

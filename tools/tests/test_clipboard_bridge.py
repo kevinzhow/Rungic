@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+import pq
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'shared/platform/clipboard.py'
 
@@ -218,7 +220,8 @@ class Desktop:
         if linux_text is not None:
             (self.clip / 'value').write_bytes(linux_text.encode())
         env = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}', TEST_CLIP=str(self.clip),
-                   TEST_CLIPBOARD_SOCKET=backend.name)
+                   TEST_CLIPBOARD_SOCKET=backend.name,
+                   PYTHONPATH=str(pq.pinned('rungic-link') / 'gateway/platform'))        # rungic_services
         if shell:
             env['TEST_PEER_IS_SHELL'] = '1'
         self.process = subprocess.Popen([sys.executable, '-c', BOOT, str(SCRIPT)], env=env,

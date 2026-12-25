@@ -8,26 +8,31 @@ Rungic Link（电脑和手机配对后，在电脑上看和发短信、接打电
 
 ## 网关的安装
 
-- `packages/rungic-link/recipe.json` 固定 rungic-link 的一个提交，只取它的 `gateway/` 子目录，按子目录的树哈希核对
-  （和 rungic-cua 取上游的做法相同，见 [71](71-upstream-patch-queue.md)）。
+- `packages/rungic-link/recipe.json` 固定 rungic-link 的一个提交，按整个提交的树哈希核对，取出时去掉用不到的 `app/`、`helper/`、
+  `relay/` 等（`exclude`；和 rungic-cua 取上游的做法相同，见 [71](71-upstream-patch-queue.md)）。Rungic 用的 rungic-link 代码都从
+  这一处来：镜像里的网关、Rungic APK 里的安卓服务（`services/`）、Linux 这边的客户端（`gateway/platform/`）。本仓库不留副本。
 - rungic-agent-screen 把它列为 `upstream`，`build.sh` 用它的 `install.sh` 装到 `/usr`：`bin/rungic-link`、
   `bin/rungic-link-client`、`lib/rungic-link/rungic_link/*.py`、用户单元 `lib/systemd/user/rungic-link.service`
-  （不启用：配对电脑要用户自己打开）。装到的位置和拆分前由 `agent/workspace/CMakeLists.txt` 装的相同。
-- 升级网关：rungic-link 合并后，把 recipe 的 `commit` 和 `tree`（`git rev-parse <提交>:gateway`）换成新的。
+  （不启用：配对电脑要用户自己打开）。装到的位置和拆分前由 `agent/workspace/CMakeLists.txt` 装的相同。网关先用自己带的
+  `lib/rungic-link/platform/`（平台桥的传输、本机服务的客户端、通话音频），不再用别的包装的同名文件；同一个提交，内容相同。
+- 升级：rungic-link 合并后，把 recipe 的 `commit` 和 `tree`（`git rev-parse <提交>^{tree}`）换成新的。APK、
+  rungic-plasma-bridges、rungic-agent-screen、rungic-voice-agent 一起跟着换（三个包都把它列为 `upstream`，固定的提交变了就重编）。
+- 源码第一次要联网取，之后在 `.work/sources/rungic-link`，断网也能编。测试和工具用 `tools/pq.py pinned rungic-link` 取到解开的目录。
+- 同时改两边时：先在 rungic-link 合并，再在这里换提交。
 
 ## 网关用到的 Rungic 部件
 
-网关按 Rungic 镜像装好的位置找这些部件（rungic-link 的 `gateway/rungic_link/backends.py`）；在那边开发和测试时用
-`RUNGIC_SRC=<Rungic 检出>` 指向本仓库的源码。
+“源码”一列写 rungic-link 的，在 [kevinzhow/rungic-link](https://github.com/kevinzhow/rungic-link) 里，按固定的提交编进 Rungic 的包和 APK；
+其余在本仓库。
 
-| 部件 | 本仓库 | 装在 |
+| 部件 | 源码 | 装在 |
 | --- | --- | --- |
-| 平台桥的传输 `rungic_platform_transport` | `shared/platform/` | rungic-plasma-bridges，Python 的 dist-packages |
-| 不 root 的手机上的本机服务的客户端 `rungic_services`（[126](126-nonroot-services.md)） | `shared/platform/` | rungic-plasma-bridges，Python 的 dist-packages |
-| 短信、电话、设备状态、NSD、文件：AndroidSmsBridge、CallDaemon、InCallBridge、AndroidNsdBridge、DeviceDaemon、SharedFiles | `android/` | Rungic APK |
-| 通话音频 `cellular_audio` | `agent/assistant/` | `/usr/lib/rungic-voice-agent` |
+| 平台桥的传输 `rungic_platform_transport` | rungic-link `gateway/platform/` | rungic-plasma-bridges，Python 的 dist-packages（给系统里的其他服务）；网关自己那份在 `/usr/lib/rungic-link/platform` |
+| 不 root 的手机上的本机服务的客户端 `rungic_services`（[126](126-nonroot-services.md)） | rungic-link `gateway/platform/` | 同上 |
+| 短信、电话、设备状态、NSD、文件：AndroidSmsBridge、CallDaemon、InCallBridge、AndroidNsdBridge、DeviceDaemon、SharedFiles | rungic-link `services/`；InCallBridge、AndroidNsdBridge 在 `android/` | Rungic APK |
+| 通话音频 `cellular_audio` | rungic-link `gateway/platform/` | `/usr/lib/rungic-voice-agent`；网关自己那份在 `/usr/lib/rungic-link/platform` |
 | 远程桌面 `rungic-remote` | `agent/workspace/rungic-remote` | `/usr/bin` |
-| Android 屏的 Host `rungic-android-host`（[124](124-android-screen.md)） | `agent/workspace/rungic-android-host` | `/usr/libexec`，用户单元 |
+| Android 屏的 Host `rungic-android-host`（[124](124-android-screen.md)） | rungic-link `gateway/platform/`；用户单元在 `agent/workspace/` | `/usr/libexec`，用户单元 |
 | 局域网的端口转发（pasta，[116](116-own-network.md)） | `shared/platform/own-network.py` | `/usr/libexec/rungic-own-network` |
 
 反过来，Agent 应用的“连接电脑”页（`agent/assistant/app/qml/LinkPairPage.qml`、`LinkComputerPage.qml`、`link.js`，语音服务里的 Link* 方法，测试 `tools/tests/test_link_pair_page.py`）用装好的网关的 `rungic_link/pairing_page.py`（`/usr/lib/rungic-link`）。
@@ -62,10 +67,12 @@ Rungic Link（电脑和手机配对后，在电脑上看和发短信、接打电
 - `sudo systemctl enable --now rungic-link-mesh.service`。改网关端口后 2 秒内跟上。
 - `tools/tests/test_rungic_link_mesh.py`：用假的 `/proc` 判断三种情况和目标地址；服务跟随 Agent 重启、端口变化、
   网关不在，转发进程自行退出后 30 秒再试；转发原样传 300 KB 随机字节，后端不在时关闭该连接；命名空间对不上时不进入；
-  安装方式与默认不启用。`tools/tests/test_rungic_android_host.py`：Android 屏的 Host（见 [124](124-android-screen.md)）。
+  安装方式与默认不启用。
+- `tools/tests/test_rungic_link_pin.py`：在固定的提交上跑 rungic-link 自己的安卓服务测试（`services/test.sh`）和 Android 屏的 Host、
+  本机服务的客户端、通话音频、`rungic-gateway` 的测试；核对三个包装的就是固定的那些文件，本仓库没有它们的副本。
 
 ```sh
-.work/venv/bin/python -m pytest -q -p no:cacheprovider tools/tests/test_rungic_link_mesh.py tools/tests/test_rungic_android_host.py tools/tests/test_own_network.py
+.work/venv/bin/python -m pytest -q -p no:cacheprovider tools/tests/test_rungic_link_mesh.py tools/tests/test_rungic_link_pin.py tools/tests/test_own_network.py
 ```
 
 ### 实机验收（未做）

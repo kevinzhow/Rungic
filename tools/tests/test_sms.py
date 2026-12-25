@@ -11,7 +11,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-sys.path.insert(0, str(ROOT / 'shared/platform'))
+import pq
+LINK = pq.pinned('rungic-link')
+sys.path.insert(0, str(LINK / 'gateway/platform'))
 import contracts
 
 
@@ -98,8 +100,8 @@ def test_real_java_validation_and_multipart_state(tmp_path):
     if not (javac and java):
         pytest.skip('JDK required')
     subprocess.run([javac, '-encoding', 'UTF-8', '-d', str(tmp_path),
-                    str(ROOT / 'android/app/src/com/rungic/plasma/SmsState.java'),
-                    str(ROOT / 'android/app/src/com/rungic/plasma/ContactNames.java'),
+                    str(LINK / 'services/src/com/rungic/plasma/SmsState.java'),
+                    str(LINK / 'services/src/com/rungic/plasma/ContactNames.java'),
                     str(ROOT / 'tools/tests/SmsStateDriver.java')], check=True)
     result = subprocess.run([java, '-cp', str(tmp_path), 'com.rungic.plasma.SmsStateDriver'],
                             text=True, capture_output=True, check=True)

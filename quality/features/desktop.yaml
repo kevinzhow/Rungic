@@ -497,7 +497,7 @@ features:
       - shared/platform/clipboard.py
       - desktop/rungic-plasma-clipboard.service
       - system/android-clipboard
-      - android/app/src/com/rungic/clipboard/ClipboardDaemon.java
+      - packages/rungic-link/recipe.json
       - android/app/src/com/rungic/plasma/AndroidClipboardBridge.java
       - packages/wl-clipboard/
       - tools/deploy_clipboard.py
@@ -822,8 +822,7 @@ features:
       - packaging/rungic-plasma-bridges/postinst
       - system/rungic-plasma
       - system/network-manager.conf
-      - android/app/src/com/rungic/plasma/AndroidNetworkBridge.java
-      - android/app/src/com/rungic/wifi/RootWifi.java
+      - packages/rungic-link/recipe.json
     docs:
       - docs/research/32-network-integration.md
       - docs/73-reduce-upstream-changes.md
@@ -863,8 +862,7 @@ features:
       - desktop/rungic-plasma-bluetooth.service
       - system/bluetooth.conf
       - packages/kf6-bluez-qt/
-      - android/app/src/com/rungic/plasma/AndroidBluetoothBridge.java
-      - android/app/src/com/rungic/bluetooth/RootBluetooth.java
+      - packages/rungic-link/recipe.json
     docs: [docs/73-reduce-upstream-changes.md]
 
   - id: desktop.cellular
@@ -892,7 +890,7 @@ features:
       - desktop/rungic-plasma-modem.service
       - system/modem-manager.conf
       - system/android-calls
-      - android/app/src/com/rungic/plasma/AndroidTelephonyBridge.java
+      - packages/rungic-link/recipe.json
     docs: [docs/73-reduce-upstream-changes.md]
 
   - id: desktop.sms
@@ -919,12 +917,8 @@ features:
       - text: 短号受系统或运营商限制。接口受理、无线电发出、送达回执与客服回复是不同证据。
         docs: [docs/107-android-sms.md]
     code:
-      - android/app/src/com/rungic/plasma/SmsCallbacks.java
-      - android/app/src/com/rungic/plasma/SystemProvider.java
+      - packages/rungic-link/recipe.json
       - tools/tests/android_device/
-      - android/app/src/com/rungic/plasma/AndroidSmsBridge.java
-      - android/app/src/com/rungic/plasma/SmsState.java
-      - android/app/src/com/rungic/plasma/ContactNames.java
       - android/app/src/com/rungic/plasma/SmsIntents.java
       - android/sms-tests/SmsIntentDriver.java
       - android/sms-tests/SmsReceiptDriver.java
@@ -966,24 +960,18 @@ features:
       - text: 平台桥只在 APK 私有目录，校验对端 UID。剪贴板后端走抽象 Unix socket，依赖 LXC 与安卓共享网络命名空间，仍须校验对端 UID。
         docs: [docs/research/31-backend-integration.md, docs/research/clipboard-background.md]
     code:
-      - android/app/src/com/rungic/plasma/DeviceDaemon.java
+      - packages/rungic-link/recipe.json
       - android/app/src/com/rungic/plasma/MediaDaemon.java
-      - android/app/src/com/rungic/plasma/ApkWatch.java
-      - android/app/tests/ApkWatchTest.java
-      - android/app/src/com/rungic/clipboard/ClipboardDaemon.java
+      - tools/tests/test_rungic_link_pin.py
       - system/android-clipboard
       - android/app/src/com/rungic/plasma/MediaLink.java
-      - android/app/src/com/rungic/plasma/DeviceContext.java
-      - android/app/src/com/rungic/plasma/DeviceOperations.java
       - android/app/src/com/rungic/plasma/AndroidDeviceBridge.java
       - system/android-device
-      - shared/platform/rungic_platform_transport.py
       - tools/tests/test_device_services.py
       - shared/platform/host_watch.py
       - shared/README.md
       - desktop/rungic-plasma-media.service
       - desktop/rungic-communication-audio.service
-      - android/app/src/com/rungic/plasma/HostEvents.java
       - android/app/src/com/rungic/plasma/PlatformBridge.java
       - packaging/rungic-plasma-bridges/
       - tools/tests/test_platform_bridges.py
@@ -1004,19 +992,19 @@ features:
     experience:
       - id: E1
         text: 配对用数字比较：两端显示同一个 6 位数字，手机和电脑都点“一致”才记住电脑，并只给勾选的能力。承诺不符、手机拒绝、120 秒超时都不配对；手机不在配对模式时拒绝；同一来源 10 分钟内失败 3 次后暂停配对 10 分钟。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E2
         text: 只有配对过的电脑能用控制、音频和远程桌面连接：未配对的证书在 TLS 握手时被拒，不带证书的连接收到 not_paired；每个请求和每条流都按允许的能力检查；在手机上移除一台电脑，它的所有连接立刻断开。默认只在容器自己的网络里监听。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E3
         text: 控制连接一行一个 JSON：连上先收到 hello（名称、端口、能力、设备状态）；坏行回 invalid 不断开，超过 1 MiB 的行断开；30 秒无数据发 ping，90 秒无数据断开。端口来自配置，默认 47390。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E4
         text: 在电脑上看短信会话、读某个号码的短信、发短信；短信和会话带手机通讯录里的名字，电脑把打开的会话里收到的未读短信在手机上标为已读，手机没标上就报错。发送结果与 rungic-sms 相同，不自动重试；日志和 actions.log 不记短信正文，只记时间、电脑和号码。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E5
         text: 在电脑上看通话、拨号、接听、挂断和按键，紧急号码被拒绝；新短信、通话状态和设备状态推送到已允许的电脑，每条只推一次。拨号被接受后状态请求失败不算拨号失败；网关的日志记拨号结果（几秒后列出、或没列出）、通话列表的每次变化、Android 有通话而列表为空、电话请求被拒的原因、每条 rl-audio 的开和结束、轮询失败和恢复，都不写号码。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E6
         text: 电脑开远程桌面时拿到 RDP 账号、密码、证书指纹和手机屏幕此刻的尺寸与缩放（读不到时不给、不猜），rl-rdp 原样转发到本机 3390；rl-audio 把一路通话的 24 kHz PCM 与 CallDaemon 双向转接。开之前手机亮屏、收起不需验证的锁屏并把 Rungic 调到前台，锁屏要 PIN 时电脑提示直接在键盘上输 PIN，逐键转给手机锁屏（不存、不记日志），解开后直接进桌面；其他原因到不了前台时说明原因而不给冻住的画面；再结束 KWin 里残留的触摸点，不点到任何东西，电脑的点击不会被残留的触摸挡住；连接期间手机屏幕保持常亮。
       - id: E7
@@ -1061,7 +1049,6 @@ features:
       - tools/tests/test_link_pair_page.py
       - agent/workspace/input.cpp
       - android/app/src/com/rungic/plasma/AndroidNsdBridge.java
-      - android/app/src/com/rungic/plasma/DeviceDaemon.java
       - tools/tests/test_rungic_link_mesh.py
       - tools/system/tests/touch_cancel.py
     docs: [docs/123-rungic-link.md]
@@ -1072,16 +1059,16 @@ features:
     status: experimental
     platform: linux
     interfaces: [device-backend]
-    summary: 允许了 android 的电脑在远程桌面里切到 Android：安卓设备后端（root）按电脑的每次观看以 Shell 身份从 APK 启动 scrcpy 的服务端（packages/scrcpy-server，固定 5.1 加补丁队列，作为 APK 的另一个 dex），硬件编码的 H.264 原样经 Android 屏的 Host（127.0.0.1:3391，过渡期由 rungic-android-host 桥接 RemoteSurface Host 的 RDP 服务）送到电脑，电脑的点按、滚动和按键注入 Android。见 docs/124。
+    summary: 允许了 android 的电脑在远程桌面里切到 Android：安卓设备后端（root）按电脑的每次观看以 Shell 身份从 APK 启动 scrcpy 的服务端（rungic-link 的 services/scrcpy-server，固定 5.1 加补丁队列，作为 APK 的另一个 dex），硬件编码的 H.264 原样经 Android 屏的 Host（127.0.0.1:3391，过渡期由 rungic-android-host 桥接 RemoteSurface Host 的 RDP 服务）送到电脑，电脑的点按、滚动和按键注入 Android。见 docs/124。
     experience:
       - id: E1
         text: android 是单独的能力，配对时不默认勾选（命令行单独问），之后用 `rungic-link allow/deny <电脑> android` 开关；停掉时这台电脑的连接立刻断开。没有它的电脑在 desktop.screens 里看不到 Android，desktop.session 和 rl-rdp 的 Android 都回 not_granted。每个屏幕只要它自己那一项：只有 android 的电脑也能用 desktop.screens、desktop.session、desktop.unlock 和 rl-rdp 打开 Android（不要 desktop）；Linux 桌面要 desktop，网关没装 rungic-remote 时不列它，它的会话和 rl-rdp 回 not_found。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E2
         text: 每条 rl-rdp {"screen":"android"} 前网关请设备后端 screen-start（profile lan：长边 1920、90 fps、8 Mb/s、锁定 90 Hz 刷新率；mesh：1600、30 fps、4 Mb/s；只收这两档，不收命令行；两档均设 operating-rate:int=240,color-standard:int=4）；服务端只接受 root 和 uid 1000 的连接（独立网络时经 rungic-own-network 转发同名抽象 socket），一次一位观看者，观看者走了它就退出并恢复屏幕电源与刷新率，设备后端同时持久化刷新率基线并在停止或开机无活跃会话时兜底恢复，防止异常重启卡在 90 Hz。打开即唤醒手机屏幕。
       - id: E3
         text: desktop.screens 给出 Android 的状态 awake / asleep / locked / unavailable，亮灭屏和锁屏变化经设备后端的 display 主题推送 screens.state。电脑上：休眠时不显示旧画面，显示“Android 已休眠”和“唤醒并查看”；有 PIN 的锁屏照实显示，顶上一条“Android 已锁定”，“输入密码”沿用 Linux 桌面的逐键 PIN 输入（不存、不记日志）。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
         device: 画面、注入、亮灭屏与锁屏广播只在手机上有；离线只测网关一侧（替身设备后端）和补丁后的服务端参数。
       - id: E4
         text: 画面右侧一列按钮如 Android 模拟器：电源、音量 +/−、旋转、返回、主屏幕、最近任务、菜单、文件；按下与松开分开发，按住即长按。快捷键照模拟器的 macOS 默认键位：⌘⌫ 返回、⌘⇧H 主屏幕、⌘O 最近任务、⌘M 菜单、⌘P 电源、⌘= / ⌘- 音量、⌘← / ⌘→ 旋转；原有 F1–F3、Esc、右键、中键照旧。键经 RDP 的 PC 多媒体扫描码，旋转经 rl-ctl android.rotate（scrcpy ROTATE_DEVICE，竖横切换）。
@@ -1093,7 +1080,7 @@ features:
         text: 剪贴板只在远程桌面的 Android 开着时双向同步纯文本：手机一变 scrcpy 发 CLIPBOARD，经 Host 的本机控制口（0600、同 uid）和网关只推给正在看的那台电脑（android.clipboard），电脑写进剪贴板且不回发；电脑看 NSPasteboard.changeCount，变了才读文字经 android.clipboard.set 发给手机（scrcpy SET_CLIPBOARD），超过 256 KiB 不发；⌘V 先放进手机再粘贴。打开时不对齐两边，日志不记内容，RDP 剪贴板镜像对 Android 关掉。
       - id: E7
         text: 文件拖到 Android 画面上：.apk 以 Android Shell 身份 pm install -r -t -S 安装，其他文件存进 /sdcard/Download（重名加 ` (1)`），窗口底部显示进度与结果（失败带 pm 的原因）；工具栏“文件”面板从 /sdcard 浏览，“存到 Mac”存进“下载”（重名加序号，未传完不留文件）并可在 Finder 中显示。传输走新的 rl-file/1（能力 android，一条连接一次），设备后端 files-list/read/write：读以 root 读 /data/media/0，写以 su 2000 经 /storage/emulated/0；不进 Android/data、Android/obb，不收 ..；actions.log 只记方向、目标和字节数。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
         device: Shell 写入、pm install 和 Mac 沙盒里的拖放、“下载”文件夹要在实机上核对。
       - id: E8
         text: 手机醒着而显示屏 0 关着（距离传感器在电话后一直报“近”）时画面不会动、输入不分发：display-state 带 displayOn，关着时 desktop.screens 报 asleep；设备后端在起服务端前、android.wake 时和服务端在跑时每秒检查，只在显示屏 0 因距离传感器关着且不在通话中时按一次电源键（10 秒内最多一次），睡着的手机照旧 wakeup，别的原因关着的不按；服务端在跑时持暗屏唤醒锁。Host 在 scrcpy 控制连接写失败或画面结束时断开观看者，不留一张不动的画面。Host 每 10 秒（有观看者时含全 0）、网关每条 rl-rdp 每 10 秒记各跳的帧数、输入事件数和字节数，不记内容。见 docs/124 §9。
@@ -1106,18 +1093,9 @@ features:
       - text: 经转发连 scrcpy 时 connect 在服务端 accept 之前就成功，两条连接的先后不保证；要先在视频 socket 上读到服务端的第一个字节（send_dummy_byte=true）再连控制 socket，否则控制连接可能被当成视频连接，服务端几秒后「Video socket send timeout」退出（2026-12-21 G100 上实际发生）。
         docs: [docs/124-android-screen.md]
     code:
-      - android/app/src/com/rungic/plasma/AndroidScreen.java
-      - android/app/src/com/rungic/plasma/DisplayPower.java
-      - android/app/tests/DisplayPowerTest.java
-      - android/app/src/com/rungic/plasma/MirrorRefreshRestore.java
-      - android/app/tests/MirrorRefreshRestoreTest.java
-      - packages/scrcpy-server/
-      - agent/workspace/rungic-android-host
+      - packages/rungic-link/recipe.json
+      - tools/tests/test_rungic_link_pin.py
       - agent/workspace/rungic-android-host.service
-      - android/app/src/com/rungic/plasma/SharedPaths.java
-      - android/app/src/com/rungic/plasma/SharedFiles.java
-      - android/app/tests/SharedPathsTest.java
-      - tools/tests/test_rungic_android_host.py
       - tools/tests/test_android_screen_opt.py
       - shared/android/screen-share-probe/
     docs: [docs/124-android-screen.md, docs/research/android-screen-share-probe.md]
@@ -1184,39 +1162,21 @@ features:
           - {doc: docs/126-nonroot-services.md, date: 2026-12-23, note: "§8 X70：只在 127.0.0.1 监听、没有抽象 socket、错令牌和无令牌被关、经 TCP 的各项请求"}
         device: 端口、监听地址和经 TCP 的服务只在手机上核对；离线测令牌、两边的握手（同一组向量）和冒充者。
       - id: E6
-        text: 网关在另一台主机上（第 0 步，只经数据线）：主机上的 tools/rungic_gateway.py 把本机服务的四个端口 adb forward 到主机的 127.0.0.1（本机端口已被占就拒绝、什么都不动），把手机的令牌经 adb exec-out 拷进实例目录（0600，不打印），以端口为实例在自己的 XDG 目录里跑照旧的 rungic-link 网关（kevinzhow/rungic-link 的 gateway/，见 docs/129 §8；listen 0.0.0.0，RUNGIC_PLATFORM_SOCKET=device-backend 让 status 也去设备后端）；unforward 只删自己的转发和令牌。没装 rungic-remote 的网关配对时不给 desktop。LXC 的网关不设这些变量，ALPN、连接路径、分路和配对数字照旧。adb 先比服务器版本，从不起停服务器。见 docs/126 §11。
+        text: 网关在另一台主机上（第 0 步，只经数据线）：主机上的 rungic-gateway（kevinzhow/rungic-link 的 gateway/bin）把本机服务的四个端口 adb forward 到主机的 127.0.0.1（本机端口已被占就拒绝、什么都不动），把手机的令牌经 adb exec-out 拷进实例目录（0600，不打印），以端口为实例在自己的 XDG 目录里跑照旧的 rungic-link 网关（见 docs/129 §8；listen 0.0.0.0，RUNGIC_PLATFORM_SOCKET=device-backend 让 status 也去设备后端）；unforward 只删自己的转发和令牌。没装 rungic-remote 的网关配对时不给 desktop。LXC 的网关不设这些变量，ALPN、连接路径、分路和配对数字照旧。adb 先比服务器版本，从不起停服务器。见 docs/126 §11。
         device: 转发、令牌拷贝、经另一台主机的配对和通话只在主机和手机上有；离线测实例目录、转发与令牌（替身 adb）、经令牌的请求和真起的网关实例。
     pitfalls:
       - text: app_process 里的 Context 要先报 com.android.shell 再建，要是 com.android.shell 的应用 Context（从系统 Context 派生的留着包名 android），要是系统线程（否则读不到 SystemFeaturesCache）；Android 17 还要先调一次 WindowManagerGlobal（应用共享内存）。
         docs: [docs/126-nonroot-services.md]
       - text: ActivityManager 不给 app_process 登记广播接收器，连粘性广播也回 null（不带调用方也一样）：电池改读 dumpsys battery，剪贴板后端收不到解锁广播。
         docs: [docs/126-nonroot-services.md]
-      - text: 精确通话状态是系统 API：类型声明在 android/app/stubs，只给 javac（-sourcepath stubs -implicit:none），不进 APK。
+      - text: 精确通话状态是系统 API：类型声明在 rungic-link 的 services/stubs，只给 javac（-sourcepath stubs -implicit:none），不进 APK。
         docs: [docs/126-nonroot-services.md]
-      - text: 电话服务只弱引用 PhoneStateListener：交给 listen() 后自己不留引用的，GC 后不再回调，登记却还在，通话列表从此是空的（X70 2026-12-23 12:02Z 起正是这样，那次 GC 没看到）。监听器要自己留着；tools/tests/test_android_listeners.py 查 android/app/src 里没有当场 new 了交出去的。
+      - text: 电话服务只弱引用 PhoneStateListener：交给 listen() 后自己不留引用的，GC 后不再回调，登记却还在，通话列表从此是空的（X70 2026-12-23 12:02Z 起正是这样，那次 GC 没看到）。监听器要自己留着；tools/tests/test_android_listeners.py 查 android/app/src 和 rungic-link 的 services/src 里没有当场 new 了交出去的。
         docs: [docs/126-nonroot-services.md]
     code:
-      - android/app/src/com/rungic/services/
-      - android/app/src/com/rungic/telephony/ShellCalls.java
+      - packages/rungic-link/recipe.json
       - tools/tests/test_android_listeners.py
-      - android/app/src/com/rungic/telephony/CallSlots.java
-      - android/app/tests/CallSlotsTest.java
-      - android/app/src/com/rungic/telephony/Dtmf.java
-      - android/app/tests/DtmfTest.java
-      - android/app/src/com/rungic/telephony/ToneGate.java
-      - android/app/tests/ToneGateTest.java
-      - android/app/src/com/rungic/plasma/BatteryDump.java
-      - android/app/tests/BatteryDumpTest.java
-      - android/app/tests/ServiceModeTest.java
-      - android/app/tests/RestartsTest.java
-      - android/app/tests/TokenTest.java
-      - shared/platform/rungic_services.py
-      - tools/tests/test_rungic_services.py
-      - tools/rungic_gateway.py
-      - tools/tests/test_rungic_gateway.py
-      - android/app/src/com/rungic/plasma/DeviceContext.java
-      - android/app/src/com/rungic/plasma/DeviceStatus.java
-      - android/app/stubs/
+      - tools/tests/test_rungic_link_pin.py
     docs: [docs/126-nonroot-services.md]
 
   - id: desktop.rungic-link-gateway-mode
@@ -1225,36 +1185,35 @@ features:
     status: experimental
     platform: linux
     interfaces: [device-backend, telephony]
-    summary: 没有 root 的手机（X70）只跑本机服务和 Rungic 助手；Rungic Link 的网关原样跑在另一台 Linux 主机上，助手往外拨到它（Wi-Fi，或插在这台主机上时经数据线），网关经这条网关连接用手机 127.0.0.1 上的四个本机服务，令牌握手端到端。只有设了 RUNGIC_PHONE_LINK（rungic-gateway serve 设）才载入 phone_link.py、多三个 ALPN；LXC 的网关照旧。网关（phone_link.py、gateway.py、pairing.py）在 kevinzhow/rungic-link 的 gateway/，本仓库是主机上的 tools/rungic_gateway.py 和手机一侧的部件。见 docs/129。
+    summary: 没有 root 的手机（X70）只跑本机服务和 Rungic 助手；Rungic Link 的网关原样跑在另一台 Linux 主机上，助手往外拨到它（Wi-Fi，或插在这台主机上时经数据线），网关经这条网关连接用手机 127.0.0.1 上的四个本机服务，令牌握手端到端。只有设了 RUNGIC_PHONE_LINK（rungic-gateway serve 设）才载入 phone_link.py、多三个 ALPN；LXC 的网关照旧。网关、rungic-gateway 命令和本机服务都在 kevinzhow/rungic-link，本仓库用固定的提交（packages/rungic-link）。见 docs/129。
     experience:
       - id: E1
         text: 登记（rl-phone-pair/1）：助手先承诺、网关回随机数、助手揭示，两边显示同一个 6 位数字（标签 rungic-link-phone-v1，和 Link 配对的数字不会一样）；网关的主机上 rungic-gateway pair-phone（install 也会等 5 分钟）显示来源、经 Wi-Fi 还是数据线、数字，问 y/N；两边都确认才写 phone.json（0600），网关没名字时用手机报的名字。没在等登记回 not_pairing，主机上答 N 或超时回 declined，已登记别的手机回 has_phone 带名字，承诺对不上回 bad_commit，失败太多按 Link 的规则暂停。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E2
         text: 控制连接（rl-phone/1）的 hello 带令牌的 SHA-256，和网关手上的不同时网关要原文，写进 RUNGIC_SERVICES_TOKEN_FILE（0600，不进日志）。rungic_services.connect 在有 RUNGIC_SERVICES_LINK 时连网关进程里的 Unix socket，网关取一条助手预先拨好的数据连接（rl-phone-data/1）发 {"open":服务名}，助手连好手机本机的端口回 ok，之后只转字节，令牌握手在网关和本机服务之间做。只认四个服务名；网关连接断着时请求立刻失败，服务没运行时报 not_running；空闲连接用完时在控制连接上要新的，最多等 5 秒。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E3
         text: 两边闲 15 秒发 ping，45 秒什么都没收到就断开（不等 TLS 的 close_notify），Link 立刻收到 phone.link down；同一台手机的新控制连接顶掉旧的和旧的空闲数据连接，已经开着的流（比如通话声音）不断。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E4
         text: Link 照旧配对网关的主机（地址、6 位数字），配对一直开着（Kevin 2026-12-23 11:08Z）：助手连着网关时随时可以配，网关把 confirm 事件（数字、可给的权限、60 秒后到期）推给助手，助手回 link.confirm（短信、电话默认开，android 默认关；没装 rungic-remote 不给 desktop），不在手机上点一致就配不上；同时只有一个，另一台回 busy；连着 3 次不一致或超时暂停 10 分钟（推 pairing paused，Link 回 busy “too many…”），到时或 link.pair.resume 恢复；助手没连着回 unavailable；主机上 rungic-gateway pair 开着时由它回答。hello 带 host（网关所在主机名，和给 Link 的名字分开）和 pairing。link.peers 列出电脑和在不在线，link.forget、link.grant 照 rungic-link 的命令。hello 和 device.status 多 phoneLink {state, via, since, host}，变化时推 phone.link。手机证书只在 rl-phone 的 ALPN 上被认，电脑证书只在 Link 的 ALPN 上被认。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E5
         text: rungic-gateway forget-phone（或助手的停用网关模式发 phone.leave）删 phone.json 和令牌，通知助手 forgotten 后断开；之后这张证书在 TLS 握手时就被拒。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E6
         text: 和 LXC（G100）并存：rungic-link.service 不设 RUNGIC_PHONE_LINK、RUNGIC_SERVICES_LINK；不设时 from_settings 不建 PhoneLink、不 import phone_link，问 rl-phone 的 ALPN 谈不出来并回 no supported ALPN protocol，Link 的五个 ALPN 照旧，rungic_services.connect 照旧连抽象 socket，配对数字的向量不变。
-        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，RUNGIC_SRC 指向本仓库时跑），本仓库不跑。
+        gap: 网关一侧的测试随网关在 kevinzhow/rungic-link（gateway/tests，那边的 CI 跑），本仓库不跑。
       - id: E7
-        text: rungic-gateway install 把用到的代码复制到 .local/lib/rungic-gateway（整个替换；Rungic 的部分按原目录，网关的 bin/rungic-link 和 rungic_link/ 放进 rungic-link/），写用户的 systemd 单元 rungic-gateway@.service，enable 并 restart，linger 没开就开（记下是 install 开的；要管理员时照实说），记下找到的 adb，打印手机里填的局域网地址和电脑里填的组网地址（sw0 的地址，没有 sw0 时是局域网地址），再等手机登记；serve 是单元的命令，设实例的 XDG 目录和网关模式的变量（RUNGIC_PHONE_LINK、RUNGIC_SERVICES_LINK、RUNGIC_SERVICES_TOKEN_FILE 等）后 exec 网关的 rungic-link run；网关依次取 RUNGIC_LINK_SRC 指的 rungic-link 检出的 gateway/、装好的那份、packages/rungic-link 固定的那份（tools/pq.py source rungic-link，按提交缓存在 .work/build/rungic-gateway）；status 报网关、手机、网关连接、数据线、电脑台数、有没有令牌（不打印）、是不是一直运行；uninstall disable 单元、删单元、代码和认得的设备上的数据线 adb reverse，linger 是 install 开的才关，--purge 连实例目录。数据线不用命令，只问认得的 adb 设备：登记成功时（pair-phone 或 install 在等登记，用户在跑）问一次这台主机上各设备的助手 gateway_id（GrantProvider），等于登记的手机 id 的那台记进 phone/serial.json；另外可以手写 cable-serials.json；serve 的子进程每 3 秒看 adb devices，认得的设备插着时核对它的助手 id，对上才给它 adb reverse tcp:47398，拔插后补上；别的设备（G100、测试机）一条命令都不收；一台都不认得时 status 说怎么办；不起停 adb 服务器。
+        text: rungic-gateway install 把用到的代码复制到 .local/lib/rungic-gateway（整个替换，按 rungic-link 的 gateway/ 的结构：bin/、rungic_link/、platform/），写用户的 systemd 单元 rungic-gateway@.service，enable 并 restart，linger 没开就开（记下是 install 开的；要管理员时照实说），记下找到的 adb，打印手机里填的局域网地址和电脑里填的组网地址（sw0 的地址，没有 sw0 时是局域网地址），再等手机登记；serve 是单元的命令，设实例的 XDG 目录和网关模式的变量（RUNGIC_PHONE_LINK、RUNGIC_SERVICES_LINK、RUNGIC_SERVICES_TOKEN_FILE 等）后 exec 网关的 rungic-link run；网关就是这个命令所在的那份；status 报网关、手机、网关连接、数据线、电脑台数、有没有令牌（不打印）、是不是一直运行；uninstall disable 单元、删单元、代码和认得的设备上的数据线 adb reverse，linger 是 install 开的才关，--purge 连实例目录。数据线不用命令，只问认得的 adb 设备：登记成功时（pair-phone 或 install 在等登记，用户在跑）问一次这台主机上各设备的助手 gateway_id（GrantProvider），等于登记的手机 id 的那台记进 phone/serial.json；另外可以手写 cable-serials.json；serve 的子进程每 3 秒看 adb devices，认得的设备插着时核对它的助手 id，对上才给它 adb reverse tcp:47398，拔插后补上；别的设备（G100、测试机）一条命令都不收；一台都不认得时 status 说怎么办；不起停 adb 服务器。
         device: 经另一台主机的登记、通话和短信只在主机和手机上有；离线用 Python 的助手替身和本机服务替身测全链路和真起的 serve 进程。
       - id: E8
         text: Android 画面只走数据线（Kevin 2026-12-23）：登记的手机插在网关的主机上时，数据线子进程另维持一条 adb forward tcp:<空闲端口> tcp:24863（手机本机服务的屏幕端口，要令牌握手；从不 forward 抽象 socket），每次插上用 wm size 读一次显示屏尺寸（有 Override 用 Override），都写进 cable.json；拔了或换了登记的手机就撤掉。desktop.session 的 Android 按 scrcpy 服务端的算法给尺寸（X70 1264×2780：lan 872×1920、mesh 728×1600），手机没插在这台主机上时 desktop.session 和 rl-rdp 的 Android 都回 unavailable「…要插着数据线…」且不起 scrcpy。install 写 rungic-gateway-screen@.service（PartOf 网关单元，不随开机起）和这个 Host 自己的证书、私钥与 host.json（随机密码、0600、不打印、已有的保留）；电脑打开 Android 时网关经真正的 /run/user/<uid>（RUNGIC_USER_RUNTIME_DIR）systemctl --user start 它；screen-host 以实例的令牌和运行目录、不带 RUNGIC_SERVICES_LINK 跑 rungic-android-host，RDP 在 127.0.0.1:实例端口+1（主机上的 3391 可能已被系统的 RemoteSurface 占着）。install-host 包.tar.gz 把 RemoteSurface Host 装进 $XDG_DATA_HOME/rungic-gateway/remote-surface-host/releases/<SHA256SUMS 的前 16 位>：逐个文件对 SHA256SUMS、在本机跑通 --help 才换 current，已有的不覆盖，路径不出包，主机上已有的 Host 不碰。status 多一行 Android 画面；uninstall 停 screen 单元、删单元、撤画面 forward，--purge 连 Host。
         device: 真的 X70 画面、尺寸和主机上的 Host 只在主机和手机上有；离线用本机服务替身（令牌握手、X70 录下的 H.264）、真的 amd64 Host 1.4.3 和 RemoteSurface 的客户端库跑过全链路（docs/129 §6）。
     code:
-      - shared/platform/rungic_services.py
-      - tools/rungic_gateway.py
-      - tools/tests/test_rungic_gateway.py
+      - packages/rungic-link/recipe.json
+      - tools/tests/test_rungic_link_pin.py
     docs: [docs/129-gateway-mode.md]
 
   # ---------------------------------------------------------------- desktop.manage
@@ -1272,6 +1231,7 @@ features:
         gap: 配对和自连只在真手机上看过，没有自动检查。
       - id: E2
         text: 助手的 adb 会话只跑固定的几条命令（本机服务 APK 的核对和推送、本机服务的启动、停止、状态、读令牌，给自己授权和撤销，关无线调试），命令行都在构建时定死，没有通用 shell，不开网络端口。
+        gap: 测试随助手在 kevinzhow/rungic-link（helper/，那边的 CI 跑），本仓库不跑。
       - id: E3
         text: 前台服务（connectedDevice）和常驻通知；开机和应用更新后（被强行停止后打开助手的页面时也是，「停止」之后不）按启动方式恢复本机服务：自动（有线优先）时插在开了 USB 调试的主机上先等主机启动 60 秒，否则用无线授权：在 Wi-Fi 上用 WRITE_SECURE_SETTINGS 打开无线调试、经 mDNS 找到端口、用存下的钥匙连上自己、启动本机服务；不在 Wi-Fi 时等 Wi-Fi；网络没被允许无线调试时不代点“允许”，发通知请用户处理。本机服务都回答以后助手关掉无线调试，只在要启动、停止时再打开；另一种是本机服务在跑而助手没有它们的令牌（启动器在每次启动时交给助手，助手被强行停止时交不到）：启动方式允许无线授权、在 Wi-Fi 上时，为读令牌打开一次（每缺一次令牌最多一次），读到读不到都关回去；只用有线授权时要等下一次启动交令牌；关着时另一个线程每分钟看 127.0.0.1 上本机服务的端口有没有人听，USB 状态一变（插拔、切换 USB 功能，如“仅 adb”和“adb + 传文件”之间：X70 上本机服务随 adbd 一起停）后 3 秒和 10 秒各多看一次再回到每分钟，页面和通知跟着它显示运行中或没在运行；助手启动的服务两次（隔 15 秒）都不在、用户没按停止、启动器的 enabled 文件还在（崩溃，不是谁用 stop 停的）时，才按上面的顺序重新启动。
         device: 开机广播、厂商的自启管理和 adbd 只在真手机上有；2026-12-23 X70（Android 17）上重启后不接电脑恢复了服务（要先在“设置 › 应用 › 应用自启”里允许助手）。同一天 08:45–08:58Z（hlp-ev/20261223T084542Z-s3i-crash、20261223T085654Z-s3j-token）：杀掉监督进程和每个服务后，助手 70 秒后发现、等主机 60 秒、经无线授权重新启动；强行停止后打开页面，缺令牌时读了一次，无线调试开了约 1 秒又关；已试过一次时不再打开。
@@ -1285,7 +1245,7 @@ features:
         gap: 规则有 JVM 测试（GrantRulesTest）；content call 还没有对真实主机看过。
       - id: E6
         text: 助手的页面（Flutter，用 kevinzhow/rungic-link 的 packages/rungic_ui 的组件，设计第 4.1 版 31–39）：首次打开；首页的「授权方式」（启动方式三选一、有线授权和登记过的主机及其「取消」/「允许」、无线授权、本机服务和「停止」的两种）、助手借授权给自己开的一项、基本权限（通知、应用自启）；「开启无线授权」三步。每一行按助手真知道的状态写，不知道的不写（比如 Wi-Fi 名字、主机有没有被手机允许）。插着线、主机登记过、却超过 2 分钟没有主机的 wired_heartbeat 时，有线授权一行写主机没回应了。
-        gap: 页面只对假状态做了 widget 测试（apps/rungic_helper/test）；真手机上的样子见实机截图。
+        gap: 页面只对假状态做了 widget 测试（kevinzhow/rungic-link 的 helper/test）；真手机上的样子见实机截图。
       - id: E7
         text: 本机服务的启动器每次 start 时经 ContentResolver.call 把令牌交给助手（set_services_token，令牌在 Bundle 里，不上命令行）；助手只收 uid 2000（Shell）或 0（root）的，存在自己的私有存储里，不写日志；再经 content://com.rungic.helper.token 的 services_token 交给 Appine，只给持有签名级权限 com.rungic.helper.permission.SERVICES_TOKEN 的应用（和助手同一把签名）。
         device: 2026-12-23 在 X70 上用 content call（Shell）设过一个假令牌（收下），不合格式的被拒。
@@ -1299,7 +1259,7 @@ features:
       - text: moto X70 在“设置 › 应用 › 应用自启”里没允许的应用，开机广播一到就被强行停止（Force stopping … due to AutoRun），之后补发的 BOOT_COMPLETED 不再允许启动前台服务；这时助手发通知请用户点“连上”。
       - text: X70 的已配对设备列表把名字在空格处截断（“Rungic 助手”显示“Rungic”），配对名用不带空格的“Rungic助手”。
     code:
-      - apps/rungic_helper/
+      - packages/rungic-link/recipe.json
     docs: []
 
   - id: desktop.power

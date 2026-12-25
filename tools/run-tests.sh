@@ -1,7 +1,8 @@
 #!/bin/sh
 # Offline tests in one run (docs/95): Python and shell-sandbox tests, the account setup, the feature
 # inventory (quality/README.md: tools/test_feature_inventory.py), the patch queues' headers, the APK's
-# plain-Java logic and the syntax of the Android/system shell scripts.
+# plain-Java logic, the pinned rungic-link's own tests of what Rungic ships from it
+# (tools/tests/test_rungic_link_pin.py) and the syntax of the Android/system shell scripts.
 # Device use cases are separate: tools/rungic_acceptance.py (smoke, full, install).
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -30,36 +31,12 @@ mkdir -p "$java_out/tmp"
 if javac -encoding UTF-8 -d "$java_out" android/app/src/com/rungic/plasma/FirstBootState.java \
         android/app/src/com/rungic/plasma/ControlException.java android/app/src/com/rungic/plasma/RemovalState.java \
         android/app/src/com/rungic/plasma/RootAccess.java android/app/src/com/rungic/plasma/ComposingText.java \
-        android/app/src/com/rungic/plasma/MirrorRefreshRestore.java \
-        android/app/src/com/rungic/telephony/JitterBuffer.java \
-        android/app/src/com/rungic/plasma/SharedPaths.java \
-        android/app/src/com/rungic/plasma/ApkWatch.java \
-        android/app/src/com/rungic/plasma/DisplayPower.java \
-        android/app/src/com/rungic/services/ServiceMode.java \
-        android/app/src/com/rungic/services/Restarts.java \
-        android/app/src/com/rungic/services/Token.java \
-        android/app/src/com/rungic/telephony/CallSlots.java \
-        android/app/src/com/rungic/telephony/Dtmf.java \
-        android/app/src/com/rungic/telephony/ToneGate.java \
-        android/app/src/com/rungic/plasma/BatteryDump.java \
         android/app/tests/*.java; then
     java -cp "$java_out" com.rungic.plasma.FirstBootStateTest "$java_out/tmp" || failed="$failed FirstBootStateTest"
     java -cp "$java_out" com.rungic.plasma.ControlExceptionTest system/account/setup.py || failed="$failed ControlExceptionTest"
     java -cp "$java_out" com.rungic.plasma.RemovalStateTest || failed="$failed RemovalStateTest"
     java -cp "$java_out" com.rungic.plasma.ComposingTextTest || failed="$failed ComposingTextTest"
     java -cp "$java_out" com.rungic.plasma.RootAccessTest "$java_out/tmp" || failed="$failed RootAccessTest"
-    java -cp "$java_out" com.rungic.plasma.MirrorRefreshRestoreTest "$java_out/tmp" || failed="$failed MirrorRefreshRestoreTest"
-    java -cp "$java_out" com.rungic.telephony.JitterBufferTest || failed="$failed JitterBufferTest"
-    java -cp "$java_out" com.rungic.plasma.SharedPathsTest "$java_out/tmp" || failed="$failed SharedPathsTest"
-    java -cp "$java_out" com.rungic.plasma.ApkWatchTest "$java_out/tmp" || failed="$failed ApkWatchTest"
-    java -cp "$java_out" com.rungic.plasma.DisplayPowerTest || failed="$failed DisplayPowerTest"
-    java -cp "$java_out" com.rungic.services.ServiceModeTest || failed="$failed ServiceModeTest"
-    java -cp "$java_out" com.rungic.services.RestartsTest || failed="$failed RestartsTest"
-    java -cp "$java_out" com.rungic.services.TokenTest || failed="$failed TokenTest"
-    java -cp "$java_out" com.rungic.telephony.CallSlotsTest || failed="$failed CallSlotsTest"
-    java -cp "$java_out" com.rungic.telephony.DtmfTest || failed="$failed DtmfTest"
-    java -cp "$java_out" com.rungic.telephony.ToneGateTest || failed="$failed ToneGateTest"
-    java -cp "$java_out" com.rungic.plasma.BatteryDumpTest || failed="$failed BatteryDumpTest"
 else
     failed="$failed javac"
 fi

@@ -22,7 +22,7 @@
   title: 宿主输入
   summary: Android 将触摸、按键、指针、手势和输入法文字送入 KWin。输入方式包括直接触摸、触控板、电视遥控和键盘。
   provider:
-    - android/app/src/com/rungic/plasma/HostEvents.java
+    - packages/rungic-link/recipe.json
     - android/app/src/com/rungic/plasma/TouchpadGestures.java
     - android/app/src/com/rungic/plasma/PointerTransfer.java
     - android/app/src/com/rungic/plasma/GestureRules.java
@@ -55,24 +55,22 @@
   title: 剪贴板
   summary: Android ClipboardDaemon 与 Wayland 剪贴板双向同步。
   provider:
-    - android/app/src/com/rungic/clipboard/ClipboardDaemon.java
+    - packages/rungic-link/recipe.json
 - id: network
   title: 网络
   summary: Android 提供 Wi-Fi 和网络状态。Linux 通过 NetworkManager D-Bus 接口将这些能力提供给桌面。
   provider:
-    - android/app/src/com/rungic/plasma/AndroidNetworkBridge.java
-    - android/app/src/com/rungic/wifi/RootWifi.java
+    - packages/rungic-link/recipe.json
 - id: bluetooth
   title: 蓝牙
   summary: Android 提供蓝牙能力。Linux 通过 BlueZ D-Bus 接口将这些能力提供给桌面。
   provider:
-    - android/app/src/com/rungic/plasma/AndroidBluetoothBridge.java
-    - android/app/src/com/rungic/bluetooth/RootBluetooth.java
+    - packages/rungic-link/recipe.json
 - id: telephony
   title: 蜂窝与通话
   summary: 接口提供 ModemManager 使用的蜂窝网络状态，以及来电、去电和通话控制。
   provider:
-    - android/app/src/com/rungic/plasma/AndroidTelephonyBridge.java
+    - packages/rungic-link/recipe.json
     - android/app/src/com/rungic/telephony/
 - id: ocr
   title: 文字识别
@@ -113,7 +111,5 @@
   title: 独立硬件后端
   summary: Linux 客户端直连独立端点（当前 Android root com.rungic.device.v1）。网络、蓝牙、SIM、短信和事件不跟随显示 APK。显示/相机/编解码仍走各自接口，替换后端不重放提交。
   provider:
-    - android/app/src/com/rungic/plasma/DeviceDaemon.java
-    - android/app/src/com/rungic/plasma/DeviceContext.java
-    - android/app/src/com/rungic/plasma/DeviceOperations.java
+    - packages/rungic-link/recipe.json
     - system/android-device

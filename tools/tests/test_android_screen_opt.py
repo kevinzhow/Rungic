@@ -9,11 +9,13 @@ import importlib.util
 from pathlib import Path
 import re
 
-ROOT = Path(__file__).resolve().parents[2]
+import pq
+
+LINK = pq.pinned('rungic-link')          # the Host, AndroidScreen.java and scrcpy's patches (docs/123)
 
 
 def _load_android_host():
-    path = ROOT / 'agent/workspace/rungic-android-host'
+    path = LINK / 'gateway/platform/rungic-android-host'
     loader = importlib.machinery.SourceFileLoader('rungic_android_host_mod', str(path))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     mod = importlib.util.module_from_spec(spec)
@@ -23,7 +25,7 @@ def _load_android_host():
 
 # covers: desktop.rungic-link-android/E2
 def test_android_screen_arguments_profiles():
-    src = (ROOT / 'android/app/src/com/rungic/plasma/AndroidScreen.java').read_text()
+    src = (LINK / 'services/src/com/rungic/plasma/AndroidScreen.java').read_text()
     assert 'case "lan": size="1920";fps="90";rate="8000000";mirrorRate=" mirror_refresh_rate=90";break;' in src
     assert 'case "mesh": size="1600";fps="30";rate="4000000";mirrorRate="";break;' in src
     assert 'video_codec_options=operating-rate:int=240,color-standard:int=4' in src
@@ -32,9 +34,9 @@ def test_android_screen_arguments_profiles():
 
 # covers: desktop.rungic-link-android/E2
 def test_scrcpy_patch_series_registers_mirror_refresh_rate():
-    series = (ROOT / 'packages/scrcpy-server/debian/patches/series').read_text().splitlines()
+    series = (LINK / 'services/scrcpy-server/debian/patches/series').read_text().splitlines()
     assert 'rungic/04-mirror-refresh-rate.patch' in series
-    patch_file = ROOT / 'packages/scrcpy-server/debian/patches/rungic/04-mirror-refresh-rate.patch'
+    patch_file = LINK / 'services/scrcpy-server/debian/patches/rungic/04-mirror-refresh-rate.patch'
     assert patch_file.is_file()
     text = patch_file.read_text()
     assert 'mirror_refresh_rate' in text

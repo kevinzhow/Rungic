@@ -25,12 +25,13 @@ scrcpy 服务端（Shell 身份，APK 里的另一个 dex）◄─────�
   镜像 display 0 → MediaCodec（c2.qti.avc.encoder）→ H.264；注入触摸、按键、文字
 ```
 
-- **scrcpy 服务端**（`packages/scrcpy-server`）：上游 Genymobile/scrcpy v5.1 的 `server/` 子树，固定提交和树哈希，
+- **scrcpy 服务端**（rungic-link 的 `services/scrcpy-server`）：上游 Genymobile/scrcpy v5.1 的 `server/` 子树，固定提交和树哈希，
   补丁队列四条：按 SDK 36 编译；`peer_uids` 选项（只接受这些 uid 的连接，我们给 `0:1000`；没有 root 时另加 Shell，docs/126）；类路径不是 `.jar` 时
   cleanup 不删它（我们从已安装的 APK 运行）；`mirror_refresh_rate` 选项（镜像期间锁定 `peak_refresh_rate` /
   `min_refresh_rate`，由独立的 `CleanUp` 看门狗在正常退出、`SIGTERM` 或 `SIGKILL` 时毫秒级恢复）。
-  `android/build-apk.sh` 用 `pq.py source` 取补丁后的源码，照上游
-  `build_without_gradle.sh` 的做法编译，作为 `classesN.dex` 打进 Rungic APK，许可证随 APK
+  rungic-link 的 `services/build-apk.sh` 取补丁后的源码，照上游
+  `build_without_gradle.sh` 的做法编译；`android/build-apk.sh` 在固定的提交上跑它，把编出的 dex 作为 `classesN.dex` 打进
+  Rungic APK，许可证随 APK
   （`scrcpy-server-LICENSE.txt`）。`app_process` 用 APK 作类路径时会加载所有 `classesN.dex`（G100 实测）。
 - **设备后端（`AndroidScreen.java`、`MirrorRefreshRestore.java`）**，新操作：
   - `screen-start {profile}`：`lan` = 长边 1920、90 fps、8 Mb/s、锁定 90 Hz 刷新率（`mirror_refresh_rate=90`）；
@@ -54,7 +55,7 @@ scrcpy 服务端（Shell 身份，APK 里的另一个 dex）◄─────�
 - **独立网络**（docs/116）：Linux 与安卓的网络命名空间不同，抽象 socket 不相通；`rungic-own-network` 的 `RELAYED`
   加上 `scrcpy_72756e67`，与设备后端、剪贴板同法。转发表在它启动时固定。这一项是过渡：Rungic 任务 #112 改走
   `/var/lib/rungic-host` 上的 AF_UNIX 通道后去掉。
-- **Android 屏的 Host**（过渡，`agent/workspace/rungic-android-host` + `rungic-android-host.service`，用户服务，
+- **Android 屏的 Host**（过渡，rungic-link 的 `gateway/platform/rungic-android-host` + 本仓库的 `rungic-android-host.service`，用户服务，
   网关在第一次 `desktop.session {screen:"android"}` 时启动）：把已安装的 RemoteSurface Host 1.4.3 可执行文件复制一份、
   去掉 PIE 标志后当库加载，用它的 `rsh_server_*` 在 127.0.0.1:3391 提供 RDP；每位观看者连上时连服务端的 socket
   （5 秒内重试；先连视频 socket、读到服务端接受它时写的那个字节，再连控制 socket：经转发时 connect 在服务端
@@ -246,10 +247,10 @@ rl-ctl 与 `rl-file/1`。界面（工具栏、快捷键、拖放、文件面板�
 
 | 部分 | 文件 |
 | --- | --- |
-| Host：扫描码表、打字攒段、按住重复、scrcpy 剪贴板/旋转消息、本机控制口 | `agent/workspace/rungic-android-host` |
+| Host：扫描码表、打字攒段、按住重复、scrcpy 剪贴板/旋转消息、本机控制口 | rungic-link 仓库：`gateway/platform/rungic-android-host` |
 | 网关：`android.rotate`、`android.clipboard.set`、推送 `android.clipboard`、`android.files.list`、`rl-file/1` | rungic-link 仓库：`gateway/rungic_link/gateway.py`、`backends.py`（`AndroidBackend`）、`protocol.py` |
-| 设备后端：`files-list/read/write` | `SharedFiles.java`、`SharedPaths.java`（路径限制，纯 Java，`SharedPathsTest`），`DeviceDaemon.java` |
-| 平台传输：流式请求 `open_device` | `shared/platform/rungic_platform_transport.py` |
+| 设备后端：`files-list/read/write` | rungic-link 仓库 `services/`：`SharedFiles.java`、`SharedPaths.java`（路径限制，纯 Java，`SharedPathsTest`），`DeviceDaemon.java` |
+| 平台传输：流式请求 `open_device` | rungic-link 仓库：`gateway/platform/rungic_platform_transport.py` |
 | 电脑端：`AndroidDevice`、`ClipboardSync`、`Transfers` | rungic-link 仓库：`app/lib/src/app/android_device.dart` |
 | 电脑端：按键翻译（快捷键、⌘ 当 Ctrl、交给输入法的键） | `lib/src/app/android_keyboard.dart` |
 | 电脑端：输入法连接、工具栏、文件面板、传输条、拖放提示 | `lib/src/ui/android_screen.dart`，接进 `desktop_page.dart` |
@@ -262,8 +263,8 @@ rl-ctl 与 `rl-file/1`。界面（工具栏、快捷键、拖放、文件面板�
 - macOS 对和 ⌘ 同按的键可能不发抬起，所以 ⌘ 抬起时，和它同按的键（快捷键与 Ctrl 组合）一并在手机上松开。
 - 拖放：窗口内容是“桌面容器 → `FileDropView` → Flutter”，视频层仍插在容器里、`FileDropView` 之下；`FileDropView`
   自己不接鼠标（hitTest 跳过自己），只在 Android 画面“在看”时接收文件。
-- 测试：`tools/tests/test_rungic_android_host.py`（Host），`android/app/tests/SharedPathsTest.java`；rungic-link 仓库的
-  `gateway/tests/test_rungic_link_android.py`（网关、传输）与 `app/test/android_screen_test.dart`（快捷键、⌘ 当 Ctrl、输入法提交、工具栏按住、剪贴板同步、
+- 测试都在 rungic-link 仓库：`gateway/tests/test_rungic_android_host.py`（Host）、`services/tests/SharedPathsTest.java`（这两个本仓库
+  在固定的提交上也跑，`tools/tests/test_rungic_link_pin.py`）、`gateway/tests/test_rungic_link_android.py`（网关、传输）与 `app/test/android_screen_test.dart`（快捷键、⌘ 当 Ctrl、输入法提交、工具栏按住、剪贴板同步、
   拖放分类、`rl-file/1` 推拉）。
 
 ## 8. 非 root 手机：电脑直接经 adb（设计，不实现）

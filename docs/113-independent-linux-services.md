@@ -131,7 +131,7 @@ APK 的后台保护、KWin 显示重连、独立硬件服务是不同工作。�
 
 - 硬件：抽象 Unix socket `com.rungic.device.v1`，与 LXC 共用网络命名空间。`network-get`、`wifi`、`network-wifi`、`bluetooth`、`telephony`、`sms`、`container-memory`、`screen-timeout`、`desktop-boost`、`device-status` 及只含 network/telephony/bluetooth 的 watch。
 - 显示：原 `/mnt/android-wayland/platform.sock`。画面/输入/相机等操作以及混合 watch 保留原路径；APK 将旧硬件请求转发给独立端点，并把硬件事件接入其兼容 watch。
-- `shared/platform/rungic_platform_transport.py` 共用 JSON 行、大小/时间上限和错误处理。`RUNGIC_DEVICE_SOCKET` 可指定替代后端；明确配置的旧 `RUNGIC_PLATFORM_SOCKET` 仍能用于旧设备和契约替身。没有运行中自动回退。
+- `rungic_platform_transport.py`（在 kevinzhow/rungic-link 的 `gateway/platform/`，由 rungic-plasma-bridges 安装）共用 JSON 行、大小/时间上限和错误处理。`RUNGIC_DEVICE_SOCKET` 可指定替代后端；明确配置的旧 `RUNGIC_PLATFORM_SOCKET` 仍能用于旧设备和契约替身。没有运行中自动回退。
 - 每个请求只提交一次。超时、半个回复或连接丢失都不重试，也不改投 APK；尤其不能因短信结果不确定而再发一次。后端忙时在执行前明确返回错误。
 - 默认硬件 socket 的客户端核对服务 UID 0 后才发送数据；服务只接受 UID 0、1000 和当前 APK UID。APK 转发也核对 root 对端。显式指定的测试/替代端点属于配置者的信任边界。
 

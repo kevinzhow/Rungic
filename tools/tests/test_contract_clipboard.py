@@ -17,6 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import contracts  # noqa: E402
+import pq  # noqa: E402
 
 CONSUMER = ROOT / 'shared/platform/clipboard.py'
 
@@ -93,7 +94,8 @@ class Desktop:
         for name, body in (('wl-copy', WL_COPY), ('wl-paste', WL_PASTE)):
             (bin_dir / name).write_text(f'#!{sys.executable}\n{body}')
             (bin_dir / name).chmod(0o755)
-        self.env = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}', FAKE_WL=str(self.dir))
+        self.env = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}', FAKE_WL=str(self.dir),
+                        PYTHONPATH=str(pq.pinned('rungic-link') / 'gateway/platform'))      # rungic_services
 
     def copy(self, text):
         """Another Wayland client takes the selection."""
@@ -204,7 +206,7 @@ def test_a_backend_that_is_not_shell_is_never_trusted(tmp_path):
 def test_the_contract_names_what_both_ends_use():
     """The daemon's ops and address are the contract's (ClipboardDaemon.handle, clipboard.py)."""
     contract = contracts.load('clipboard')
-    daemon = (ROOT / 'android/app/src/com/rungic/clipboard/ClipboardDaemon.java').read_text()
+    daemon = (pq.pinned('rungic-link') / 'services/src/com/rungic/clipboard/ClipboardDaemon.java').read_text()
     consumer = CONSUMER.read_text()
     name = contract['sockets']['clipboard']['abstract']
     assert f'SOCKET="{name}"' in daemon and f"SOCKET='\\0{name}'" in consumer

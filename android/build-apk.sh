@@ -62,37 +62,40 @@ cd "$task_root/android/app"
 rm -rf "$task_build/gen"; mkdir -p "$task_build/gen"
 "$task_bt/aapt2" link -o "$task_build/resources.apk" -I "$task_jar" --manifest AndroidManifest.xml -A "$task_build/assets" -0 tflite \
     --java "$task_build/gen" "$task_build/resources.zip"
-mapfile -t task_sources < <(find src "$task_build/gen" -name '*.java')
+# The phone services (com.rungic.services, telephony, clipboard, the device backend: docs/123, docs/126) are
+# kevinzhow/rungic-link's services/, at the commit packages/rungic-link pins; compiled with the app's own classes.
+task_link=$task_build/rungic-link
+python3 "$task_root/tools/pq.py" source rungic-link --output "$task_link" >/dev/null
+mapfile -t task_sources < <(find src "$task_link/services/src" "$task_build/gen" -name '*.java')
 # stubs: declarations of system APIs the SDK's android.jar leaves out, for javac only (-implicit:none).
-javac -encoding UTF-8 -source 8 -target 8 -classpath "$task_jar" -sourcepath stubs -implicit:none -d "$task_build/classes" "${task_sources[@]}"
+javac -encoding UTF-8 -source 8 -target 8 -classpath "$task_jar" -sourcepath "$task_link/services/stubs" -implicit:none -d "$task_build/classes" "${task_sources[@]}"
 mapfile -t task_classes < <(find "$task_build/classes" -name '*.class')
 rm -f "$task_build/dex"/classes*.dex
 "$task_bt/d8" --lib "$task_jar" --min-api 30 --output "$task_build/dex" "${task_classes[@]}"
-# scrcpy's server (packages/scrcpy-server, docs/124) as one more dex of the APK: the device backend runs
-# it as Android shell with CLASSPATH=<this APK>, and app_process loads every classesN.dex. Built as
-# upstream's server/build_without_gradle.sh does, against the APK's android.jar.
+# scrcpy's server (docs/124) as one more dex of the APK: the device backend runs it as Android shell with
+# CLASSPATH=<this APK>, and app_process loads every classesN.dex. rungic-link's services/build-apk.sh builds
+# it from scrcpy's pinned commit and its patches (services/scrcpy-server) as the last dex of its own APK; that
+# dex is taken as it is. scrcpy's commit is fetched once, into .work/sources/scrcpy-server.
 # RUNGIC_APK_SCREEN=none: without it (screen-start then fails; tests of this script).
 if [ "${RUNGIC_APK_SCREEN:-server}" != none ]; then
-    task_scrcpy=$task_build/scrcpy-server
-    rm -rf "$task_scrcpy"
-    python3 "$task_root/tools/pq.py" source scrcpy-server --output "$task_scrcpy/source" >/dev/null
-    mkdir -p "$task_scrcpy/gen/com/genymobile/scrcpy" "$task_scrcpy/classes" "$task_scrcpy/dex"
-    task_aidl=${RUNGIC_ANDROID_AIDL:-$(dirname "$task_jar")/framework.aidl}
-    [ -f "$task_aidl" ] || { echo "no framework.aidl beside $task_jar (RUNGIC_ANDROID_AIDL)" >&2; exit 1; }
-    task_scrcpy_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$task_root/packages/scrcpy-server/recipe.json")
-    printf 'package com.genymobile.scrcpy;\n\npublic final class BuildConfig {\n  public static final boolean DEBUG = false;\n  public static final String VERSION_NAME = "%s";\n}\n' \
-        "$task_scrcpy_version" > "$task_scrcpy/gen/com/genymobile/scrcpy/BuildConfig.java"
-    (cd "$task_scrcpy/source/src/main/aidl" &&
-        "$task_bt/aidl" -o"$task_scrcpy/gen" -I. android/content/IOnPrimaryClipChangedListener.aidl &&
-        "$task_bt/aidl" -o"$task_scrcpy/gen" -I. -p "$task_aidl" android/view/IDisplayWindowListener.aidl)
-    mapfile -t task_scrcpy_sources < <(find "$task_scrcpy/source/src/main/java" "$task_scrcpy/gen" -name '*.java')
-    javac -encoding UTF-8 -source 8 -target 8 -nowarn -bootclasspath "$task_jar" -cp "$task_bt/core-lambda-stubs.jar" -d "$task_scrcpy/classes" "${task_scrcpy_sources[@]}" 2>&1 \
-        | { grep -v '^warning: \[options\]\|^Note: \|^[0-9]* warnings*$' || true; }
-    mapfile -t task_scrcpy_classes < <(find "$task_scrcpy/classes" -name '*.class')
-    "$task_bt/d8" --lib "$task_jar" --min-api 30 --output "$task_scrcpy/dex" "${task_scrcpy_classes[@]}"
+    task_services=$task_build/services
+    task_scrcpy_repo=$task_root/.work/sources/scrcpy-server/repo.git
+    [ -d "$task_scrcpy_repo" ] || git init -q --bare "$task_scrcpy_repo"
+    mkdir -p "$task_services"
+    ln -sfn "$task_scrcpy_repo" "$task_services/scrcpy-server.git"
+    RUNGIC_ANDROID_BUILD_TOOLS=$task_bt RUNGIC_ANDROID_JAR=$task_jar RUNGIC_SERVICES_OUT=$task_services \
+        bash "$task_link/services/build-apk.sh" >/dev/null
     task_dexes=$(ls "$task_build/dex"/classes*.dex | wc -l)
-    mv "$task_scrcpy/dex/classes.dex" "$task_build/dex/classes$((task_dexes + 1)).dex"
-    cp "$task_root/packages/scrcpy-server/LICENSE" "$task_build/scrcpy-server-LICENSE.txt"
+    python3 - "$task_services/rungic-services.apk" "$task_build/dex/classes$((task_dexes + 1)).dex" <<'PYTHON'
+import re, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as apk:
+    last = max((n for n in apk.namelist() if re.fullmatch(r'classes\d*\.dex', n)), key=lambda n: int(n[7:-4] or 1))
+    dex = apk.read(last)
+if b'Lcom/genymobile/scrcpy/Server;' not in dex or b'Lcom/rungic/services/Launcher;' in dex:
+    sys.exit(f'{sys.argv[1]}: {last} is not scrcpy\'s server')
+open(sys.argv[2], 'wb').write(dex)
+PYTHON
+    cp "$task_link/services/scrcpy-server/LICENSE" "$task_build/scrcpy-server-LICENSE.txt"
 fi
 cp "$task_build/resources.apk" "$task_build/unsigned.apk"
 (cd "$task_build/dex" && zip -q "$task_build/unsigned.apk" classes*.dex)

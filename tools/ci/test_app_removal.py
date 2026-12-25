@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+import pq
+
 ROOT = Path(__file__).resolve().parents[2]
 
 class AppRemoval(unittest.TestCase):
@@ -80,6 +82,7 @@ class AppRemoval(unittest.TestCase):
                     if(!control("account-status").equals("/data/adb/rungic-plasma/rungic-plasma account-status"))throw new AssertionError("account controller route changed");
                 }}''')
             subprocess.run(['javac', '-encoding', 'UTF-8', '-d', directory, str(harness),
-                str(source_dir / 'RemovalState.java'), str(source_dir / 'ControlException.java'), str(source_dir / 'RootShell.java')],
+                str(source_dir / 'RemovalState.java'), str(source_dir / 'ControlException.java'), 
+                str(pq.pinned('rungic-link') / 'services/src/com/rungic/plasma/RootShell.java')],
                 check=True, capture_output=True, text=True)
             subprocess.run(['java', '-cp', directory, 'com.rungic.plasma.MainActivity'], check=True, capture_output=True, text=True, timeout=10)

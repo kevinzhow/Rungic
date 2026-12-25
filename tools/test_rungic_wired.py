@@ -6,7 +6,7 @@ The fake adb is a callable standing in for `adb ARGS` (rungic_wired.WiredHost ta
 an argument), with one stand-in phone behind it: its boot state, the APK it holds, the services
 launcher (docs/126 §4: start wired|wireless STARTER, status, stop) and Rungic 助手: not installed, an
 old build without its provider, or one whose provider content://com.rungic.helper.grant answers
-`content call` the way apps/rungic_helper's GrantProvider and GrantRules do. Nothing here starts a
+`content call` the way its GrantProvider and GrantRules do. Nothing here starts a
 process."""
 import json
 import socket

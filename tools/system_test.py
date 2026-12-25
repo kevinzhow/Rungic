@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_on_device  # noqa: E402
+import pq  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / 'tools/system/tests'
@@ -63,6 +64,9 @@ def working_tree():
     with tarfile.open(fileobj=data, mode='w:gz') as tar:
         for name in names:
             tar.add(ROOT / name, arcname=name)
+        # rungic-link's Python clients (packages/rungic-link), where a package build finds them (build-media.sh).
+        tar.add(pq.pinned('rungic-link') / 'gateway/platform', arcname='upstream/rungic-link/gateway/platform',
+                filter=lambda info: None if '__pycache__' in info.name else info)
     return data.getvalue(), hashlib.sha256(data.getvalue()).hexdigest()[:12]
 
 

@@ -252,6 +252,36 @@ class GitSubtreeTests(PackageTree):
             pq.fetch('demo')
 
     # covers: delivery.patch-queue/E4
+    def test_wrong_tree_hash_of_a_whole_commit_is_rejected_with_its_archive_cached(self):
+        self.info.pop('subdir')
+        self.info['tree'] = self.git('rev-parse', 'HEAD^{tree}')
+        self.write_recipe()
+        pq.fetch('demo')
+        self.info['tree'] = '0' * 40
+        self.write_recipe()
+        with self.assertRaisesRegex(SystemExit, 'recipe says'):
+            pq.fetch('demo')
+
+    # covers: delivery.patch-queue/E4
+    def test_pinned_is_unpacked_once_and_a_changed_pin_is_another_folder(self):
+        self.write_recipe()
+        with patch.object(pq, 'WORKSPACE', self.root):
+            first = pq.pinned('demo')
+            self.assertEqual((first / 'src/main.rs').read_text(), 'host')
+            # Read in place: neither unpacked nor fetched again.
+            with patch.object(pq, 'source', side_effect=AssertionError('unpacked twice')):
+                self.assertEqual(pq.pinned('demo'), first)
+            self.info.update(subdir='other', tree=self.git('rev-parse', 'HEAD:other'))
+            self.write_recipe()
+            second = pq.pinned('demo')
+            self.assertNotEqual(second, first)
+            self.assertEqual((second / 'main.rs').read_text(), 'other')
+            self.info['tree'] = '0' * 40
+            self.write_recipe()
+            with self.assertRaisesRegex(SystemExit, 'recipe says'):
+                pq.pinned('demo')
+
+    # covers: delivery.patch-queue/E4
     def test_missing_exclusion_requires_review(self):
         self.info['exclude'] = ['removed-in-new-version']
         self.write_recipe()
