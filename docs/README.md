@@ -257,7 +257,7 @@ Every feature, the experience it must give and the code, tests and documents beh
 | [126-nonroot-services.md](126-nonroot-services.md) | 设计：不需要 root 的本机服务：有线授权、无线授权下电话、设备、剪贴板服务以 Shell（uid 2000）经 app_process 运行，一条启动命令（start/status/stop/token），网关经 127.0.0.1 端口加令牌连接，与 root 授权的差异和待 Kevin 批准的不同 |
 | [127-appine.md](127-appine.md) | 接入：在 Appine（AGPL，非 root 的 Linux 用户态应用）上跑 Plasma：固定上游与补丁队列（presentation-time、single-pixel-buffer、pointer constraints、录音、AF_UNIX SO_TIMESTAMP、Rungic 构建默认值），构建方法、Rungic 移动壳容器与 X70 实测，硬件渲染为什么还用不上 |
 | [128-appine-experimental-deployment.md](128-appine-experimental-deployment.md) | (实验性) Appine GPU 部署与运维指南：非 root Appine + Virtio-GPU Venus + 嵌套 KWin（3.5x 手机缩放与 watchdog）的适用边界、补丁队列（04–19）、APK 与 arm64 容器构建部署、验证排障与 X70 实测 |
-| [129-gateway-mode.md](129-gateway-mode.md) | 设计与实现：网关模式：Rungic Link 的网关跑在另一台 Linux 主机上，没有 root 的手机由 Rungic 助手往外拨（Wi-Fi 或数据线）、登记（6 位数字），令牌与数据流的线上格式，rungic-gateway 命令（网关取 packages/rungic-link 固定的 rungic-link），与 LXC 并存，Rungic 和 rungic-link 两边各管哪些 |
+| [129-gateway-mode.md](129-gateway-mode.md) | 设计与实现：网关模式：Rungic Link 的网关跑在另一台 Linux 主机上，没有 root 的手机由 Rungic 助手往外拨（Wi-Fi 或数据线）、登记（6 位数字），令牌与数据流的线上格式，rungic-gateway 命令（在 rungic-link 里），与 LXC 并存，代码在哪 |
 
 - [Android 屏幕共享探针](research/android-screen-share-probe.md)：G100 到 Mac 的出图、编码、传输和输入延迟拆解与实测（含 Martin 的优化前后数据），探针工具在 shared/android/screen-share-probe。
 - [Termux prefix 构建说明](research/termux-prefix-build.md)：固定来源、可重复构建及 Android 运行验收边界。

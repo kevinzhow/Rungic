@@ -359,7 +359,7 @@ features:
         docs: [docs/80-g100-image-installation-retrospective.md]
     code:
       - android/app/src/com/rungic/plasma/MainActivity.java
-      - android/app/src/com/rungic/plasma/RootShell.java
+      - packages/rungic-link/recipe.json
       - android/app/src/com/rungic/plasma/RootAccess.java
       - android/app/tests/RootAccessTest.java
       - android/app/src/com/rungic/plasma/DesktopService.java

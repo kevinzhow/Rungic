@@ -31,6 +31,7 @@ import rungic_voice_agent as v  # noqa: E402
 import task_state  # noqa: E402
 import phone_session  # noqa: E402
 import contracts  # noqa: E402
+import pq  # noqa: E402
 from gi.repository import GLib, Gst  # noqa: E402
 
 RATE = v.RATE
@@ -985,11 +986,8 @@ def test_the_connect_a_computer_page_reaches_rungic_link_through_the_service(ser
     (tmp_path / 'older/rungic_link/__init__.py').write_text('')
     monkeypatch.syspath_prepend(str(tmp_path / 'older'))
     assert s.dbus('LinkPeers')['error']['code'] == 'outdated', 'the gateway without the page module: an older package'
-    # The rest drives the gateway's own page module (kevinzhow/rungic-link gateway/rungic_link/pairing_page.py).
-    link_src = os.environ.get('RUNGIC_LINK_SRC')
-    if not link_src:
-        pytest.skip('needs the gateway: RUNGIC_LINK_SRC=<a kevinzhow/rungic-link checkout>')
-    monkeypatch.syspath_prepend(str(Path(link_src) / 'gateway'))
+    # The rest drives the pinned gateway's own page module (packages/rungic-link: gateway/rungic_link/pairing_page.py).
+    monkeypatch.syspath_prepend(str(pq.pinned('rungic-link') / 'gateway'))
     monkeypatch.delitem(sys.modules, 'rungic_link', raising=False)
     from rungic_link import pairing_page
     monkeypatch.setattr(v, 'link_page', lambda: pairing_page)

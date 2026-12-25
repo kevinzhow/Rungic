@@ -10,10 +10,11 @@ if [ "$task_mode" != --run-only ]; then
     task_sdk=${ANDROID_HOME:-$HOME/android-sdk}
     task_jar=${RUNGIC_ANDROID_JAR:-$task_sdk/platforms/android-36/android.jar}
     task_bt=${RUNGIC_ANDROID_BUILD_TOOLS:-$task_sdk/build-tools/36.0.0}
+    task_link=$(python3 "$task_root/tools/pq.py" pinned rungic-link)    # SmsState.java: packages/rungic-link
     mkdir -p "$task_out/classes" "$task_out/dex"
     javac -encoding UTF-8 -source 8 -target 8 -classpath "$task_jar" -d "$task_out/classes" \
         "$task_root/android/app/src/com/rungic/plasma/SmsIntents.java" \
-        "$task_root/android/app/src/com/rungic/plasma/SmsState.java" \
+        "$task_link/services/src/com/rungic/plasma/SmsState.java" \
         "$task_root/android/sms-tests/"*.java
     "$task_bt/d8" --lib "$task_jar" --min-api 30 --output "$task_out/dex" \
         "$task_out/classes/com/rungic/plasma/"*.class

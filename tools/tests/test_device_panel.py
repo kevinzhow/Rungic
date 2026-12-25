@@ -20,6 +20,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import contracts  # noqa: E402
+import pq  # noqa: E402
 
 PANEL = ROOT / 'desktop/device-panel.py'
 
@@ -130,7 +131,7 @@ class Panel:
                    RUNGIC_PLATFORM_SOCKET=platform.path, GDK_BACKEND='broadway', BROADWAY_DISPLAY=f':{display}',
                    LANG='C.UTF-8', LANGUAGE='', GSK_RENDERER='cairo', GIO_USE_VFS='local')
         # The installed package puts this module on Python's search path.
-        env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(ROOT / 'shared' / 'platform'),
+        env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(pq.pinned('rungic-link') / 'gateway/platform'),
                                                        env.get('PYTHONPATH')]))
         env.pop('WAYLAND_DISPLAY', None)
         env.pop('DISPLAY', None)

@@ -8,7 +8,11 @@ cmake -S "$W" -B "$W/build" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PR
 cmake --build "$W/build" -j"${JOBS:-4}"
 DESTDIR="$DESTDIR" cmake --install "$W/build"
 # Rungic Link's phone gateway (docs/123): kevinzhow/rungic-link's gateway/, pinned in packages/rungic-link.
-sh "$SRC/upstream/rungic-link/install.sh" "$DESTDIR" /usr
+sh "$SRC/upstream/rungic-link/gateway/install.sh" "$DESTDIR" /usr
+# Android's own screen for a paired computer (docs/124): its Host, from the same tree; its user unit
+# (rungic-android-host.service, started by the gateway when a computer opens it) comes with cmake --install.
+# INTERIM bridge until RemoteSurface's Host has a scrcpy screen backend.
+install -Dm755 "$SRC/upstream/rungic-link/gateway/platform/rungic-android-host" "$DESTDIR/usr/libexec/rungic-android-host"
 cmake -S "$A" -B "$A/build" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_CXX_FLAGS=-g1
 cmake --build "$A/build" -j"${JOBS:-4}"
 DESTDIR="$DESTDIR" cmake --install "$A/build"

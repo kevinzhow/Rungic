@@ -1,13 +1,21 @@
 {
- "comment": "Rungic Link (docs/123) is its own repository; Rungic ships its phone gateway, the gateway/ subdirectory, which rungic-agent-screen installs with its install.sh (same paths as before the split). Pinned by commit, checked by that subdirectory's tree hash. No changes.",
+ "comment": "kevinzhow/rungic-link, the one source of what Rungic and Rungic Link share (docs/123): gateway/ (the phone gateway, installed by rungic-agent-screen with its install.sh; platform/ in it: the Python clients of the phone services and Android's screen Host, installed by rungic-plasma-bridges, rungic-voice-agent and rungic-agent-screen) and services/ (the phone services and scrcpy's server, built into the Rungic APK by android/build-apk.sh). One commit, checked by its whole tree's hash; 'exclude' leaves out what Rungic does not use. No changes here: change it there, then move the pin.",
  "kind": "git",
  "source": "rungic-link",
  "version": "0.1.0",
  "git": "https://github.com/kevinzhow/rungic-link",
- "commit": "21edac2bd8000685308f1bf810ba517155103fbb",
- "subdir": "gateway",
- "tree": "9be1c06f49809102a90c50cf7954c0101fecda8c",
+ "commit": "67ba489f2de7c624b9c002c31679bd7ab2af022d",
+ "tree": "26e9bed6d4a3e48208e372a7d83706e5775c4a26",
+ "exclude": [
+  ".fvmrc",
+  ".github",
+  "app",
+  "docs",
+  "helper",
+  "packages",
+  "relay"
+ ],
  "upstream": "https://github.com/kevinzhow/rungic-link",
- "licenses": "MIT (SPDX-License-Identifier in each file)",
+ "licenses": "MIT (SPDX-License-Identifier in each file); services/scrcpy-server: Apache-2.0 (its LICENSE)",
  "files": {}
 }

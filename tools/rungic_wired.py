@@ -23,7 +23,7 @@ Config (JSON; `register` writes it, the optional keys may be edited):
 When a registered phone shows up in state `device` (plugged in, USB re-enumerated, rebooted with the cable
 in) or at each re-check, after sys.boot_completed:
 
-- Rungic 助手, when installed, is asked over adb through its provider (apps/rungic_helper GrantProvider:
+- Rungic 助手, when installed, is asked over adb through its provider (rungic-link's helper, GrantProvider:
   `content call --uri content://com.rungic.helper.grant --method state | wired_start | wired_started
   --arg <name>`). If the user pressed 停止 there (stopped_by_user), the host stops the 本机服务 itself
   (launcher `stop`): the helper cannot when it has no wireless key. If its 启动方式 is 只用无线授权 or the user

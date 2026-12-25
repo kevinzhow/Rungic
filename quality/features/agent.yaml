@@ -1215,12 +1215,11 @@ features:
       - text: 受限沙箱里 socket 测试被拒不是代码回归。Magisk root 上下文的 pm install 会遇到 Binder 失败，要在 Android shell 上下文安装。
         docs: [docs/research/cellular-call-agent.md]
     code:
-      - agent/assistant/cellular_audio.py
+      - packages/rungic-link/recipe.json
       - agent/assistant/cellular_call.py
       - system/android-calls
       - android/app/src/com/rungic/telephony/
-      - android/app/tests/JitterBufferTest.java
-      - tools/tests/test_cellular_audio.py
+      - tools/tests/test_rungic_link_pin.py
       - tools/tests/test_cellular_state.py
     docs: [docs/research/cellular-call-agent.md, docs/63-call-proxy.md, docs/106-codex-desktop-operation.md]
 

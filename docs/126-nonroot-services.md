@@ -63,8 +63,8 @@ Shell 下的 Context（`DeviceContext.shell()`），照 scrcpy 的 Workarounds �
 有一件做不到：ActivityManager 不给它不认识的进程登记广播接收器，连只取粘性广播也回 null（logcat
 `registerReceiverWithFeature: no app for …`，`20261223T040450Z-final-apk-smoke.txt`）。影响见 §7。
 
-隐藏的系统 API 照仓库做法用反射；要实现系统 API 的回调（PreciseCallState）时，类型声明放在 `android/app/stubs/`，
-`build-apk.sh` 只给 javac 看（`-sourcepath stubs -implicit:none`），不进 APK，运行时用手机自己的类。
+隐藏的系统 API 照仓库做法用反射；要实现系统 API 的回调（PreciseCallState）时，类型声明放在 rungic-link 的
+`services/stubs/`，`build-apk.sh` 只给 javac 看（`-sourcepath stubs -implicit:none`），不进 APK，运行时用手机自己的类。
 
 ## 3. 网关怎样连：`com.rungic.services.Endpoint`
 
@@ -89,7 +89,7 @@ Shell 下的 Context（`DeviceContext.shell()`），照 scrcpy 的 Workarounds �
 127.0.0.1 上的 TCP App 能连，可手机上每个 App 都能连，也都能在服务绑定之前先占住端口（例如开机后、服务起来之前）。
 所以服务只放知道令牌的客户端，客户端也只对证明了令牌的服务说话，令牌本身从不上线。
 
-握手（`Token.java`，网关一侧是 `shared/platform/rungic_services.py`，两边的测试用同一组向量）：
+握手（`Token.java`，网关一侧是 `rungic_services.py`，都在 rungic-link：`services/`、`gateway/platform/`；两边的测试用同一组向量）：
 
 1. 客户端发 32 字节随机数 nc。
 2. 服务回 32 字节随机数 ns，再回 HMAC-SHA256(令牌, `rungic-services-v1 service` ‖ 0 ‖ 服务名 ‖ 0 ‖ nc ‖ ns)。
@@ -107,9 +107,9 @@ Shell 下的 Context（`DeviceContext.shell()`），照 scrcpy 的 Workarounds �
   没有这个变量就是 root 授权：电话和屏幕的客户端走 main 原来的代码（连抽象 socket、查对端 uid），不引入
   `rungic_services`，装着旧的 rungic-plasma-bridges 也一样；rungic-voice-agent、rungic-agent-screen 依赖
   `rungic-plasma-bridges (>= 0.966)`（第一个带 `rungic_services.py` 的提交是 0.966，版本号是提交数）。
-- 网关一侧所有连本机服务的地方都经 `rungic_services.connect`：电话（`agent/assistant/cellular_audio.py`）、设备
-  （`shared/platform/rungic_platform_transport.py` 的默认设备后端）、剪贴板（`shared/platform/clipboard.py`）、屏幕
-  （`agent/workspace/rungic-android-host` 连 scrcpy）。`shared/platform/own-network.py` 是 root 授权下 Linux 容器
+- 网关一侧所有连本机服务的地方都经 `rungic_services.connect`：电话（`cellular_audio.py`）、设备
+  （`rungic_platform_transport.py` 的默认设备后端）、剪贴板（`shared/platform/clipboard.py`）、屏幕
+  （`rungic-android-host` 连 scrcpy）；除剪贴板外都在 rungic-link 的 `gateway/platform/`。`shared/platform/own-network.py` 是 root 授权下 Linux 容器
   自己网络命名空间的中继，不经它。
 - 屏幕：scrcpy 服务端仍只开自己的抽象 socket（`peer_uids`：root 授权下 `0:1000`，同 main；有线、无线授权下
   `0:1000:2000`，因为连它的是设备后端的转发，uid 2000，`ServiceMode.viewers`）。有线、无线授权下设备后端在
@@ -240,7 +240,7 @@ App 的平台桥回答的 `status` 里，手机本身那部分（型号、Androi
 离线：`ServiceModeTest`（谁能运行、谁能连；root 授权下是 main 的规则：连的只有 root、1000、App，屏幕 `0:1000`，
 status 里没有 `mode`，Shell 不经启动器不运行）、`RestartsTest`（重启间隔与上限）、`CallSlotsTest`（来电、接听、保持、
 呼叫等待、双卡、号码）、`TokenTest`（令牌生成一次、0600；握手：双方都对才放行，冒充者只拿到客户端的随机数，别的服务名、把服务的证明
-送回去、短的随机数都不过），在 tools/run-tests.sh 里；`tools/tests/test_rungic_services.py`（网关一侧：同一组证明向量、
+送回去、短的随机数都不过），在 rungic-link 的 `services/test.sh` 里；那边的 `gateway/tests/test_rungic_services.py`（网关一侧：同一组证明向量、
 冒充者只拿到随机数且每次不同、别的令牌或服务名在客户端发证明之前就被拒、设备和电话客户端经它连、端口表和服务名与
 Android 一侧一致；没有令牌时照旧是抽象 socket 和 uid；没有令牌变量、`rungic_services` 引入不了时，电话和屏幕的客户端
 仍走 main 的抽象 socket，没有后端时是 main 的 `ConnectionRefusedError`）。两边都先在故意改坏的版本上红过（客户端先发
@@ -402,7 +402,7 @@ Android 的公开文档，没在 X70 上试过（未核）。
 
 助手被强行停止时交不到：2026-12-23 X70 上 `launcher.log` 记 `helper-token not delivered: IllegalStateException: Provider
 com.rungic.helper.grant unavailable`（`svc-ev/20261223T080045Z-x70-slot-tonegate/session-s15.txt`，08:00:51Z）。所以助手
-一侧还有 A 的那一步（`apps/rungic_helper`）：
+一侧还有 A 的那一步（rungic-link 的 `helper/`）：
 
 - 助手经自己的 adb 起服务、或发现服务已在跑时，用 `Launcher token` 读出令牌存下（不进日志）。
 - 无线调试平时关着，只在启动、停止本机服务时打开。另外只有一种情况会打开：本机服务在跑而助手没有令牌，启动方式允许
@@ -426,7 +426,7 @@ com.rungic.helper.grant unavailable`（`svc-ev/20261223T080045Z-x70-slot-tonegat
 - 令牌从手机拷到网关实例的目录；
 - `rungic_services` 照常连 127.0.0.1、照常握手，网关的代码不用改。手机上什么都不改，也不对网络开端口。
 
-`tools/rungic_gateway.py`（在主机上，以普通用户运行；`--port N` 选实例，默认 47390）：
+rungic-link 的 `gateway/bin/rungic-gateway`（在主机上，以普通用户运行；`--port N` 选实例，默认 47390）：
 
 - `forward SERIAL [--name NAME]`：四条 `adb forward --no-rebind tcp:2486x tcp:2486x`，`adb exec-out cat` 令牌文件
   写进实例目录（0600，目录 0700，不打印、不进日志、不上命令行）。本机这些端口已被别的手机或程序占着就拒绝，什么都不动。
@@ -435,8 +435,7 @@ com.rungic.helper.grant unavailable`（`svc-ev/20261223T080045Z-x70-slot-tonegat
   先配对电脑；网关每次连本机服务时才读令牌。
 - `link pair|peers|status|forget …`：rungic-link 自己的命令，对这个实例。
 - `unforward SERIAL`：只删这个实例的转发，删令牌。身份和配好的电脑留着。
-- 跑的网关是 `packages/rungic-link` 固定的那个（`tools/pq.py source`，和镜像里的同一份），开发时是
-  `RUNGIC_LINK_SRC=<rungic-link 检出>` 的：见 docs/129 §5、§8。
+- 跑的网关是这个命令所在的那份 rungic-link 的：见 docs/129 §5、§8。
 
 实例按端口分目录，都经 XDG 变量交给 rungic-link（`identity.Paths.from_env`），只设在它起的进程里：
 
@@ -454,7 +453,7 @@ com.rungic.helper.grant unavailable`（`svc-ev/20261223T080045Z-x70-slot-tonegat
 - 它的 `.config/rungic-link`、`rungic-link.service`、`/usr/lib/rungic-link`、`$XDG_RUNTIME_DIR/rungic-link.sock`
   一个都不读不写；
 - 它的单元不设上面三个变量，没设时 ALPN、`rungic_services.connect` 的路径、`endpoint` 的分路、配对数字都照旧
-  （`tools/tests/test_rungic_gateway.py` 钉住）；
+  （rungic-link 的 `gateway/tests/test_rungic_gateway.py` 钉住）；
 - adb 照 `tools/rungic_wired.py`：先读服务器的版本（`host:version`），和本机 adb 不同就拒绝，从不起、停或重启主机的
   adb 服务器。
 

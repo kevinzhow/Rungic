@@ -17,8 +17,8 @@
 - 配对连接、授权方式、本机服务照旧。
 
 网关和它的协议是 [kevinzhow/rungic-link](https://github.com/kevinzhow/rungic-link) 的（`gateway/`，协议见那边的
-docs/123）。本篇记网关模式的设计、两边的线上格式和 Rungic 这边的部分：`rungic-gateway` 命令、本机服务的客户端、
-Android 画面的 Host（§8）。
+docs/123），`rungic-gateway` 命令、本机服务和它的客户端、Android 画面的 Host、助手也都在那边（§8）。本篇记网关模式的设计和
+两边的线上格式。
 
 ## 1. 谁在哪
 
@@ -155,7 +155,7 @@ Android 画面的 Host（§8）。
 
 ## 4. 网关进程里
 
-- `rungic_services.connect`（本仓库 `shared/platform`）：环境里有 `RUNGIC_SERVICES_LINK`（一个 Unix socket 的路径）时，
+- `rungic_services.connect`（rungic-link 的 `gateway/platform`）：环境里有 `RUNGIC_SERVICES_LINK`（一个 Unix socket 的路径）时，
   连它，发 `{"service":"<名字>"}\n`，读一行：`{"ok":true}` 之后照常做令牌握手；否则按回来的错误报连接失败。没有这个
   变量时一行不变（root 授权的抽象 socket、有线/无线授权的 TCP）。
 - kevinzhow/rungic-link 的 `gateway/rungic_link/phone_link.py`：在网关进程里听这个 Unix socket（0600，目录 0700），
@@ -171,14 +171,13 @@ Android 画面的 Host（§8）。
 
 ## 5. 网关的主机上
 
-`tools/rungic_gateway.py`（装好后是 `rungic-gateway`）。下面不以 `/` 开头的路径都在用户的主目录下。
+rungic-link 的 `gateway/bin/rungic-gateway`。下面不以 `/` 开头的路径都在用户的主目录下。
 
 - `install [--port N]`：
-  - 把用到的代码复制到 `.local/lib/rungic-gateway/`（整个替换）：Rungic 的部分按本仓库的目录结构，网关在
-    `rungic-link/` 下（`bin/rungic-link` 和 `rungic_link/`，按 rungic-link 自己的结构）。
-  - 网关就是 `packages/rungic-link` 固定的那个提交，和 rungic-agent-screen 装进镜像的是同一份：`tools/pq.py source
-    rungic-link` 取出来，按提交放在本检出的 `.work/build/rungic-gateway/` 下，只取一次。开发时
-    `RUNGIC_LINK_SRC=<rungic-link 检出>` 用那个检出的 `gateway/`。
+  - 把用到的代码复制到 `.local/lib/rungic-gateway/`（整个替换），按 rungic-link 的 `gateway/` 自己的结构：`bin/`、
+    `rungic_link/`、`platform/`。
+  - 装的就是这个命令所在的那份 rungic-link；要和镜像里的同一份，用 `packages/rungic-link` 固定的提交
+    （`tools/pq.py pinned rungic-link` 取到的目录下的 `gateway/bin/rungic-gateway`）。
   - 写 `$XDG_CONFIG_HOME/systemd/user/rungic-gateway@.service`（默认 `.config`），`systemctl --user enable` 并
     `restart rungic-gateway@N`。
   - 这个用户的 linger 没开就 `loginctl enable-linger $USER`（开成了就在实例目录记一个 `linger-by-install`），这样不用
@@ -282,20 +281,19 @@ Link ──配对连接 rl-rdp/1 {"screen":"android"}──► 主机上的网�
 ## 7. 和 LXC（G100）并存
 
 见设计稿 §9。不设 §8 的变量时 ALPN 列表、`rungic_services.connect` 的路径、`endpoint` 的分路、配对的 6 位数字都和
-现在一样：Rungic 这边的由 `tools/tests/test_rungic_gateway.py` 钉住，网关那边的由 rungic-link 的 `gateway/tests`。
+现在一样，由 rungic-link 的 `gateway/tests` 钉住。
 
 ## 8. 代码在哪、两边怎么接
 
-Rungic（本仓库）：
+Rungic（本仓库）只固定 rungic-link 的一个提交（`packages/rungic-link`，见 docs/123），把下面这些编进自己的包和 APK；
+`tools/tests/test_rungic_link_pin.py` 在固定的提交上跑它们的测试。
 
-- `tools/rungic_gateway.py`：`rungic-gateway` 命令（§5、§6，第 0 步见 docs/126 §11）。
-- `shared/platform/rungic_services.py`：`RUNGIC_SERVICES_LINK`（§4），`connect(..., port=N)`（§6 的数据线）。
-- `shared/platform/rungic_platform_transport.py`：`RUNGIC_PLATFORM_SOCKET=device-backend`（docs/126 §11）。
-- `agent/workspace/rungic-android-host`：`RUNGIC_ANDROID_HOST_CONFIG`、`RUNGIC_REMOTE_HOST`、`RUNGIC_SCREEN_CABLE`（§6）。
-- 测试：`tools/tests/test_rungic_gateway.py`、`tools/tests/test_rungic_services.py`。要网关的那些在
-  `RUNGIC_LINK_SRC=<rungic-link 检出>` 时才跑，没设时跳过。
+kevinzhow/rungic-link（`gateway/`；本机服务在 `services/`，助手在 `helper/`）：
 
-kevinzhow/rungic-link（`gateway/`）：
+- `bin/rungic-gateway`：`rungic-gateway` 命令（§5、§6，第 0 步见 docs/126 §11）。
+- `platform/rungic_services.py`：`RUNGIC_SERVICES_LINK`（§4），`connect(..., port=N)`（§6 的数据线）。
+- `platform/rungic_platform_transport.py`：`RUNGIC_PLATFORM_SOCKET=device-backend`（docs/126 §11）。
+- `platform/rungic-android-host`：`RUNGIC_ANDROID_HOST_CONFIG`、`RUNGIC_REMOTE_HOST`、`RUNGIC_SCREEN_CABLE`（§6）。
 
 - `rungic_link/phone_link.py`（登记、网关连接、数据连接，§3、§4），`gateway.py`、`pairing.py`、`backends.py`
   （配对一直开着，§3.4；Android 画面的尺寸和 Host，§6）。
@@ -306,11 +304,10 @@ kevinzhow/rungic-link（`gateway/`）：
 
 - `XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_RUNTIME_DIR`：实例的目录（`identity.Paths.from_env`）；
 - `RUNGIC_SERVICES_TOKEN_FILE`、`RUNGIC_PLATFORM_SOCKET=device-backend`；
-- `PYTHONPATH`：网关自己的目录在前，再是 Rungic 的 `shared/platform`、`agent/assistant`（`rungic_platform_transport`、
+- `PYTHONPATH`：网关自己的目录在前，再是它的 `platform/`（`rungic_platform_transport`、
   `rungic_services`、`cellular_audio`）；
 - `RUNGIC_PHONE_LINK`、`RUNGIC_SERVICES_LINK`（§4）；
 - `RUNGIC_ANDROID_HOST_CONFIG`、`RUNGIC_ANDROID_HOST_PORT`、`RUNGIC_ANDROID_HOST_UNIT`、`RUNGIC_SCREEN_CABLE`、
   `RUNGIC_USER_RUNTIME_DIR`（§6）。
 
-`packages/rungic-link` 固定的 rungic-link 提交（21edac2，kevinzhow/rungic-link#1）已经有网关模式。以后升级照
-docs/123「网关的安装」：把 recipe 的 `commit` 和 `tree` 换成新的。`RUNGIC_LINK_SRC` 只在要用别的检出时设。
+镜像里的升级照 docs/123「网关的安装」：把 `packages/rungic-link` 的 `commit` 和 `tree` 换成新的。

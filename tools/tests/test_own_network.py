@@ -11,6 +11,8 @@ import struct
 import threading
 from pathlib import Path
 
+import pq
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -116,13 +118,14 @@ def test_each_relay_has_the_identity_its_clients_check():
     assert relayed == {'com.rungic.device.v1': 0, 'com.rungic.calls.v1': 0, 'com.rungic.clipboard.v1': 2000,
                        'scrcpy_72756e67': 2000}
     # The clients' uid checks (root 授权) are rungic_services.connect's `uid` (docs/126 §3).
-    for path, expected in (('shared/platform/rungic_services.py', 'if peer != uid'),
-                           ('shared/platform/rungic_platform_transport.py', 'uid=0,'),
-                           ('agent/assistant/cellular_audio.py', 'uid=0,'),
-                           ('shared/platform/clipboard.py', 'uid=2000,'),
+    link = pq.pinned('rungic-link')
+    for path, expected in ((link / 'gateway/platform/rungic_services.py', 'if peer != uid'),
+                           (link / 'gateway/platform/rungic_platform_transport.py', 'uid=0,'),
+                           (link / 'gateway/platform/cellular_audio.py', 'uid=0,'),
+                           (ROOT / 'shared/platform/clipboard.py', 'uid=2000,'),
                            # the screen server is the one Android's device backend starts as shell
-                           ('android/app/src/com/rungic/plasma/AndroidScreen.java', 'RootShell.su(),"2000"')):
-        assert expected in (ROOT / path).read_text(), path
+                           (link / 'services/src/com/rungic/plasma/AndroidScreen.java', 'RootShell.su(),"2000"')):
+        assert expected in path.read_text(), path
 
 
 # covers: desktop.network/E9

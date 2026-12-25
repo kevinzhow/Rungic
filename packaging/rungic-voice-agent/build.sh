@@ -9,7 +9,9 @@ ctest --test-dir "$V/session/build" --output-on-failure
 DESTDIR="$DESTDIR" cmake --install "$V/session/build"
 install -Dm755 "$V/rungic_voice_agent.py" "$DESTDIR/usr/bin/rungic-voice-agent"
 install -Dm644 "$V/call_proxy.py" "$DESTDIR/usr/lib/rungic-voice-agent/call_proxy.py"
-for f in phone_session task_control cellular_audio cellular_call call_backends voice_i18n model_catalog codex_install media_frames team_feed; do install -Dm644 "$V/$f.py" "$DESTDIR/usr/lib/rungic-voice-agent/$f.py"; done
+for f in phone_session task_control cellular_call call_backends voice_i18n model_catalog codex_install media_frames team_feed; do install -Dm644 "$V/$f.py" "$DESTDIR/usr/lib/rungic-voice-agent/$f.py"; done
+# Call audio's client of the phone services: kevinzhow/rungic-link's, pinned in packages/rungic-link (docs/123).
+install -Dm644 "$SRC/upstream/rungic-link/gateway/platform/cellular_audio.py" "$DESTDIR/usr/lib/rungic-voice-agent/cellular_audio.py"
 # The service's words in the desktop's language (voice_i18n): po/<lang>/rungic-voice-agent.po.
 for po in "$V"/po/*/rungic-voice-agent.po; do
     lang=$(basename "$(dirname "$po")")

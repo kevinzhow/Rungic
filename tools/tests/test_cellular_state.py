@@ -9,7 +9,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'agent/assistant'))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'agent/assistant'), str(ROOT / 'tools')]
+import pq
+sys.path.insert(0, str(pq.pinned('rungic-link') / 'gateway/platform'))        # cellular_audio
 # GI/WebSocket are runtime adapters. These tests never create them, and can run
 # in restricted CI without a sound server, GI packages or a network connection.
 gi = types.ModuleType('gi'); gi.require_version = lambda *args: None

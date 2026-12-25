@@ -27,6 +27,9 @@ from gi.repository import Gio, GLib  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PLATFORM = ROOT / 'shared/platform'
+sys.path.insert(0, str(ROOT / 'tools'))
+import pq  # noqa: E402
+CLIENTS = pq.pinned('rungic-link') / 'gateway/platform'
 V = GLib.Variant
 NM = 'org.freedesktop.NetworkManager'
 NM_PATH = '/org/freedesktop/NetworkManager'
@@ -138,7 +141,8 @@ class Service:
     def __init__(self, script, name, address, host):
         self.lib = tempfile.mkdtemp(prefix='rungic-lib-')
         shutil.copy(PLATFORM / 'host_watch.py', os.path.join(self.lib, 'rungic_host_watch.py'))
-        shutil.copy(PLATFORM / 'rungic_platform_transport.py', os.path.join(self.lib, 'rungic_platform_transport.py'))
+        for client in ('rungic_platform_transport.py', 'rungic_services.py'):
+            shutil.copy(CLIENTS / client, os.path.join(self.lib, client))
         env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=address, RUNGIC_PLATFORM_SOCKET=host.path,
                    PYTHONPATH=self.lib, PYTHONDONTWRITEBYTECODE='1')
         self.process = subprocess.Popen([sys.executable, str(PLATFORM / script)], env=env,
@@ -576,7 +580,7 @@ def test_bluetooth_switched_on_android_follows_in_bluez(bluetooth):
 
 
 # ------------------------------------------------------------------------------------ host watch
-sys.path.insert(0, str(PLATFORM))
+sys.path[:0] = [str(PLATFORM), str(CLIENTS)]
 import host_watch  # noqa: E402
 
 

@@ -2,7 +2,8 @@
 
 These sources support the Plasma environment through standard Linux interfaces.
 They were extracted from the retired Phosh directory; a Phosh installation is
-not required. Android-side services are in `android/app/`.
+not required. Android-side services are in `android/app/` and in
+[kevinzhow/rungic-link](https://github.com/kevinzhow/rungic-link)'s `services/`, at the commit `packages/rungic-link` pins.
 
 | Path | Interface and consumer |
 |---|---|
