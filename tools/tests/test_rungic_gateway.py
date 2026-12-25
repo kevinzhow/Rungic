@@ -1063,6 +1063,26 @@ def test_serve_looks_at_the_cable_only_with_the_adb_install_recorded(host, monke
     assert gw.cable_adb(instance) == 'adb' and seen == [([ADB], 5037)]
 
 
+def test_the_cable_waits_for_an_adb_server_that_comes_up_after_the_gateway(host, monkeypatch):
+    """At boot the unit can start before anything has started the adb server: the cable is looked at
+    once one is up, not never."""
+    instance = gw.Instance.of(47390)
+    instance.prepare()
+    answers = [gw.GatewayError('no adb server on port 5037'), gw.GatewayError('no adb server on port 5037'), 'adb']
+
+    def cable_adb(_instance):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(gw, 'cable_adb', cable_adb)
+    slept, logged = [], []
+    assert gw.cable_adb_when_up(instance, sleep=slept.append, log=logged.append) == 'adb'
+    assert slept == [gw.CABLE_EVERY_S, gw.CABLE_EVERY_S]
+    assert len(logged) == 1 and 'no adb server on port 5037' in logged[0]
+    assert json.loads(instance.cable_state.read_text())['why'] == 'no adb server on port 5037'
+
+
 def test_a_firewall_that_drops_by_default_gets_a_hint_with_the_lan_and_port():
     files = {'/etc/ufw/ufw.conf': 'ENABLED=yes\nLOGLEVEL=low\n', '/etc/default/ufw': 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n'}
     hint = gw.firewall_hint('192.0.2.14', 47390, files.__getitem__)

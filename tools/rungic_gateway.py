@@ -94,7 +94,8 @@ adb: RUNGIC_ADB / RUNGIC_ADB_PORT as in rungic_device.py, else bin/adb in the ho
 records the one it found in the instance (adb.json) for the unit. This computer's adb server is never
 started, stopped or restarted: its protocol version (host:version) is checked first, and this refuses
 when it differs from this adb's, since that adb would kill the server (as tools/rungic_wired.py does);
-with no server up the cable is not looked at.
+while no server is up (at boot the gateway can start before anything has started one) the cable waits
+and asks again every 3 s.
 """
 import argparse
 import getpass
@@ -1240,6 +1241,23 @@ def cable_adb(instance):
     return system_adb(values.get('adb'), values.get('port'))
 
 
+def cable_adb_when_up(instance, every=CABLE_EVERY_S, sleep=time.sleep,
+                      log=lambda line: print(line, file=sys.stderr, flush=True)):
+    """cable_adb, asked again every `every` seconds until it answers: at boot the gateway can start
+    before anything has started this computer's adb server, and it never starts one itself. Each new
+    reason is logged once and goes into cable.json."""
+    why = None
+    while True:
+        try:
+            return cable_adb(instance)
+        except (GatewayError, OSError, subprocess.SubprocessError) as e:
+            if str(e) != why:
+                why = str(e)
+                log(f'rungic-gateway: the cable is not looked at yet: {e}')
+                write_private(instance.cable_state, (json.dumps({'adb': None, 'serial': None, 'why': why}) + '\n').encode())
+        sleep(every)
+
+
 def start_cable_follower(instance, log=lambda line: print(line, file=sys.stderr, flush=True)):
     """A child that dies with the gateway (PR_SET_PDEATHSIG)."""
     pid = os.fork()
@@ -1248,13 +1266,7 @@ def start_cable_follower(instance, log=lambda line: print(line, file=sys.stderr,
     try:
         import ctypes
         ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)     # PR_SET_PDEATHSIG
-        try:
-            adb = cable_adb(instance)
-        except (GatewayError, OSError, subprocess.SubprocessError) as e:
-            log(f'rungic-gateway: the cable is not looked at: {e}')
-            write_private(instance.cable_state, (json.dumps({'adb': None, 'serial': None, 'why': str(e)}) + '\n').encode())
-            return
-        follow_cable(instance, adb)
+        follow_cable(instance, cable_adb_when_up(instance, log=log), log=log)
     finally:
         os._exit(0)
 
