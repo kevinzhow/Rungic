@@ -1,0 +1,4 @@
+# Appine GPU mode: run plasmashell on Qt Quick Vulkan RHI (Virtio-GPU Venus)
+# while child apps forked by plasmashell stay on OpenGL ES (Zink).
+[QtQuickRendererSettings]
+SceneGraphBackend=vulkan

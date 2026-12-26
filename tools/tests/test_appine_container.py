@@ -16,6 +16,8 @@ APPINE_DIR = CONTAINER_DIR / "appine"
 DISPLAY_SCALE = APPINE_DIR / "rap-display-scale"
 GPU_ENV = APPINE_DIR / "gpu-env"
 GPU_PROBE = APPINE_DIR / "rap-gpu-probe"
+PLASMASHELL_WRAPPER = APPINE_DIR / "plasmashell"
+PLASMASHELLRC = APPINE_DIR / "plasmashellrc"
 WATCHDOG = APPINE_DIR / "rap-plasmashell-watchdog"
 SESSION_SCRIPT = APPINE_DIR / "rap-session-nosystemd"
 DOCKERFILE = CONTAINER_DIR / "Dockerfile"
@@ -74,6 +76,7 @@ def test_gpu_env_explicit_override_wins_over_state_file(tmp_path):
         "LIBGL_ALWAYS_SOFTWARE": "1",
         "LD_LIBRARY_PATH": "/opt/old/lib",
         "QT_QUICK_BACKEND": "software",
+        "XWAYLAND_NO_GLAMOR": "1",
     })
     assert env["VK_DRIVER_FILES"] == "/usr/local/share/vulkan/icd.d/virtio_icd.aarch64.json"
     assert env["VK_ICD_FILENAMES"] == "/usr/local/share/vulkan/icd.d/virtio_icd.aarch64.json"
@@ -82,8 +85,8 @@ def test_gpu_env_explicit_override_wins_over_state_file(tmp_path):
     assert env["KWIN_COMPOSE"] == "O2ES"
     assert env["QSG_RHI_BACKEND"] == "opengl"
     assert env["QT_QUICK_BACKEND"] == ""
-    assert env["XWAYLAND_NO_GLAMOR"] == "1"
     for cleared in (
+        "XWAYLAND_NO_GLAMOR",
         "FD_KGSL_ENABLE_DMABUF",
         "GSK_RENDERER",
         "GALLIUM_DRIVER",
@@ -757,9 +760,58 @@ exit 1
         srv.close()
 
 
+def test_plasmashell_wrapper_uses_vulkan_config_in_gpu_mode_without_leaking_env(tmp_path):
+    subprocess.run(["sh", "-n", str(PLASMASHELL_WRAPPER)], check=True)
+    assert "SceneGraphBackend=vulkan" in PLASMASHELLRC.read_text()
+
+    fake_real = tmp_path / "fake-plasmashell"
+    fake_real.write_text("#!/bin/sh\nenv -0\n")
+    fake_real.chmod(0o755)
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "rap-gpu-mode").write_text("gpu\n")
+
+    def run_wrapper(extra_env: dict[str, str]) -> dict[str, str]:
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "XDG_RUNTIME_DIR": str(run_dir),
+            "RAP_PLASMASHELL_REAL": str(fake_real),
+            "QSG_RHI_BACKEND": "opengl",
+            "QT_QUICK_BACKEND": "",
+            **extra_env,
+        }
+        proc = subprocess.run(
+            [str(PLASMASHELL_WRAPPER), "--no-respawn"],
+            env=env,
+            capture_output=True,
+            check=True,
+        )
+        return dict(
+            line.split("=", 1)
+            for line in proc.stdout.decode().split("\0")
+            if "=" in line
+        )
+
+    # GPU mode unsets QSG_RHI_BACKEND so /etc/xdg/plasmashellrc selects Vulkan
+    # without leaking QSG_RHI_BACKEND=vulkan into forked child apps.
+    gpu_env = run_wrapper({})
+    assert "QSG_RHI_BACKEND" not in gpu_env
+
+    # Software mode preserves QT_QUICK_BACKEND=software and does not unset QSG_RHI_BACKEND.
+    sw_env = run_wrapper({"RAP_GPU_MODE": "sw", "QT_QUICK_BACKEND": "software"})
+    assert sw_env["QT_QUICK_BACKEND"] == "software"
+    assert sw_env["QSG_RHI_BACKEND"] == "opengl"
+
+    # Explicit RAP_PLASMASHELL_RHI override wins (for A/B benchmarks).
+    override_env = run_wrapper({"RAP_PLASMASHELL_RHI": "opengl"})
+    assert override_env["QSG_RHI_BACKEND"] == "opengl"
+
+
 def test_container_files_permissions_and_dockerfile_contract():
     assert stat.S_IMODE(DISPLAY_SCALE.stat().st_mode) & 0o111
     assert stat.S_IMODE(GPU_PROBE.stat().st_mode) & 0o111
+    assert stat.S_IMODE(PLASMASHELL_WRAPPER.stat().st_mode) & 0o111
     assert stat.S_IMODE(WATCHDOG.stat().st_mode) & 0o111
     assert stat.S_IMODE(SESSION_SCRIPT.stat().st_mode) & 0o111
 
@@ -773,9 +825,13 @@ def test_container_files_permissions_and_dockerfile_contract():
         "COPY appine/gpu-env /etc/plasma/gpu-env",
         "COPY appine/gpu-env-gpu /etc/plasma/gpu-env-gpu",
         "COPY appine/gpu-env-sw /etc/plasma/gpu-env-sw",
+        "COPY appine/plasmashell /usr/local/bin/plasmashell",
+        "COPY appine/plasmashellrc /etc/xdg/plasmashellrc",
         "COPY appine/rap-display-scale /usr/local/libexec/rap-display-scale",
         "COPY appine/rap-gpu-probe /usr/local/libexec/rap-gpu-probe",
         "COPY appine/rap-plasmashell-watchdog /usr/local/libexec/rap-plasmashell-watchdog",
         "COPY appine/rap-session-nosystemd /usr/local/libexec/rap-session-nosystemd",
+        "TerminalApplication qmlkonsole",
+        "TerminalService org.kde.qmlkonsole.desktop",
     ):
         assert expected_copy in dockerfile
