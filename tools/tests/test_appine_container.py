@@ -16,6 +16,8 @@ APPINE_DIR = CONTAINER_DIR / "appine"
 DISPLAY_SCALE = APPINE_DIR / "rap-display-scale"
 GPU_ENV = APPINE_DIR / "gpu-env"
 GPU_PROBE = APPINE_DIR / "rap-gpu-probe"
+KWIN_WRAPPER = APPINE_DIR / "kwin_wayland"
+KWIN_SHM_FAST_SRC = APPINE_DIR / "kwin-zink-shm-fast.c"
 PLASMASHELL_WRAPPER = APPINE_DIR / "plasmashell"
 PLASMASHELLRC = APPINE_DIR / "plasmashellrc"
 WATCHDOG = APPINE_DIR / "rap-plasmashell-watchdog"
@@ -808,9 +810,90 @@ def test_plasmashell_wrapper_uses_vulkan_config_in_gpu_mode_without_leaking_env(
     assert override_env["QSG_RHI_BACKEND"] == "opengl"
 
 
+def test_kwin_wayland_wrapper_preloads_only_in_zink_mode(tmp_path):
+    subprocess.run(["sh", "-n", str(KWIN_WRAPPER)], check=True)
+    fake_real = tmp_path / "fake-kwin"
+    fake_real.write_text("#!/bin/sh\nenv -0\n")
+    fake_real.chmod(0o755)
+    fake_lib = tmp_path / "libkwin_zink_shm_fast.so"
+    fake_lib.write_bytes(b"stub")
+
+    def run_wrapper(extra_env: dict[str, str]) -> dict[str, str]:
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "RAP_KWIN_WAYLAND_REAL": str(fake_real),
+            "RAP_KWIN_SHM_FAST_LIB": str(fake_lib),
+            **extra_env,
+        }
+        proc = subprocess.run(
+            [str(KWIN_WRAPPER), "--xwayland"],
+            env=env,
+            capture_output=True,
+            check=True,
+        )
+        return dict(
+            line.split("=", 1)
+            for line in proc.stdout.decode().split("\0")
+            if "=" in line
+        )
+
+    zink_env = run_wrapper({"MESA_LOADER_DRIVER_OVERRIDE": "zink"})
+    assert zink_env["LD_PRELOAD"] == str(fake_lib)
+
+    chained_env = run_wrapper({"MESA_LOADER_DRIVER_OVERRIDE": "zink", "LD_PRELOAD": "/opt/other.so"})
+    assert chained_env["LD_PRELOAD"] == f"{fake_lib}:/opt/other.so"
+
+    sw_env = run_wrapper({})
+    assert "LD_PRELOAD" not in sw_env
+
+    disabled_env = run_wrapper({"MESA_LOADER_DRIVER_OVERRIDE": "zink", "RAP_KWIN_SHM_FAST": "0"})
+    assert "LD_PRELOAD" not in disabled_env
+
+
+def test_kwin_zink_shm_fast_rewrites_bgra_skip_and_strips_ld_preload(tmp_path):
+    lib_path = tmp_path / "libkwin_zink_shm_fast.so"
+    subprocess.run(
+        [
+            "gcc", "-O2", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror",
+            str(KWIN_SHM_FAST_SRC), "-ldl", "-lpthread", "-o", str(lib_path),
+        ],
+        check=True,
+    )
+    harness_src = Path(__file__).with_name("test_kwin_zink_shm_fast.c")
+    fake_gl_lib = tmp_path / "libfake_gl.so"
+    subprocess.run(
+        [
+            "gcc", "-O2", "-shared", "-fPIC", "-DBUILD_FAKE_GL_LIB", "-Wall", "-Wextra", "-Werror",
+            str(harness_src), "-o", str(fake_gl_lib),
+        ],
+        check=True,
+    )
+    harness_bin = tmp_path / "harness"
+    subprocess.run(
+        [
+            "gcc", "-O2", "-Wall", "-Wextra", "-Werror",
+            str(harness_src), f"-L{tmp_path}", "-lfake_gl", f"-Wl,-rpath,{tmp_path}", "-ldl",
+            "-o", str(harness_bin),
+        ],
+        check=True,
+    )
+    proc = subprocess.run(
+        [str(harness_bin)],
+        env={
+            "MESA_LOADER_DRIVER_OVERRIDE": "zink",
+            "LD_PRELOAD": f"/opt/keep_other.so {lib_path}:/opt/not_libkwin_zink_shm_fast.so",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "KWIN_SHM_FAST_UNIT_OK" in proc.stdout
+
+
 def test_container_files_permissions_and_dockerfile_contract():
     assert stat.S_IMODE(DISPLAY_SCALE.stat().st_mode) & 0o111
     assert stat.S_IMODE(GPU_PROBE.stat().st_mode) & 0o111
+    assert stat.S_IMODE(KWIN_WRAPPER.stat().st_mode) & 0o111
     assert stat.S_IMODE(PLASMASHELL_WRAPPER.stat().st_mode) & 0o111
     assert stat.S_IMODE(WATCHDOG.stat().st_mode) & 0o111
     assert stat.S_IMODE(SESSION_SCRIPT.stat().st_mode) & 0o111
@@ -825,6 +908,8 @@ def test_container_files_permissions_and_dockerfile_contract():
         "COPY appine/gpu-env /etc/plasma/gpu-env",
         "COPY appine/gpu-env-gpu /etc/plasma/gpu-env-gpu",
         "COPY appine/gpu-env-sw /etc/plasma/gpu-env-sw",
+        "COPY appine/kwin_wayland /usr/local/bin/kwin_wayland",
+        "COPY appine/kwin-zink-shm-fast.c /usr/src/kwin-zink-shm-fast.c",
         "COPY appine/plasmashell /usr/local/bin/plasmashell",
         "COPY appine/plasmashellrc /etc/xdg/plasmashellrc",
         "COPY appine/rap-display-scale /usr/local/libexec/rap-display-scale",

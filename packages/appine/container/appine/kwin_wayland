@@ -1,0 +1,20 @@
+#!/bin/sh
+# Appine wrapper for kwin_wayland: in Zink GPU mode, preload libkwin_zink_shm_fast.so
+# to eliminate Mesa Zink's slow BGRA / UNPACK_SKIP_PIXELS wl_shm upload path.
+# The library strips itself from LD_PRELOAD at load time so child processes never inherit it.
+set -eu
+
+real_bin=${RAP_KWIN_WAYLAND_REAL:-/usr/bin/kwin_wayland}
+preload_lib=${RAP_KWIN_SHM_FAST_LIB:-/usr/local/lib/aarch64-linux-gnu/libkwin_zink_shm_fast.so}
+
+if [ "${MESA_LOADER_DRIVER_OVERRIDE:-}" = "zink" ] &&
+   [ "${RAP_KWIN_SHM_FAST:-1}" != "0" ] &&
+   [ -r "$preload_lib" ]; then
+    if [ -n "${LD_PRELOAD:-}" ]; then
+        export LD_PRELOAD="${preload_lib}:${LD_PRELOAD}"
+    else
+        export LD_PRELOAD="$preload_lib"
+    fi
+fi
+
+exec "$real_bin" "$@"
