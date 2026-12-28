@@ -114,7 +114,7 @@ docs/123），`rungic-gateway` 命令、本机服务和它的客户端、Android
    - `link.pair`、`link.pair.stop`：旧版助手的「配对新设备」页还会发，回 ok 和 `pairing`，别的什么都不做；
    - `link.forget {"peer":"<id>"}`、`link.grant {"peer":"<id>","grant":"sms|calls|android","allow":bool}`；
    - `phone.leave` → 网关删掉令牌文件和 phone.json，回 ok 后断开（助手的「停用网关模式」在连得到网关时用）。
-6. 默认勾选照 Link：短信、电话默认开，`android` 默认关（protocol.OPT_IN）。网关没有 rungic-remote 时不提供 `desktop`。
+6. 默认勾选照 Link：都默认开，2026-12-29 起包括 `android`（protocol.OPT_IN 为空）。网关没有 rungic-remote 时不提供 `desktop`。
 
 ### 3.3 数据连接（rl-phone-data/1）
 
@@ -239,7 +239,7 @@ Link ──配对连接 rl-rdp/1 {"screen":"android"}──► 主机上的网�
   - `android` 一项就能 `desktop.screens`、`desktop.session`、`desktop.unlock` 和 rl-rdp 的 Android。
   - Linux 桌面要 `desktop`，而且网关有它（装了 rungic-remote：网关的主机上一般没有，所以不列、会话和 rl-rdp 回
     `not_found`）。这一条在共享的网关代码里，G100 也一样（docs/124 §3）。
-  - 助手确认配对时「允许它用」里的「Android 画面」默认关；配对以后助手里没有按电脑的开关（「配对连接」的每一行
+  - 助手确认配对时「允许它用」里的「Android 画面」默认开（2026-12-29 起）；配对以后助手里没有按电脑的开关（「配对连接」的每一行
     只有「移除」）。所以 Link 对没有 `android` 的网关模式手机提示：在助手的「配对连接」里移除这台电脑，再配对一次，
     配对时打开「Android 画面」。
 - **尺寸**：每次插上用 `adb -s <serial> shell wm size` 读一次显示屏（有 Override 用 Override）。

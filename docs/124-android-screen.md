@@ -68,7 +68,7 @@ scrcpy 服务端（Shell 身份，APK 里的另一个 dex）◄─────�
 
 ## 3. 协议（docs/123 的增量，v1 内向后兼容）
 
-- **能力 `android`**：配对时列出但不默认勾选（`rungic-link pair` 单独问）；之后 `rungic-link allow <电脑> android` /
+- **能力 `android`**：配对时默认勾选，不要的取消（2026-12-29 起；之前不默认勾选，`rungic-link pair` 单独问）；之后 `rungic-link allow <电脑> android` /
   `rungic-link deny <电脑> android`。停掉一项能力时这台电脑的所有连接断开，重连后就没有它。
 - 每个屏幕只要它自己那一项（2026-12-23 起）：Linux 桌面要 `desktop`，Android 要 `android`；`desktop.*` 和 rl-rdp/1 有其中
   一项就能用，请求的是哪个屏幕再按那一项查。只有 `android` 的电脑（网关模式只给这一项，docs/129 §6）也能打开远程桌面里的

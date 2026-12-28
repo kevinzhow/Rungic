@@ -100,7 +100,7 @@ SettingsFrame {
             if (e.type !== "link-pairing") return
             if (e.event === "confirm") {
                 const t = {}
-                for (const g of e.grants || []) t[g] = (page.info.optIn || ["android"]).indexOf(g) < 0
+                for (const g of e.grants || []) t[g] = (page.info.optIn || []).indexOf(g) < 0
                 page.ticked = t
                 page.request = e
                 page.stage = "request"
