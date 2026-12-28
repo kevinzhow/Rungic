@@ -140,8 +140,8 @@ docs/123），`rungic-gateway` 命令、本机服务和它的客户端、Android
 - 人点「一致」/「不一致」后助手发 `link.confirm`。结束时网关推 `{"event":"paired"|"failed","name","computerId"}`
   （`failed` 包括不一致、超时、电脑那边放弃）。请求号在同一个网关上一直往上数，换了控制连接也不重复。
 - 同一时间只有一个：另一台电脑这时来配对，回 `busy`（“another computer is pairing”）。
-- 从 `pair.begin` 起 60 秒没点，算不一致（Link 显示「手机上选了“不一致”或超时」）。电脑那边放弃（断开，
-  `pair.confirm` 之前或之后都算）时马上推 `failed`，确认页关掉，下一台电脑不用等这 60 秒。
+- 从数字显示出来起 10 分钟没点，算不一致（Link 显示「手机上选了“不一致”或超时」）。电脑那边放弃（断开，
+  `pair.confirm` 之前或之后都算）时马上推 `failed`，确认页关掉，下一台电脑不用等。
 - 连着 3 次不一致或超时（中间没有成功的）：暂停 10 分钟，推 `{"event":"pairing","state":"paused","until":<毫秒>}`。
   - 这期间 Link 来配对回 `busy`（“too many failed pairings; try again in N min”，Link 显示「手机暂停了配对（失败
     次数太多），10 分钟后再试」），请求不到手机上。
@@ -149,8 +149,9 @@ docs/123），`rungic-gateway` 命令、本机服务和它的客户端、Android
     的 lockout）也清零。
 - 助手没连着网关时 Link 来配对回 `unavailable`（“the phone is not connected to its gateway”），`info` 的 `pairing`
   为 false。
-- 网关的主机上的 `rungic-gateway pair`（就是 `rungic-link pair`）开着时由它回答，不问手机：手机不在手边时用。
-- 没有 `RUNGIC_PHONE_LINK` 的网关（G100 的 LXC）：手机上开着「连接电脑」时收配对，超时 120 秒；同一台手机上的助手
+- 网关的主机上的 `rungic-gateway pair`（就是 `rungic-link pair`）开着时由它回答，不问手机：手机不在手边时用。请求已经在手机上了，也可以用
+  `rungic-link confirm 数字` 代点「一致」：只认电脑上显示的那六位，不一样就不确认。
+- 没有 `RUNGIC_PHONE_LINK` 的网关（G100 的 LXC）：手机上开着「连接电脑」时收配对，同样等 10 分钟；同一台手机上的助手
   登记过并连着时也一直收配对，由助手确认（`RUNGIC_PHONE_CONFIRM`，rungic-link 的 docs/123 §10a）；否则 `not_pairing`。
 
 ## 4. 网关进程里

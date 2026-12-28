@@ -4,8 +4,8 @@
  "source": "rungic-link",
  "version": "0.1.0",
  "git": "https://github.com/kevinzhow/rungic-link",
- "commit": "46373b1786bc09c8ad711b1ae60aa1cfccbbcfe0",
- "tree": "ab9b27cd2bf9bc24a00cda9ecc6c540eb7e63b14",
+ "commit": "3de0c5d47245fe02cb8dbc6e2129e563bd48d0d4",
+ "tree": "9481a6fd323863aa91b28a5060b69be7783d842b",
  "exclude": [
   ".fvmrc",
   ".github",
