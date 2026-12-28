@@ -128,3 +128,15 @@ def test_no_copy_of_a_pinned_file_is_in_this_repository():
     assert classes and not [n for n in tracked if n.removeprefix('android/app/src/') in classes]
     clients = {path.name for path in (LINK / 'gateway/platform').iterdir() if path.is_file()}
     assert not [n for n in tracked if Path(n).name in clients]
+
+
+# covers: desktop.rungic-link-push/E1
+def test_the_package_installs_the_push_relay_the_gateway_reads(monkeypatch):
+    """rungic-link's gateway names no relay (docs/125 §5.3): without this file a phone pushes nothing."""
+    monkeypatch.syspath_prepend(str(LINK / 'gateway'))
+    from rungic_link import push
+    build = (ROOT / 'packaging/rungic-agent-screen/build.sh').read_text()
+    assert f'"$A/push.json" "$DESTDIR{push.DEFAULTS}"' in build
+    monkeypatch.setattr(push, 'DEFAULTS', ROOT / 'agent/screen/push.json')
+    found = push.relay_settings({})
+    assert found and found['host'] and len(found['pin']) == 64

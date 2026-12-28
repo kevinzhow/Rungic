@@ -9,6 +9,9 @@ cmake --build "$W/build" -j"${JOBS:-4}"
 DESTDIR="$DESTDIR" cmake --install "$W/build"
 # Rungic Link's phone gateway (docs/123): kevinzhow/rungic-link's gateway/, pinned in packages/rungic-link.
 sh "$SRC/upstream/rungic-link/gateway/install.sh" "$DESTDIR" /usr
+# The push relay's address and certificate pin (rungic-link docs/125 §5.3): the gateway's code names none, and without
+# this file a phone pushes no SMS or call.
+install -Dm644 "$A/push.json" "$DESTDIR/usr/share/rungic-link/push.json"
 # Android's own screen for a paired computer (docs/124): its Host, from the same tree; its user unit
 # (rungic-android-host.service, started by the gateway when a computer opens it) comes with cmake --install.
 # INTERIM bridge until RemoteSurface's Host has a scrcpy screen backend.
