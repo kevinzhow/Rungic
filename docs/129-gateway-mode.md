@@ -150,8 +150,8 @@ docs/123），`rungic-gateway` 命令、本机服务和它的客户端、Android
 - 助手没连着网关时 Link 来配对回 `unavailable`（“the phone is not connected to its gateway”），`info` 的 `pairing`
   为 false。
 - 网关的主机上的 `rungic-gateway pair`（就是 `rungic-link pair`）开着时由它回答，不问手机：手机不在手边时用。
-- 没有 `RUNGIC_PHONE_LINK` 的网关（G100 的 LXC）不变：只在手机上开着「连接电脑」时收配对，否则 `not_pairing`，
-  超时 120 秒。
+- 没有 `RUNGIC_PHONE_LINK` 的网关（G100 的 LXC）：手机上开着「连接电脑」时收配对，超时 120 秒；同一台手机上的助手
+  登记过并连着时也一直收配对，由助手确认（`RUNGIC_PHONE_CONFIRM`，rungic-link 的 docs/123 §10a）；否则 `not_pairing`。
 
 ## 4. 网关进程里
 
@@ -279,6 +279,9 @@ Link ──配对连接 rl-rdp/1 {"screen":"android"}──► 主机上的网�
     是 872×1920 上的 (436, 960)。客户端要 864×1920 时收到的仍是 872×1920（Host 按画面定桌面大小）。
 
 ## 7. 和 LXC（G100）并存
+
+G100 上的助手只确认配对、列出配对连接（`RUNGIC_PHONE_CONFIRM`，rungic-link 的 docs/123 §10a）：没有数据连接、令牌和
+`phoneLink`，服务照旧走本机。
 
 见设计稿 §9。不设 §8 的变量时 ALPN 列表、`rungic_services.connect` 的路径、`endpoint` 的分路、配对的 6 位数字都和
 现在一样，由 rungic-link 的 `gateway/tests` 钉住。

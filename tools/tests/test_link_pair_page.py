@@ -161,6 +161,19 @@ class LinkPairPageTest(unittest.TestCase):
         q.spin(0.6)
         self.assertIn(['LinkClose'], app.requests(), 'done leaves the page, and pairing mode ends')
 
+    # covers: desktop.rungic-link/E12
+    def test_the_phones_own_helper_registers_with_nothing_to_allow(self):
+        app = self.open()
+        app.event(dict(ASK, name='Rungic 助手', platform='android', grants=[]))
+        self.assertIn('482 913', app.texts())
+        self.assertEqual(app.toggles(), {})
+        self.assertNotIn('Allow this computer', app.texts())
+        q.click(app.button('Match'))
+        sent = json.loads(app.requests('LinkAnswer')[-1][1][0])
+        self.assertEqual(sent, {'request': 3, 'accept': True, 'grants': []})
+        app.event(ended('paired', name='Rungic 助手'))
+        self.assertFalse([t for t in app.texts() if 'may now use' in t], 'no empty list of what it may use')
+
     # covers: desktop.rungic-link/E11
     def test_dont_match_and_the_other_ways_a_request_ends(self):
         app = self.open()
