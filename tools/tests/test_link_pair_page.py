@@ -34,7 +34,7 @@ COMPUTERS = [
      'pairedAt': NOW_MS - 2 * 86400000, 'lastSeen': NOW_MS - 3 * 86400000, 'lastPath': 'mesh', 'online': False},
 ]
 OPENED = {'name': 'G100', 'shownName': 'G100', 'phoneId': 'ef' * 32, 'port': 47390, 'started': False,
-          'addresses': ['192.0.2.86'], 'grants': ['sms', 'calls', 'desktop', 'android'], 'optIn': ['android'],
+          'addresses': ['192.0.2.86'], 'grants': ['sms', 'calls', 'desktop', 'android'], 'optIn': [],
           'peers': COMPUTERS}
 ASK = {'type': 'link-pairing', 'event': 'confirm', 'request': 3, 'name': '家里的 MacBook Air', 'platform': 'macos',
        'computerId': '12' * 32, 'code': '482913', 'grants': ['sms', 'calls', 'desktop', 'android']}
@@ -144,22 +144,35 @@ class LinkPairPageTest(unittest.TestCase):
         self.assertIn('482 913', texts)
         toggles = app.toggles()
         self.assertEqual({k: t.property('checked') for k, t in toggles.items()},
-                         {'Text messages': True, 'Calls': True, 'Remote desktop': True, 'Android screen and control': False},
-                         "Android's screen is not ticked by default (docs/124 D4)")
+                         {'Text messages': True, 'Calls': True, 'Remote desktop': True, 'Android screen and control': True},
+                         'everything is ticked by default (2026-12-29)')
         app.tap(toggles['Calls'])                       # the person unticks calls
         q.click(app.button('Match'))
         [answer] = app.requests('LinkAnswer')
-        self.assertEqual(json.loads(answer[1][0]), {'request': 3, 'accept': True, 'grants': ['sms', 'desktop']})
+        self.assertEqual(json.loads(answer[1][0]), {'request': 3, 'accept': True, 'grants': ['sms', 'desktop', 'android']})
         self.assertEqual(page.property('stage'), 'confirmed')
         self.assertIn('Waiting for the computer', app.texts())
         app.event(ended('paired'))
         self.assertEqual(page.property('stage'), 'paired')
         self.assertIn('Connected to 家里的 MacBook Air', app.texts())
-        self.assertTrue([t for t in app.texts() if 'may now use: Text messages, Remote desktop.' in t])
+        self.assertTrue([t for t in app.texts() if 'may now use: Text messages, Remote desktop, Android screen and control.' in t])
         self.assertIn(['LinkPeers'], app.requests(), 'the list is read again with the new computer')
         q.click(app.button('Done'))
         q.spin(0.6)
         self.assertIn(['LinkClose'], app.requests(), 'done leaves the page, and pairing mode ends')
+
+    # covers: desktop.rungic-link/E12
+    def test_the_phones_own_helper_registers_with_nothing_to_allow(self):
+        app = self.open()
+        app.event(dict(ASK, name='Rungic 助手', platform='android', grants=[]))
+        self.assertIn('482 913', app.texts())
+        self.assertEqual(app.toggles(), {})
+        self.assertNotIn('Allow this computer', app.texts())
+        q.click(app.button('Match'))
+        sent = json.loads(app.requests('LinkAnswer')[-1][1][0])
+        self.assertEqual(sent, {'request': 3, 'accept': True, 'grants': []})
+        app.event(ended('paired', name='Rungic 助手'))
+        self.assertFalse([t for t in app.texts() if 'may now use' in t], 'no empty list of what it may use')
 
     # covers: desktop.rungic-link/E11
     def test_dont_match_and_the_other_ways_a_request_ends(self):

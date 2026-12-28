@@ -13,6 +13,9 @@
 //        "mismatch"  不一致 here
 //        "timeout"   nobody confirmed within 2 minutes
 //        "left"      the computer cancelled (its 不一致) or went away
+//
+// The Rungic helper app of this phone registers here too (docs/129 §7): a request without grants, so
+// without "Allow this computer".
 import QtQuick
 import QtQuick.Layouts
 import com.rungic.design
@@ -97,7 +100,7 @@ SettingsFrame {
             if (e.type !== "link-pairing") return
             if (e.event === "confirm") {
                 const t = {}
-                for (const g of e.grants || []) t[g] = (page.info.optIn || ["android"]).indexOf(g) < 0
+                for (const g of e.grants || []) t[g] = (page.info.optIn || []).indexOf(g) < 0
                 page.ticked = t
                 page.request = e
                 page.stage = "request"
@@ -258,18 +261,19 @@ SettingsFrame {
         color: Theme.text
         Accessible.name: i18nc("@info for the screen reader; %1 is the digits, spaced", "Pairing digits %1", page.asking.code.split("").join(" "))
     }
+    readonly property var offered: page.grants.filter(g => (page.asking.grants || []).indexOf(g) >= 0)
     SectionLabel {
-        visible: page.stage === "request"
+        visible: page.stage === "request" && page.offered.length > 0
         Layout.fillWidth: true
         text: i18nc("@title:group", "Allow this computer")
     }
     ListGroup {
-        visible: page.stage === "request"
+        visible: page.stage === "request" && page.offered.length > 0
         Layout.fillWidth: true
         Layout.leftMargin: Theme.groupMargin
         Layout.rightMargin: Theme.groupMargin
         Repeater {
-            model: page.grants.filter(g => (page.asking.grants || []).indexOf(g) >= 0)
+            model: page.offered
             ToggleRow {
                 required property string modelData
                 text: Link.grantName(page.tr, modelData)
@@ -286,7 +290,7 @@ SettingsFrame {
         icon: "check"
         iconColor: Theme.positive
         heading: i18nc("@title %1 is a computer's name", "Connected to %1", page.asking.name)
-        detail: i18nc("@info %1 lists what the computer may use", "The computer may now use: %1. You can change this or remove it below at any time.",
+        detail: page.offered.length === 0 ? "" : i18nc("@info %1 lists what the computer may use", "The computer may now use: %1. You can change this or remove it below at any time.",
                       Link.grantList(page.tr, page.grants, page.grants.filter(g => page.ticked[g] === true)))
     }
     Status {

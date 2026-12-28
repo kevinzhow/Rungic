@@ -114,7 +114,7 @@ docs/123），`rungic-gateway` 命令、本机服务和它的客户端、Android
    - `link.pair`、`link.pair.stop`：旧版助手的「配对新设备」页还会发，回 ok 和 `pairing`，别的什么都不做；
    - `link.forget {"peer":"<id>"}`、`link.grant {"peer":"<id>","grant":"sms|calls|android","allow":bool}`；
    - `phone.leave` → 网关删掉令牌文件和 phone.json，回 ok 后断开（助手的「停用网关模式」在连得到网关时用）。
-6. 默认勾选照 Link：短信、电话默认开，`android` 默认关（protocol.OPT_IN）。网关没有 rungic-remote 时不提供 `desktop`。
+6. 默认勾选照 Link：都默认开，2026-12-29 起包括 `android`（protocol.OPT_IN 为空）。网关没有 rungic-remote 时不提供 `desktop`。
 
 ### 3.3 数据连接（rl-phone-data/1）
 
@@ -140,8 +140,8 @@ docs/123），`rungic-gateway` 命令、本机服务和它的客户端、Android
 - 人点「一致」/「不一致」后助手发 `link.confirm`。结束时网关推 `{"event":"paired"|"failed","name","computerId"}`
   （`failed` 包括不一致、超时、电脑那边放弃）。请求号在同一个网关上一直往上数，换了控制连接也不重复。
 - 同一时间只有一个：另一台电脑这时来配对，回 `busy`（“another computer is pairing”）。
-- 从 `pair.begin` 起 60 秒没点，算不一致（Link 显示「手机上选了“不一致”或超时」）。电脑那边放弃（断开，
-  `pair.confirm` 之前或之后都算）时马上推 `failed`，确认页关掉，下一台电脑不用等这 60 秒。
+- 从数字显示出来起 10 分钟没点，算不一致（Link 显示「手机上选了“不一致”或超时」）。电脑那边放弃（断开，
+  `pair.confirm` 之前或之后都算）时马上推 `failed`，确认页关掉，下一台电脑不用等。
 - 连着 3 次不一致或超时（中间没有成功的）：暂停 10 分钟，推 `{"event":"pairing","state":"paused","until":<毫秒>}`。
   - 这期间 Link 来配对回 `busy`（“too many failed pairings; try again in N min”，Link 显示「手机暂停了配对（失败
     次数太多），10 分钟后再试」），请求不到手机上。
@@ -149,9 +149,10 @@ docs/123），`rungic-gateway` 命令、本机服务和它的客户端、Android
     的 lockout）也清零。
 - 助手没连着网关时 Link 来配对回 `unavailable`（“the phone is not connected to its gateway”），`info` 的 `pairing`
   为 false。
-- 网关的主机上的 `rungic-gateway pair`（就是 `rungic-link pair`）开着时由它回答，不问手机：手机不在手边时用。
-- 没有 `RUNGIC_PHONE_LINK` 的网关（G100 的 LXC）不变：只在手机上开着「连接电脑」时收配对，否则 `not_pairing`，
-  超时 120 秒。
+- 网关的主机上的 `rungic-gateway pair`（就是 `rungic-link pair`）开着时由它回答，不问手机：手机不在手边时用。请求已经在手机上了，也可以用
+  `rungic-link confirm 数字` 代点「一致」：只认电脑上显示的那六位，不一样就不确认。
+- 没有 `RUNGIC_PHONE_LINK` 的网关（G100 的 LXC）：手机上开着「连接电脑」时收配对，同样等 10 分钟；同一台手机上的助手
+  登记过并连着时也一直收配对，由助手确认（`RUNGIC_PHONE_CONFIRM`，rungic-link 的 docs/123 §10a）；否则 `not_pairing`。
 
 ## 4. 网关进程里
 
@@ -239,7 +240,7 @@ Link ──配对连接 rl-rdp/1 {"screen":"android"}──► 主机上的网�
   - `android` 一项就能 `desktop.screens`、`desktop.session`、`desktop.unlock` 和 rl-rdp 的 Android。
   - Linux 桌面要 `desktop`，而且网关有它（装了 rungic-remote：网关的主机上一般没有，所以不列、会话和 rl-rdp 回
     `not_found`）。这一条在共享的网关代码里，G100 也一样（docs/124 §3）。
-  - 助手确认配对时「允许它用」里的「Android 画面」默认关；配对以后助手里没有按电脑的开关（「配对连接」的每一行
+  - 助手确认配对时「允许它用」里的「Android 画面」默认开（2026-12-29 起）；配对以后助手里没有按电脑的开关（「配对连接」的每一行
     只有「移除」）。所以 Link 对没有 `android` 的网关模式手机提示：在助手的「配对连接」里移除这台电脑，再配对一次，
     配对时打开「Android 画面」。
 - **尺寸**：每次插上用 `adb -s <serial> shell wm size` 读一次显示屏（有 Override 用 Override）。
@@ -279,6 +280,9 @@ Link ──配对连接 rl-rdp/1 {"screen":"android"}──► 主机上的网�
     是 872×1920 上的 (436, 960)。客户端要 864×1920 时收到的仍是 872×1920（Host 按画面定桌面大小）。
 
 ## 7. 和 LXC（G100）并存
+
+G100 上的助手只确认配对、列出配对连接（`RUNGIC_PHONE_CONFIRM`，rungic-link 的 docs/123 §10a）：没有数据连接、令牌和
+`phoneLink`，服务照旧走本机。
 
 见设计稿 §9。不设 §8 的变量时 ALPN 列表、`rungic_services.connect` 的路径、`endpoint` 的分路、配对的 6 位数字都和
 现在一样，由 rungic-link 的 `gateway/tests` 钉住。
