@@ -182,6 +182,70 @@ def test_the_mesh_relay_passes_bytes_unchanged(tmp_path):
     assert same and closed == b''
 
 
+async def answers(address, port):
+    try:
+        _, writer = await asyncio.open_connection(address, port)
+    except OSError:
+        return False
+    writer.close()
+    return True
+
+
+# covers: desktop.rungic-link/E9
+def test_an_outgoing_connection_on_the_gateways_port_does_not_keep_the_relay_from_listening():
+    """The G100 of 2026-12-29: the agent's own connection had been given 47390 as its local port."""
+    async def scenario():
+        far = await asyncio.start_server(lambda reader, writer: None, '127.0.0.1', 0)
+        outgoing = socket.create_connection(far.sockets[0].getsockname(), source_address=('127.0.0.3', 0))
+        port = outgoing.getsockname()[1]
+        with pytest.raises(OSError):                                         # what the relay did before
+            await mesh.relay_server(port, '127.0.0.1', host='0.0.0.0')
+        listeners = mesh.Listeners(port, '127.0.0.1', addresses=lambda: ['127.0.0.2'])
+        await listeners.follow()
+        listening = await answers('127.0.0.2', port)
+        outgoing.close()
+        far.close()
+        return listening
+    assert asyncio.run(scenario())
+
+
+# covers: desktop.rungic-link/E9
+def test_the_relay_follows_the_mesh_addresses(caplog):
+    async def scenario():
+        now = []
+        busy = await asyncio.start_server(lambda reader, writer: None, '127.0.0.3', 0)
+        port = busy.sockets[0].getsockname()[1]
+        listeners = mesh.Listeners(port, '127.0.0.1', 9, addresses=lambda: now)
+        await listeners.follow()                                             # no address yet
+        seen = [sorted(listeners.servers)]
+        now[:] = ['127.0.0.2', '127.0.0.3']
+        await listeners.follow()                                             # the second one's port is taken
+        await listeners.follow()
+        seen.append(sorted(listeners.servers))
+        busy.close()
+        await busy.wait_closed()
+        now[:] = ['127.0.0.3']                                               # free again; the first went
+        await listeners.follow()
+        seen.append(sorted(listeners.servers))
+        return seen, await answers('127.0.0.3', port), await answers('127.0.0.2', port)
+    with caplog.at_level('INFO', logger='rungic-link-mesh'):
+        seen, second, first = asyncio.run(scenario())
+    assert seen == [[], ['127.0.0.2'], ['127.0.0.3']]
+    assert second and not first
+    assert sum(r.levelname == 'WARNING' for r in caplog.records) == 1, 'a taken port is logged once'
+
+
+# covers: desktop.rungic-link/E9
+def test_the_mesh_addresses_leave_out_link_local_ones_and_other_interfaces(tmp_path):
+    (tmp_path / 'self/net').mkdir(parents=True)
+    (tmp_path / 'self/net/if_inet6').write_text(
+        'fe80000000000000dbd39ba082f3b56f 0d 40 20 80   mesh9\n'
+        'fd77535777697265000000000a4d011a 0d 78 00 80   mesh9\n'
+        'fd000000000000000000000000000001 02 40 00 80     eth0\n')
+    assert mesh.mesh_addresses('mesh9', tmp_path) == ['fd77:5357:7769:7265::a4d:11a']
+    assert mesh.mesh_addresses('lo')[0] == '127.0.0.1'
+
+
 # covers: desktop.rungic-link/E9
 def test_the_relay_enters_only_the_namespace_that_was_looked_at(tmp_path):
     proc = tmp_path / 'proc'
