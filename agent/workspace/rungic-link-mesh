@@ -9,8 +9,9 @@ so it follows the agent when it restarts (a new PID, a new namespace):
 
   relay    `swiftwire-agent` runs in a network namespace of its own that has the mesh interface (sw0):
            a pasta of its own inside the container, as on the G100 of 2026-12-20. A relay process
-           enters that namespace, listens on the gateway's port on all its addresses (only the mesh
-           interface reaches the namespace from outside) and passes each connection's bytes to the
+           enters that namespace, listens on the gateway's port on the mesh interface's addresses (not
+           on all: the port is an ephemeral one, and an outgoing connection of the agent that was
+           given it keeps the wildcard address from binding) and passes each connection's bytes to the
            namespace's gateway address, which that pasta maps to the container's loopback, where the
            gateway listens (in Linux's own network on all addresses, sharing Android's on 127.0.0.1).
            TLS stays end to end: the relay never reads what it passes.
@@ -33,6 +34,7 @@ by the same rule as the local network's forwarding (rungic-own-network's link_po
 """
 import argparse
 import asyncio
+import fcntl
 import functools
 import importlib.machinery
 import importlib.util
@@ -57,7 +59,7 @@ PASTA_GATEWAY = '10.0.2.2'
 PROC = Path('/proc')
 CLONE_NEWNET = 0x40000000
 INTERVAL_S = 2.0
-RETRY_S = 30.0            # a relay that ended by itself (its port taken, say) is started again after this
+RETRY_S = 30.0            # a relay that ended by itself is started again after this
 NOBODY = 65534
 OWN_NETWORK = ('/usr/libexec/rungic-own-network', Path(__file__).resolve().parents[2] / 'shared/platform/own-network.py')
 
@@ -235,6 +237,25 @@ class Supervisor:
 
 
 # ---- the relay ----------------------------------------------------------------------------------
+SIOCGIFADDR = 0x8915
+
+
+def mesh_addresses(interface=MESH_INTERFACE, proc=PROC):
+    """The interface's addresses in this process's namespace, without IPv6 link-local ones."""
+    found = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            answer = fcntl.ioctl(probe, SIOCGIFADDR, struct.pack('256s', interface.encode()[:15]))
+            found.append(socket.inet_ntoa(answer[20:24]))
+        except OSError:
+            pass                                          # no such interface, or no IPv4 address on it yet
+    for line in (read(Path(proc) / 'self/net/if_inet6') or '').splitlines():
+        address, _, _, scope, _, name = line.split()
+        if name == interface and scope != '20':
+            found.append(socket.inet_ntop(socket.AF_INET6, bytes.fromhex(address)))
+    return found
+
+
 def set_tcp_nodelay(writer):
     sock = writer.get_extra_info('socket')
     if sock is not None and sock.family in (socket.AF_INET, socket.AF_INET6):
@@ -266,7 +287,7 @@ async def relay(a_reader, a_writer, b_reader, b_writer, chunk=65536):
 
 
 async def relay_server(port, target, target_port=None, host=None):
-    """Listens on `port` (all addresses: `host` None) and joins each connection to target:target_port."""
+    """Listens on host:port and joins each connection to target:target_port."""
     target_port = target_port or port
 
     async def handle(reader, writer):
@@ -280,12 +301,7 @@ async def relay_server(port, target, target_port=None, host=None):
             writer.close()
             return
         await relay(reader, writer, *upstream)
-    try:
-        return await asyncio.start_server(handle, host, port)
-    except OSError:
-        if host is not None:
-            raise
-        return await asyncio.start_server(handle, '0.0.0.0', port)      # a namespace without IPv6
+    return await asyncio.start_server(handle, host, port)
 
 
 def drop_privileges():
@@ -296,13 +312,39 @@ def drop_privileges():
         os.setuid(NOBODY)
 
 
+class Listeners:
+    """One server per mesh address: `follow` opens the new ones and closes those that went. An address
+    whose port is taken is tried again at the next call."""
+
+    def __init__(self, port, target, target_port=None, addresses=mesh_addresses):
+        self.port, self.target, self.target_port, self.addresses = port, target, target_port, addresses
+        self.servers, self.refused = {}, {}
+
+    async def follow(self):
+        now = self.addresses()
+        for address in [a for a in self.servers if a not in now]:
+            self.servers.pop(address).close()
+            log.info('relay: %s went', address)
+        for address in [a for a in now if a not in self.servers]:
+            try:
+                self.servers[address] = await relay_server(self.port, self.target, self.target_port, address)
+            except OSError as e:
+                if self.refused.get(address) != str(e):
+                    log.warning('relay: %s', e)
+                    self.refused[address] = str(e)
+            else:
+                self.refused.pop(address, None)
+                log.info('relay: listening on %s:%d, to %s:%d', address, self.port, self.target,
+                         self.target_port or self.port)
+
+
 async def serve_relay(port, target):
-    server = await relay_server(port, target)
+    listeners = Listeners(port, target)
+    await listeners.follow()
     drop_privileges()
-    log.info('relay: listening on %s, to %s:%d', ', '.join(f'{s.getsockname()[0]}:{s.getsockname()[1]}'
-                                                         for s in server.sockets), target, port)
-    async with server:
-        await server.serve_forever()
+    while True:
+        await asyncio.sleep(INTERVAL_S)
+        await listeners.follow()
 
 
 def main(argv=None):
@@ -323,9 +365,6 @@ def main(argv=None):
     if args.command == 'relay':
         try:
             asyncio.run(serve_relay(args.port, args.target))
-        except OSError as e:          # its port taken in the agent's namespace
-            log.error('relay: %s', e)
-            return 1
         except KeyboardInterrupt:
             pass
         return 0
